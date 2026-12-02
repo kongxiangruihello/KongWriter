@@ -5,6 +5,12 @@ import UniformTypeIdentifiers
 
 struct DraftWindow: View {
     @Binding var document: DraftDocument
+    let fileURL: URL?
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var recoveryEntries: [RecoveryCheckpoint.Entry] = []
+    @State private var recoverySheet = false
+    @State private var recoveryPreview: DraftDocument?
+    @State private var externalChange: String?
     @State private var activeChapter = 0
     @State private var editor: WriterTextView?
     @State private var selection = NSRange(location: 0, length: 0)
@@ -31,6 +37,11 @@ struct DraftWindow: View {
     @State private var checkingUpdates = false
     @State private var sourceURL: URL?
     @State private var showTransferConfirmation = false
+    @State private var exportCurrentChapter = false
+    @State private var focusedNote: UUID?
+    @State private var lastExport: URL?
+    @State private var showExportComplete = false
+    @Environment(\.undoManager) private var undoManager
     @AppStorage("writerIncludePrereleases") private var includePrereleases = true
 
     private var currentIndex: Int { min(activeChapter, document.chapters.count - 1) }
@@ -48,6 +59,13 @@ struct DraftWindow: View {
                 if showOutline { outline.frame(minWidth: 160, idealWidth: 210, maxWidth: 340) }
                 VStack(spacing: 0) {
                     if showSearch { searchBar }
+                    if let externalChange {
+                        HStack {
+                            Text(externalChange).font(.callout)
+                            Spacer()
+                            Button("另存副本", action: exportNative)
+                        }.padding(8).background(.yellow.opacity(0.12))
+                    }
                     if let imported, imported.readOnly {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("DOCX 兼容预览 · 只读").font(.headline)
@@ -59,7 +77,8 @@ struct DraftWindow: View {
                             }
                         }.padding()
                     } else {
-                        EditorView(chapter: chapter, editorView: $editor, didSelect: { selection = $0 }) {
+                        EditorView(chapter: chapter, editorView: $editor, didSelect: { selection = $0 },
+                                   openNote: { id in focusedNote = id; showLibrary = true }) {
                             error in report(error)
                         }
                     }
@@ -80,11 +99,19 @@ struct DraftWindow: View {
                     .foregroundStyle(showOutline ? Color.accentColor : Color.primary)
                 Menu {
                     Button("导入 DOCX 或 TXT…", action: openTransfer)
-                    Button("粘贴 KongFolio 原文与出处", action: pasteFolioExcerpt)
+                    Button("粘贴 KongFolio 原文与出处") { pasteFolioExcerpt(asNote: false) }
+                    Button("粘贴原文，出处入脚注") { pasteFolioExcerpt(asNote: true) }
                     Button("导入结构化摘录 JSON…", action: importExcerpt)
                 } label: { Label("导入", systemImage: "square.and.arrow.down") }
                 Menu {
-                    Button("导出 Word 副本…") { showTransferConfirmation = true }
+                    Button("导出全稿 Word 副本…") {
+                        exportCurrentChapter = false
+                        showTransferConfirmation = true
+                    }
+                    Button("导出本章 Word 副本…") {
+                        exportCurrentChapter = true
+                        showTransferConfirmation = true
+                    }
                     Button("导出 TXT…", action: exportText)
                     Button("导出 PDF…", action: exportPDF)
                     Button("保存 KongWriter 副本…", action: exportNative)
@@ -110,7 +137,7 @@ struct DraftWindow: View {
                     Button(checkingUpdates ? "正在检查…" : "检查更新…", action: checkUpdates)
                         .disabled(checkingUpdates)
                     Toggle("包含预发行版", isOn: $includePrereleases)
-                    Button("恢复最近检查点…", action: restoreCheckpoint)
+                    Button("恢复文稿检查点…", action: openRecovery)
                 } label: { Label("更多", systemImage: "ellipsis.circle") }
             }
         }
@@ -127,10 +154,18 @@ struct DraftWindow: View {
             }
         }
         .sheet(isPresented: $showLibrary) { library }
+        .sheet(isPresented: $recoverySheet) { recovery }
         .confirmationDialog("导出 Word 副本", isPresented: $showTransferConfirmation, titleVisibility: .visible) {
             Button("继续选择新文件…", action: exportWord)
         } message: {
-            Text("DOCX 副本支持基本段落样式、粗体和斜体。原生排版与学术资料请保存在 KongWriter 文稿中。")
+            Text(wordExportSummary)
+        }
+        .alert("DOCX 副本已导出", isPresented: $showExportComplete) {
+            if let lastExport {
+                Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([lastExport]) }
+                Button("用默认应用打开") { NSWorkspace.shared.open(lastExport) }
+            }
+            Button("关闭", role: .cancel) {}
         }
         .alert("检查更新", isPresented: $updateDialog) {
             if let onlineRelease {
@@ -150,10 +185,22 @@ struct DraftWindow: View {
         .alert("KongWriter", isPresented: $notice.valuePresent) {
             Button("确定") { notice = nil }
         } message: { Text(notice ?? "") }
-        .onChange(of: document) { _, changed in
-            RecoveryCheckpoint.schedule(changed)
+        .onAppear {
+            do {
+                try FootnoteAnchors.migrate(&document)
+                if document.manuscriptID == nil { document.manuscriptID = UUID() }
+            } catch { report(error) }
         }
-        .onDisappear { RecoveryCheckpoint.flush() }
+        .onChange(of: document) { _, changed in
+            let name = fileURL?.deletingPathExtension().lastPathComponent ?? importedName ?? changed.chapters[0].title
+            RecoveryCheckpoint.schedule(changed, name: name)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { inspectDiskVersion() }
+        }
+        .onDisappear {
+            if let id = document.manuscriptID { try? RecoveryCheckpoint.flush(id) }
+        }
     }
 
     private var outline: some View {
@@ -264,13 +311,16 @@ struct DraftWindow: View {
                 VStack(alignment: .leading) {
                     TextField("脚注内容", text: $note, axis: .vertical)
                     Button("在光标处插入脚注", action: addNote).disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("按正文顺序重编号") { changeFootnotes(removing: nil) }
+                    Text("正文脚注以 ⁎ 标记，PDF 和 Word 依正文顺序自动编号。")
+                        .font(.caption).foregroundStyle(.secondary)
                     List {
                         ForEach($document.notes) { $item in
                             HStack {
-                                Button("注 \(item.number)") { navigateNote(item.number) }.buttonStyle(.plain)
+                                Button(noteCaption(item)) { navigateNote(item.id) }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(focusedNote == item.id ? Color.accentColor : Color.primary)
                                 TextField("注释", text: $item.text, axis: .vertical)
-                                Button { changeFootnotes(removing: item.number) } label: { Image(systemName: "trash") }
+                                Button { removeNote(item.id) } label: { Image(systemName: "trash") }
                                     .buttonStyle(.plain).accessibilityLabel("删除脚注")
                             }
                         }
@@ -426,68 +476,58 @@ struct DraftWindow: View {
         editor.insertText(text, replacementRange: editor.selectedRange())
     }
 
+    private func noteCaption(_ item: WriterNote) -> String {
+        FootnoteAnchors.numbers(for: document)[item.id].map { "注 \($0)" } ?? "未引用"
+    }
+
     private func addNote() {
-        guard editor != nil, imported?.readOnly != true else { return }
-        let number = (document.notes.map(\.number).max() ?? 0) + 1
-        document.notes.append(WriterNote(number: number, text: note))
-        insertText("〔注\(number)〕")
+        guard insertNote(note) else { return }
         note = ""
         showLibrary = false
     }
 
-    private func navigateNote(_ number: Int) {
-        let marker = "〔注\(number)〕"
+    @discardableResult
+    private func insertNote(_ text: String) -> Bool {
+        guard let editor, imported?.readOnly != true, !editor.hasMarkedText() else { return false }
+        let item = WriterNote(number: (document.notes.map(\.number).max() ?? 0) + 1, text: text)
+        let selection = editor.selectedRange()
+        let insertion = NSRange(location: NSMaxRange(selection), length: 0)
+        let attributes = editor.typingAttributes
+        editor.insertText(FootnoteAnchors.symbol(item.id, attributes: attributes), replacementRange: insertion)
+        var next = attributes
+        next[.link] = nil
+        next[.superscript] = nil
+        editor.typingAttributes = next
+        document.notes.append(item)
+        return true
+    }
+
+    private func navigateNote(_ id: UUID) {
         for (index, chapter) in document.chapters.enumerated() {
-            guard let contents = try? chapter.attributedText() else { continue }
-            let range = (contents.string as NSString).range(of: marker)
-            guard range.location != NSNotFound else { continue }
+            guard let text = try? chapter.attributedText(),
+                  let location = FootnoteAnchors.locations(in: text).first(where: { $0.0 == id }) else { continue }
             activeChapter = index
             showLibrary = false
-            Task { @MainActor in editor?.navigate(range) }
+            Task { @MainActor in editor?.navigate(location.1) }
             return
         }
     }
 
-    private func changeFootnotes(removing removed: Int?) {
+    private func removeNote(_ id: UUID) {
         do {
-            let pattern = try NSRegularExpression(pattern: "〔注([0-9]+)〕")
-            let oldNotes = Dictionary(uniqueKeysWithValues: document.notes.map { ($0.number, $0) })
-            var newNotes: [WriterNote] = []
-            var numbering: [Int: Int] = [:]
             var revised = document
             for index in revised.chapters.indices {
                 let text = NSMutableAttributedString(attributedString: try revised.chapters[index].attributedText())
-                let source = text.string as NSString
-                let spans = pattern.matches(in: text.string, range: NSRange(location: 0, length: source.length))
-                var replacements: [(NSRange, String)] = []
-                for match in spans {
-                    guard let id = Int(source.substring(with: match.range(at: 1))) else { continue }
-                    if id == removed {
-                        replacements.append((match.range, ""))
-                    } else if var current = oldNotes[id] {
-                        if numbering[id] == nil {
-                            let next = newNotes.count + 1
-                            numbering[id] = next
-                            current.number = next
-                            newNotes.append(current)
-                        }
-                        if let next = numbering[id] { replacements.append((match.range, "〔注\(next)〕")) }
-                    }
-                }
-                for (range, value) in replacements.reversed() { text.replaceCharacters(in: range, with: value) }
-                try revised.chapters[index].update(from: text)
+                let anchorRanges = FootnoteAnchors.locations(in: text).filter { $0.0 == id }
+                for (_, range) in anchorRanges.reversed() { text.deleteCharacters(in: range) }
+                if !anchorRanges.isEmpty { try revised.chapters[index].update(from: text) }
             }
-            // Keep notes whose markers were manually removed so the text remains recoverable.
-            for var orphan in document.notes where numbering[orphan.number] == nil && orphan.number != removed {
-                orphan.number = newNotes.count + 1
-                newNotes.append(orphan)
-            }
-            revised.notes = newNotes
-            document = revised
+            revised.notes.removeAll { $0.id == id }
+            performDocumentEdit(revised, name: "删除脚注")
         } catch { report(error) }
     }
 
-    private func pasteFolioExcerpt() {
+    private func pasteFolioExcerpt(asNote: Bool) {
         do {
             guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else {
                 throw WordTransferError.incompatible("请在 KongFolio 使用「原文与出处」，再回到此处粘贴。")
@@ -495,9 +535,15 @@ struct DraftWindow: View {
             let lines = text.split(whereSeparator: \.isNewline)
             let citation = try NSRegularExpression(pattern: #"^(?:(.*?)：)?《(.+?)》(.*?)，PDF 第 ([0-9]+) 页(.*)$"#)
             var records: [WriterSource] = []
+            var quoteLines: [String] = []
+            var citationLines: [String] = []
             for line in lines {
                 let source = String(line) as NSString
-                guard let match = citation.firstMatch(in: String(line), range: NSRange(location: 0, length: source.length)) else { continue }
+                guard let match = citation.firstMatch(in: String(line), range: NSRange(location: 0, length: source.length)) else {
+                    quoteLines.append(String(line))
+                    continue
+                }
+                citationLines.append(String(line))
                 func value(_ index: Int) -> String {
                     let range = match.range(at: index)
                     return range.location == NSNotFound ? "" : source.substring(with: range)
@@ -510,8 +556,16 @@ struct DraftWindow: View {
                 throw WordTransferError.incompatible("剪贴板中未识别到 KongFolio 的 PDF 页码行。请使用「原文与出处」复制。")
             }
             guard editor != nil, imported?.readOnly != true else { return }
+            if asNote {
+                guard !quoteLines.isEmpty else {
+                    throw WordTransferError.incompatible("剪贴板只有出处，请先在 KongFolio 复制带原文的摘录。")
+                }
+                insertText(quoteLines.joined(separator: "\n"))
+                guard insertNote(citationLines.joined(separator: "\n")) else { return }
+            } else {
+                insertText(text)
+            }
             document.sources.append(contentsOf: records)
-            insertText(text)
         } catch { report(error) }
     }
 
@@ -533,6 +587,10 @@ struct DraftWindow: View {
                     imported = result
                 } else {
                     try installImport(result.text, name: url.deletingPathExtension().lastPathComponent)
+                    for var note in result.notes {
+                        note.number = (document.notes.map(\.number).max() ?? 0) + 1
+                        document.notes.append(note)
+                    }
                     sourceURL = url
                 }
             } else {
@@ -579,17 +637,23 @@ struct DraftWindow: View {
         } catch { report(error) }
     }
 
+    private var wordExportSummary: String {
+        let text = exportCurrentChapter ? try? document.chapters[currentIndex].attributedText() : try? document.compiledText()
+        let count = text.map { FootnoteAnchors.locations(in: $0).count } ?? 0
+        let scope = exportCurrentChapter ? "本章《\(document.chapters[currentIndex].title)》" : "全稿（\(document.chapters.count) 章）"
+        return "\(scope)，含 \(count) 处脚注。Word 文件保留支持的标题和基本格式；版面、目录和文献库以原生稿为准。"
+    }
+
     private func exportWord() {
         do {
             guard imported?.readOnly != true else {
                 throw WordTransferError.incompatible("请关闭只读预览，再导出当前文稿。")
             }
-            guard document.notes.isEmpty else {
-                throw WordTransferError.incompatible("原生脚注尚不能写入 DOCX。请保存原生文稿或导出 PDF。")
-            }
-            let text = try document.compiledText()
+            let text = try exportCurrentChapter ? document.chapters[currentIndex].attributedText() : document.compiledText()
             try export(type: .wordOpenXML, name: (importedName ?? "文稿") + "-编辑稿.docx") {
-                try DocxTransfer.write(text, to: $0)
+                try DocxTransfer.write(text, notes: document.notes, to: $0)
+                lastExport = $0
+                showExportComplete = true
             }
         } catch { report(error) }
     }
@@ -663,14 +727,82 @@ struct DraftWindow: View {
         }
     }
 
-    private func restoreCheckpoint() {
+    private func inspectDiskVersion() {
+        guard let fileURL else { return }
         do {
-            let checkpoint = try RecoveryCheckpoint.load()
-            let data = try JSONEncoder().encode(checkpoint)
-            try export(type: .kongWriter, name: "最近检查点-恢复副本.kongwriter") {
+            let data = try Data(contentsOf: fileURL, options: .mappedIfSafe)
+            externalChange = document.saveBaseline.accepts(data) ? nil :
+                "磁盘文件已被修改。当前窗口保留编辑内容，可另存副本。"
+        } catch {
+            externalChange = "找不到原文件或无法读取。当前窗口保留编辑内容。"
+        }
+    }
+
+    private func openRecovery() {
+        do {
+            recoveryEntries = try RecoveryCheckpoint.entries()
+            recoveryPreview = nil
+            recoverySheet = true
+        } catch { report(error) }
+    }
+
+    private var recovery: some View {
+        VStack(alignment: .leading) {
+            Text("文稿检查点").font(.headline)
+            HSplitView {
+                List(recoveryEntries) { entry in
+                    Button {
+                        do { recoveryPreview = try RecoveryCheckpoint.load(entry.id) }
+                        catch { report(error) }
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Text(entry.name)
+                            Text("\(entry.chapterCount) 章 · \(entry.recordedAt.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.buttonStyle(.plain)
+                }.frame(minWidth: 220)
+                ScrollView {
+                    if let recoveryPreview, let text = try? recoveryPreview.compiledText() {
+                        Text(text.string).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        Text("选择文稿查看检查点。").foregroundStyle(.secondary)
+                    }
+                }.frame(minWidth: 300).padding(8)
+            }
+            HStack {
+                Spacer()
+                Button("关闭") { recoverySheet = false }
+                Button("另存恢复副本…") { saveRecoveryCopy() }.disabled(recoveryPreview == nil)
+            }
+        }.padding().frame(minWidth: 600, minHeight: 360)
+    }
+
+    private func saveRecoveryCopy() {
+        guard var copy = recoveryPreview else { return }
+        do {
+            try FootnoteAnchors.migrate(&copy)
+            copy.manuscriptID = UUID()
+            let data = try JSONEncoder().encode(copy)
+            try export(type: .kongWriter, name: "检查点-恢复副本.kongwriter") {
                 try DocxTransfer.writeExclusive(data, to: $0)
             }
         } catch { report(error) }
+    }
+
+    private func performDocumentEdit(_ revised: DraftDocument, name: String) {
+        let binding = $document
+        func apply(_ next: DraftDocument, undo: UndoManager?) {
+            let before = binding.wrappedValue
+            if let undo {
+                undo.registerUndo(withTarget: undo) { manager in
+                    MainActor.assumeIsolated { apply(before, undo: manager) }
+                }
+                undo.setActionName(name)
+            }
+            binding.wrappedValue = next
+        }
+        apply(revised, undo: undoManager)
     }
 
     private func report(_ error: Error) {

@@ -74,12 +74,18 @@ struct DraftDocument: FileDocument, Codable, Equatable {
     static let readableContentTypes: [UTType] = [.kongWriter, .rtf]
     static let writableContentTypes: [UTType] = [.kongWriter, .rtf]
 
-    var schemaVersion = 1
+    var schemaVersion = 2
+    var manuscriptID: UUID? = UUID()
     var chapters = [WriterChapter()]
     var notes: [WriterNote] = []
     var sources: [WriterSource] = []
     var margin: Double = 72
     var includeContentsInPDF: Bool?
+    let saveBaseline = SaveBaseline()
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, manuscriptID, chapters, notes, sources, margin, includeContentsInPDF
+    }
 
     init() {}
 
@@ -94,12 +100,14 @@ struct DraftDocument: FileDocument, Codable, Equatable {
         } else {
             self = try Self.readNative(data)
         }
+        saveBaseline.accept(data)
     }
 
     static func readNative(_ data: Data) throws -> Self {
         let draft = try JSONDecoder().decode(Self.self, from: data)
-        guard draft.schemaVersion == 1, !draft.chapters.isEmpty,
+        guard (1...2).contains(draft.schemaVersion), !draft.chapters.isEmpty,
               Set(draft.chapters.map(\.id)).count == draft.chapters.count,
+              Set(draft.notes.map(\.id)).count == draft.notes.count,
               Set(draft.notes.map(\.number)).count == draft.notes.count,
               draft.notes.allSatisfy({ $0.number > 0 && $0.number < 1_000_000 }),
               draft.chapters.allSatisfy({ $0.restartPageNumber.map { (1...9999).contains($0) } ?? true }),
@@ -110,13 +118,17 @@ struct DraftDocument: FileDocument, Codable, Equatable {
     }
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        let data: Data
         if configuration.contentType == .rtf {
             guard chapters.count == 1, chapters[0].styles.isEmpty, notes.isEmpty, sources.isEmpty else {
                 throw WordTransferError.incompatible("此稿包含章节、语义样式或学术资料。请保存为 KongWriter 文稿。")
             }
-            return FileWrapper(regularFileWithContents: chapters[0].rtf)
+            data = chapters[0].rtf
+        } else {
+            data = try JSONEncoder().encode(self)
         }
-        return FileWrapper(regularFileWithContents: try JSONEncoder().encode(self))
+        try saveBaseline.checkAndStage(existing: configuration.existingFile?.regularFileContents, output: data)
+        return FileWrapper(regularFileWithContents: data)
     }
 
     @MainActor

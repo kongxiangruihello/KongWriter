@@ -1,7 +1,7 @@
 name: Verify KongWriter probes
 on:
   push:
-    branches: [main, alpha-2]
+    branches: [main, alpha-3]
   pull_request:
   workflow_dispatch:
 

@@ -5,6 +5,7 @@ struct EditorView: NSViewRepresentable {
     @Binding var chapter: WriterChapter
     @Binding var editorView: WriterTextView?
     let didSelect: (NSRange) -> Void
+    let openNote: (UUID) -> Void
     let reportError: (Error) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -66,6 +67,12 @@ struct EditorView: NSViewRepresentable {
             } catch {
                 editor.reportError(error)
             }
+        }
+
+        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+            guard let id = FootnoteAnchors.id(from: link) else { return false }
+            editor.openNote(id)
+            return true
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {

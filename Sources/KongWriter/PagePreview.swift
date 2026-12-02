@@ -8,10 +8,17 @@ enum PageComposer {
     private static let paper = CGRect(x: 0, y: 0, width: 595.28, height: 841.89)
 
     static func pdf(for document: DraftDocument) throws -> Data {
+        let numbers = FootnoteAnchors.numbers(for: document)
+        let printableNotes = document.notes.compactMap { note -> WriterNote? in
+            guard let number = numbers[note.id] else { return nil }
+            var entry = note
+            entry.number = number
+            return entry
+        }
         let supportsSections = document.chapters.contains { $0.restartPageNumber != nil }
         let includeContents = document.includeContentsInPDF ?? false
         if !supportsSections && !includeContents {
-            return try render(document.compiledText(), notes: document.notes, margin: CGFloat(document.margin), firstPage: 1).data
+            return try render(FootnoteAnchors.printable(document.compiledText(), numbers: numbers), notes: printableNotes, margin: CGFloat(document.margin), firstPage: 1).data
         }
 
         let output = PDFDocument()
@@ -32,9 +39,9 @@ enum PageComposer {
         for chapter in document.chapters {
             let title = chapter.title.trimmingCharacters(in: .whitespacesAndNewlines)
             let text = NSMutableAttributedString(string: title + "\n", attributes: WriterParagraphStyle.heading1.attributes())
-            text.append(try chapter.attributedText())
+            text.append(try FootnoteAnchors.printable(chapter.attributedText(), numbers: numbers))
             let startPage = chapter.restartPageNumber ?? nextPage
-            let rendered = try render(text, notes: document.notes, margin: margin, firstPage: startPage)
+            let rendered = try render(text, notes: printableNotes, margin: margin, firstPage: startPage)
             let value = text.string as NSString
             var location = 0
             while location < text.length {

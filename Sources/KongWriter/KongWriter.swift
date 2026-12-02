@@ -17,7 +17,7 @@ struct KongWriterLauncher {
             _ = NSApplication.shared
             let result = try DocxTransfer.read(URL(fileURLWithPath: arguments[1]))
             guard !result.readOnly else { throw WordTransferError.incompatible(result.unsupported.joined(separator: "、")) }
-            try DocxTransfer.write(result.text, to: URL(fileURLWithPath: arguments[2]))
+            try DocxTransfer.write(result.text, notes: result.notes, to: URL(fileURLWithPath: arguments[2]))
             return
         }
         if arguments.first == "--smoke-test" {
@@ -99,7 +99,7 @@ struct KongWriterLauncher {
 struct KongWriterApp: App {
     var body: some Scene {
         DocumentGroup(newDocument: DraftDocument()) { file in
-            DraftWindow(document: file.$document)
+            DraftWindow(document: file.$document, fileURL: file.fileURL)
         }
         .commands {
             CommandMenu("格式") {
