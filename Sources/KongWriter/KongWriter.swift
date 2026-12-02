@@ -28,10 +28,45 @@ struct KongWriterLauncher {
         guard decoded.string == mixedText,
               let font = decoded.attribute(.font, at: 0, effectiveRange: nil) as? NSFont,
               NSFontManager.shared.traits(of: font).contains(.boldFontMask),
-              try DraftDocument.decode(DraftDocument().rtf).length == 0 else {
+              try DraftDocument.decode(WriterChapter.emptyRTF).length == 0 else {
             throw CocoaError(.fileReadCorruptFile)
         }
+        try transferSmokeTest()
         print("AppKit editor and RTF round trip passed: Chinese, Unicode and bold selection.")
+    }
+    @MainActor
+    private static func transferSmokeTest() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("fixture.docx")
+        let source = NSMutableAttributedString(string: "論語\n",
+                                               attributes: WriterParagraphStyle.heading1.attributes())
+        source.append(NSAttributedString(string: "正文 & < > 🖋\n\n末段",
+                                        attributes: WriterParagraphStyle.body.attributes()))
+        try DocxTransfer.write(source, to: url)
+        let first = try Data(contentsOf: url)
+        let read = try DocxTransfer.read(url)
+        guard !read.readOnly, read.text.string == source.string,
+              DocxTransfer.semanticStyle(in: read.text, at: 0) == .heading1,
+              ReleaseUpdater.precedes("v0.1.0-alpha.2", "v0.1.0-alpha.10"),
+              ReleaseUpdater.precedes("v0.1.0-alpha.10", "v0.1.0") else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        do {
+            try DocxTransfer.write(source, to: url)
+            throw CocoaError(.fileWriteUnknown)
+        } catch WordTransferError.cannotOverwrite {}
+        guard try Data(contentsOf: url) == first else { throw CocoaError(.fileWriteUnknown) }
+        var draft = DraftDocument()
+        try draft.chapters[0].update(from: source)
+        let restored = try DraftDocument.readNative(JSONEncoder().encode(draft))
+        let text = try restored.compiledText()
+        guard text.string == source.string, DocxTransfer.semanticStyle(in: text, at: 0) == .heading1,
+              try PageComposer.pdf(for: restored).starts(with: Data("%PDF".utf8)) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        print("Native document, DOCX round trip, exclusive save and A4 PDF passed.")
     }
 }
 
@@ -51,39 +86,6 @@ struct KongWriterApp: App {
                 }
                 .keyboardShortcut("i")
             }
-        }
-    }
-}
-
-private struct DraftWindow: View {
-    @Binding var document: DraftDocument
-    @State private var failureMessage: String?
-
-    var body: some View {
-        EditorView(document: $document) { error in
-            let message = error.localizedDescription
-            Task { @MainActor in failureMessage = message }
-        }
-        .frame(minWidth: 500, minHeight: 400)
-        .toolbar {
-            Button {
-                NSApp.sendAction(#selector(WriterTextView.toggleWriterBold(_:)), to: nil, from: nil)
-            } label: {
-                Label("粗体", systemImage: "bold")
-            }
-            Button {
-                NSApp.sendAction(#selector(WriterTextView.toggleWriterItalic(_:)), to: nil, from: nil)
-            } label: {
-                Label("斜体", systemImage: "italic")
-            }
-        }
-        .alert("无法处理文档", isPresented: Binding(
-            get: { failureMessage != nil },
-            set: { if !$0 { failureMessage = nil } }
-        )) {
-            Button("好", role: .cancel) { failureMessage = nil }
-        } message: {
-            Text(failureMessage ?? "")
         }
     }
 }

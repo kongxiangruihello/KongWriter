@@ -2,25 +2,131 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct DraftDocument: FileDocument {
-    static let readableContentTypes: [UTType] = [.rtf]
+extension UTType {
+    static let kongWriter = UTType(exportedAs: "com.kongwriter.manuscript", conformingTo: .data)
+    static let wordOpenXML = UTType(filenameExtension: "docx") ?? .data
+}
 
-    var rtf: Data
+struct StyleSpan: Codable, Equatable {
+    let offset: Int
+    let length: Int
+    let style: WriterParagraphStyle
+}
 
-    init() {
-        rtf = Data(#"{\rtf1\ansi\deff0{\fonttbl{\f0 Helvetica;}}\f0\fs30 }"#.utf8)
+struct WriterChapter: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var title = "正文"
+    var rtf = WriterChapter.emptyRTF
+    var styles: [StyleSpan] = []
+
+    static let emptyRTF = Data(#"{\rtf1\ansi\deff0{\fonttbl{\f0 Helvetica;}}\f0\fs30 }"#.utf8)
+
+    @MainActor
+    func attributedText() throws -> NSAttributedString {
+        let text = try DraftDocument.decode(rtf)
+        let restored = NSMutableAttributedString(attributedString: text)
+        for span in styles {
+            guard span.offset >= 0, span.length >= 0, span.offset <= restored.length,
+                  span.length <= restored.length - span.offset else { throw CocoaError(.fileReadCorruptFile) }
+            restored.addAttribute(.writerParagraphStyle, value: span.style.rawValue,
+                                  range: NSRange(location: span.offset, length: span.length))
+        }
+        return restored
     }
 
+    @MainActor
+    mutating func update(from text: NSAttributedString) throws {
+        let serialized = try DraftDocument.encode(text)
+        var semanticSpans: [StyleSpan] = []
+        text.enumerateAttribute(.writerParagraphStyle, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            guard let raw = value as? String, let style = WriterParagraphStyle(rawValue: raw), style != .body else { return }
+            semanticSpans.append(StyleSpan(offset: range.location, length: range.length, style: style))
+        }
+        rtf = serialized
+        styles = semanticSpans
+    }
+}
+
+struct WriterNote: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var number: Int
+    var text: String
+}
+
+struct WriterSource: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var author = ""
+    var title = ""
+    var volume = ""
+    var edition = ""
+    var page = ""
+    var url = ""
+
+    var citation: String {
+        [author, title.isEmpty ? "" : "《\(title)》", volume, edition, page]
+            .filter { !$0.isEmpty }
+            .joined(separator: "，")
+    }
+}
+
+struct DraftDocument: FileDocument, Codable, Equatable {
+    static let readableContentTypes: [UTType] = [.kongWriter, .rtf]
+    static let writableContentTypes: [UTType] = [.kongWriter, .rtf]
+
+    var schemaVersion = 1
+    var chapters = [WriterChapter()]
+    var notes: [WriterNote] = []
+    var sources: [WriterSource] = []
+    var margin: Double = 72
+
+    init() {}
+
     init(configuration: ReadConfiguration) throws {
-        guard let data = configuration.file.regularFileContents else {
+        guard let data = configuration.file.regularFileContents, data.count <= 128 * 1024 * 1024 else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        _ = try Self.decode(data)
-        rtf = data
+        if configuration.contentType == .rtf {
+            self.init()
+            _ = try Self.decode(data)
+            chapters[0].rtf = data
+        } else {
+            self = try Self.readNative(data)
+        }
+    }
+
+    static func readNative(_ data: Data) throws -> Self {
+        let draft = try JSONDecoder().decode(Self.self, from: data)
+        guard draft.schemaVersion == 1, !draft.chapters.isEmpty,
+              Set(draft.chapters.map(\.id)).count == draft.chapters.count,
+              Set(draft.notes.map(\.number)).count == draft.notes.count,
+              draft.notes.allSatisfy({ $0.number > 0 }),
+              (36...144).contains(draft.margin) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return draft
     }
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: rtf)
+        if configuration.contentType == .rtf {
+            guard chapters.count == 1, chapters[0].styles.isEmpty, notes.isEmpty, sources.isEmpty else {
+                throw WordTransferError.incompatible("此稿包含章节、语义样式或学术资料。请保存为 KongWriter 文稿。")
+            }
+            return FileWrapper(regularFileWithContents: chapters[0].rtf)
+        }
+        return FileWrapper(regularFileWithContents: try JSONEncoder().encode(self))
+    }
+
+    @MainActor
+    func compiledText() throws -> NSAttributedString {
+        let all = NSMutableAttributedString()
+        for (index, chapter) in chapters.enumerated() {
+            if index > 0 { all.append(NSAttributedString(string: "\n\n")) }
+            if chapters.count > 1 {
+                all.append(NSAttributedString(string: chapter.title + "\n", attributes: WriterParagraphStyle.heading1.attributes()))
+            }
+            all.append(try chapter.attributedText())
+        }
+        return all
     }
 
     static func decode(_ data: Data) throws -> NSAttributedString {

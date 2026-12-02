@@ -2,7 +2,9 @@ import AppKit
 import SwiftUI
 
 struct EditorView: NSViewRepresentable {
-    @Binding var document: DraftDocument
+    @Binding var chapter: WriterChapter
+    @Binding var editorView: WriterTextView?
+    let didSelect: (NSRange) -> Void
     let reportError: (Error) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -29,48 +31,57 @@ struct EditorView: NSViewRepresentable {
         view.setAccessibilityLabel("正文")
         view.delegate = context.coordinator
         scroll.documentView = view
+        let connection = $editorView
+        Task { @MainActor in connection.wrappedValue = view }
         return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.editor = self
         guard let view = scroll.documentView as? WriterTextView else { return }
-        context.coordinator.apply(document.rtf, to: view)
+        context.coordinator.apply(chapter, to: view)
     }
 
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         var editor: EditorView
-        private var displayedRTF: Data?
+        private var displayedChapter: WriterChapter?
         private var isLoading = false
 
         init(editor: EditorView) {
             self.editor = editor
         }
 
-        func apply(_ data: Data, to view: WriterTextView) {
-            guard displayedRTF != data else { return }
+        func apply(_ chapter: WriterChapter, to view: WriterTextView) {
+            guard displayedChapter != chapter else { return }
             isLoading = true
             defer { isLoading = false }
             do {
-                let snapshot = try DraftDocument.decode(data)
+                let snapshot = try chapter.attributedText()
                 view.textStorage?.setAttributedString(snapshot)
                 if snapshot.length == 0 {
                     view.typingAttributes = [.font: NSFont.systemFont(ofSize: 15)]
                 }
-                displayedRTF = data
+                displayedChapter = chapter
             } catch {
                 editor.reportError(error)
             }
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard !isLoading, let view = notification.object as? WriterTextView else { return }
+            let range = view.selectedRange()
+            Task { @MainActor in editor.didSelect(range) }
         }
 
         func textDidChange(_ notification: Notification) {
             guard !isLoading, let view = notification.object as? WriterTextView,
                   !view.hasMarkedText(), let text = view.textStorage else { return }
             do {
-                let snapshot = try DraftDocument.encode(text)
-                displayedRTF = snapshot
-                editor.document.rtf = snapshot
+                var snapshot = editor.chapter
+                try snapshot.update(from: text)
+                displayedChapter = snapshot
+                editor.chapter = snapshot
             } catch {
                 editor.reportError(error)
             }
@@ -85,6 +96,49 @@ final class WriterTextView: NSTextView {
 
     @objc func toggleWriterItalic(_ sender: Any?) {
         toggleFontTrait(.italicFontMask)
+    }
+
+    func useStyle(_ style: WriterParagraphStyle) {
+        guard let textStorage else { return }
+        let location = selectedRange()
+        let attributes = style.attributes()
+        let paragraph = (string as NSString).paragraphRange(for: location)
+        typingAttributes = attributes
+        guard paragraph.length > 0, shouldChangeText(in: paragraph, replacementString: nil) else { return }
+        textStorage.addAttributes(attributes, range: paragraph)
+        didChangeText()
+    }
+
+    func resetFormatting() {
+        guard let textStorage else { return }
+        let selection = selectedRange()
+        let attributes = WriterParagraphStyle.body.attributes()
+        typingAttributes = attributes
+        guard selection.length > 0, shouldChangeText(in: selection, replacementString: nil) else { return }
+        textStorage.setAttributes(attributes, range: selection)
+        didChangeText()
+    }
+
+    func updateFormatting(font: NSFont, lineSpacing: CGFloat, paragraphSpacing: CGFloat) {
+        guard let textStorage else { return }
+        let selection = selectedRange()
+        let original = (typingAttributes[.paragraphStyle] as? NSParagraphStyle) ?? .default
+        let style = original.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
+        style.lineSpacing = lineSpacing
+        style.paragraphSpacing = paragraphSpacing
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .paragraphStyle: style]
+        for (key, value) in attributes { typingAttributes[key] = value }
+        guard selection.length > 0, shouldChangeText(in: selection, replacementString: nil) else { return }
+        textStorage.addAttributes(attributes, range: selection)
+        didChangeText()
+    }
+
+    func navigate(_ range: NSRange) {
+        guard range.location <= (string as NSString).length,
+              range.length <= (string as NSString).length - range.location else { return }
+        setSelectedRange(range)
+        scrollRangeToVisible(range)
+        window?.makeFirstResponder(self)
     }
 
     private func toggleFontTrait(_ trait: NSFontTraitMask) {
