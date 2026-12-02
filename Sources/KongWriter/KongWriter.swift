@@ -1,4 +1,6 @@
 import AppKit
+import Darwin
+import PDFKit
 import SwiftUI
 
 @main
@@ -17,7 +19,24 @@ struct KongWriterLauncher {
             _ = NSApplication.shared
             let result = try DocxTransfer.read(URL(fileURLWithPath: arguments[1]))
             guard !result.readOnly else { throw WordTransferError.incompatible(result.unsupported.joined(separator: "、")) }
-            try DocxTransfer.write(result.text, to: URL(fileURLWithPath: arguments[2]))
+            try DocxTransfer.write(result.text, notes: result.notes, to: URL(fileURLWithPath: arguments[2]))
+            return
+        }
+        if arguments.count == 2, arguments.first == "--write-recovery-test" {
+            _ = NSApplication.shared
+            let directory = URL(fileURLWithPath: arguments[1], isDirectory: true)
+            Task { @MainActor in
+                do { try await writeRecoveryTest(in: directory) }
+                catch {
+                    FileHandle.standardError.write(Data(error.localizedDescription.utf8))
+                    exit(EXIT_FAILURE)
+                }
+            }
+            dispatchMain()
+        }
+        if arguments.count == 2, arguments.first == "--read-recovery-test" {
+            _ = NSApplication.shared
+            try readRecoveryTest(in: URL(fileURLWithPath: arguments[1], isDirectory: true))
             return
         }
         if arguments.first == "--smoke-test" {
@@ -47,6 +66,7 @@ struct KongWriterLauncher {
             throw CocoaError(.fileReadCorruptFile)
         }
         try transferSmokeTest()
+        try manuscriptSmokeTest()
         let composition = WriterTextView(usingTextLayoutManager: true)
         composition.string = "《論語》"
         composition.setSelectedRange(NSRange(location: (composition.string as NSString).length, length: 0))
@@ -60,6 +80,113 @@ struct KongWriterLauncher {
         print("AppKit marked-text composition and commit passed.")
         print("AppKit editor and RTF round trip passed: Chinese, Unicode and bold selection.")
     }
+    @MainActor
+    private static func writeRecoveryTest(in directory: URL) async throws {
+        RecoveryCheckpoint.useTestDirectory(directory)
+        for name in ["论语讲稿", "学术书稿"] {
+            var manuscript = DraftDocument()
+            let text = NSAttributedString(string: name + "尚未保存的正文")
+            try manuscript.chapters[0].update(from: text)
+            RecoveryCheckpoint.schedule(manuscript, name: name)
+        }
+        let deadline = Date().addingTimeInterval(10)
+        repeat {
+            try await Task.sleep(for: .milliseconds(50))
+            let files = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+            if files.filter({ $0.hasSuffix(".json") }).count == 2 {
+                try Data().write(to: directory.appendingPathComponent("ready"), options: .atomic)
+                return
+            }
+        } while Date() < deadline
+        throw WordTransferError.incompatible("两份文稿的自动检查点未及时写入。")
+    }
+
+    @MainActor
+    private static func readRecoveryTest(in directory: URL) throws {
+        RecoveryCheckpoint.useTestDirectory(directory)
+        let entries = try RecoveryCheckpoint.entries()
+        guard Set(entries.map(\.name)) == ["论语讲稿", "学术书稿"],
+              Set(entries.map(\.id)).count == 2 else { throw CocoaError(.fileReadCorruptFile) }
+        for item in entries {
+            let recovered = try RecoveryCheckpoint.load(item.id)
+            let contents = try recovered.compiledText()
+            guard contents.string == item.name + "尚未保存的正文" else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
+        print("Two independent manuscript checkpoints survived process termination.")
+    }
+
+    @MainActor
+    private static func manuscriptSmokeTest() throws {
+        var manuscript = DraftDocument()
+        let first = WriterNote(number: 1, text: "First source\nSecond paragraph")
+        let second = WriterNote(number: 2, text: "Another source")
+        manuscript.notes = [first, second]
+        let body = NSMutableAttributedString(string: "論語", attributes: WriterParagraphStyle.body.attributes())
+        body.append(FootnoteAnchors.symbol(first.id, attributes: WriterParagraphStyle.body.attributes()))
+        body.append(NSAttributedString(string: "原文"))
+        try manuscript.chapters[0].update(from: body)
+        let next = NSMutableAttributedString(string: "論語", attributes: WriterParagraphStyle.body.attributes())
+        next.append(FootnoteAnchors.symbol(second.id, attributes: WriterParagraphStyle.body.attributes()))
+        var chapter = WriterChapter(title: "第二章", restartPageNumber: 4)
+        try chapter.update(from: next)
+        manuscript.chapters.append(chapter)
+        manuscript.includeContentsInPDF = true
+        let encoded = try JSONEncoder().encode(manuscript)
+        var decoded = try DraftDocument.readNative(encoded)
+        decoded.chapters.swapAt(0, 1)
+        let numbers = FootnoteAnchors.numbers(for: decoded)
+        guard numbers[second.id] == 1, numbers[first.id] == 2 else {
+            throw WordTransferError.incompatible("脚注锚点未能随章节重排。")
+        }
+        let hits = ManuscriptSearch.find("論語", in: decoded, only: nil)
+        let replaced = try ManuscriptSearch.replacing(hits, with: "经典", in: decoded)
+        guard hits.count == 2, FootnoteAnchors.numbers(for: replaced) == numbers else {
+            throw WordTransferError.incompatible("全文替换应保留脚注锚点。")
+        }
+        guard let pdf = PDFDocument(data: try PageComposer.pdf(for: replaced)), pdf.pageCount >= 3,
+              pdf.page(at: 0)?.annotations.contains(where: { $0.destination?.page != nil }) == true else {
+            throw WordTransferError.incompatible("PDF 目录页未产生跳转链接。")
+        }
+
+        var undoable = decoded
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        undo.beginUndoGrouping()
+        let binding = Binding(get: { undoable }, set: { undoable = $0 })
+        DocumentEditUndo(binding: binding, undo: undo, name: "全部替换").apply(replaced)
+        undo.endUndoGrouping()
+        guard ManuscriptSearch.find("经典", in: undoable, only: nil).count == 2, undo.canUndo else {
+            throw WordTransferError.incompatible("全稿替换的撤销操作未注册。")
+        }
+        undo.undo()
+        guard ManuscriptSearch.find("論語", in: undoable, only: nil).count == 2 else {
+            throw WordTransferError.incompatible("一次撤销应恢复全稿。")
+        }
+
+        let guardrail = SaveBaseline()
+        let location = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: location) }
+        let original = Data("current saved file".utf8)
+        try original.write(to: location, options: .atomic)
+        guardrail.accept(try Data(contentsOf: location))
+        try guardrail.checkAndStage(existing: Data(contentsOf: location), output: Data("next version".utf8))
+        let external = Data("externally edited".utf8)
+        try external.write(to: location, options: .atomic)
+        do {
+            try guardrail.checkAndStage(existing: Data(contentsOf: location), output: Data("new write".utf8))
+            throw CocoaError(.fileWriteUnknown)
+        } catch WordTransferError.incompatible {}
+        guard try Data(contentsOf: location) == external else { throw CocoaError(.fileReadCorruptFile) }
+        guardrail.markExternalChange(true)
+        do {
+            try guardrail.checkAndStage(existing: original, output: Data("cached write".utf8))
+            throw CocoaError(.fileWriteUnknown)
+        } catch WordTransferError.incompatible {}
+        print("Stable RTF anchors, search across chapters, clickable PDF contents and disk-baseline guard passed.")
+    }
+
     @MainActor
     private static func transferSmokeTest() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -99,7 +226,7 @@ struct KongWriterLauncher {
 struct KongWriterApp: App {
     var body: some Scene {
         DocumentGroup(newDocument: DraftDocument()) { file in
-            DraftWindow(document: file.$document)
+            DraftWindow(document: file.$document, fileURL: file.fileURL)
         }
         .commands {
             CommandMenu("格式") {

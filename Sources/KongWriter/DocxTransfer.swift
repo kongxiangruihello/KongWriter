@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import ZIPFoundation
 
-enum WriterParagraphStyle: String, Codable, CaseIterable, Identifiable {
+enum WriterParagraphStyle: String, Codable, CaseIterable, Identifiable, Sendable {
     case body, heading1, heading2, heading3, quotation
     var id: Self { self }
 
@@ -56,6 +56,8 @@ extension NSAttributedString.Key {
 struct DocxImport {
     let text: NSAttributedString
     let unsupported: [String]
+    let notes: [WriterNote]
+    let changes: [String]
     var readOnly: Bool { !unsupported.isEmpty }
 }
 
@@ -124,7 +126,7 @@ enum DocxTransfer {
         }
 
         let issueNames: [String: String] = [
-            "footnoteReference": "脚注", "endnoteReference": "尾注", "tbl": "表格",
+            "endnoteReference": "尾注", "tbl": "表格",
             "drawing": "图片或绘图", "object": "嵌入对象", "pict": "传统图形",
             "commentRangeStart": "批注", "commentReference": "批注",
             "ins": "修订", "del": "修订", "moveFrom": "修订", "moveTo": "修订",
@@ -138,17 +140,71 @@ enum DocxTransfer {
         ]
         let supported: Set<String> = [
             "p", "pPr", "r", "rPr", "t", "tab", "pStyle", "b", "i", "bCs", "iCs", "lang",
-            "sectPr", "pgSz", "pgMar", "cols", "docGrid", "proofErr", "lastRenderedPageBreak"
+            "sectPr", "pgSz", "pgMar", "cols", "docGrid", "proofErr", "lastRenderedPageBreak", "footnoteReference",
+            "footnotePr", "numFmt", "numStart", "numRestart", "pos"
         ]
         var findings: [String: Int] = [:]
+        var changes: [String] = []
+        var paragraphOrdinal = 0
+        var sectionOrdinal = 0
+        var footnotes: [Int: WriterNote] = [:]
+        let references = try body.nodes(forXPath: ".//*[local-name()='footnoteReference']").compactMap { $0 as? XMLElement }
+        if !references.isEmpty {
+            let documentURL = URL(fileURLWithPath: "/" + documentPath)
+            let parent = documentURL.deletingLastPathComponent().path
+            let relationshipPath = String(parent.dropFirst()) + (parent == "/" ? "" : "/") + "_rels/" + documentURL.lastPathComponent + ".rels"
+            if let relations = try? readPart(relationshipPath), let link = elements(relations.rootElement()).first(where: {
+                $0.attribute(forName: "Type")?.stringValue == officeRelationships + "/footnotes"
+            }), link.attribute(forName: "TargetMode")?.stringValue != "External",
+               let part = link.attribute(forName: "Target")?.stringValue, !part.contains("\\"), !part.contains(":"),
+               !part.split(separator: "/").contains("..") {
+                let path = part.hasPrefix("/") ? String(part.dropFirst()) :
+                    (parent == "/" ? part : String(parent.dropFirst()) + "/" + part)
+                if let footnotePart = try? readPart(path), let root = footnotePart.rootElement(),
+                   root.uri == wordNamespace, root.localName == "footnotes" {
+                    for entry in wordChildren(root, named: "footnote") {
+                        guard attribute("type", of: entry) == nil || attribute("type", of: entry) == "normal",
+                              let raw = attribute("id", of: entry), let wordID = Int(raw) else { continue }
+                        let supportedNoteElements: Set<String> = ["p", "r", "rPr", "rStyle", "pPr", "pStyle",
+                                                                 "t", "footnoteRef", "tab", "br", "lang"]
+                        let nodes = try entry.nodes(forXPath: ".//*").compactMap { $0 as? XMLElement }
+                        if nodes.contains(where: { $0.uri != wordNamespace || !supportedNoteElements.contains($0.localName ?? "") })
+                            || footnotes[wordID] != nil {
+                            findings["脚注格式或结构超出支持范围", default: 0] += 1
+                        }
+                        let lines = wordChildren(entry, named: "p").map { paragraph in
+                            wordChildren(paragraph, named: "r").flatMap { elements($0) }.map { element in
+                                switch element.localName {
+                                case "t": element.stringValue ?? ""
+                                case "tab": "\t"
+                                case "br": "\n"
+                                default: ""
+                                }
+                            }.joined()
+                        }
+                        footnotes[wordID] = WriterNote(number: footnotes.count + 1, text: lines.joined(separator: "\n"))
+                    }
+                }
+            }
+        }
         let descendants = try body.nodes(forXPath: ".//*").compactMap { $0 as? XMLElement }
         for element in descendants {
             guard element.uri == wordNamespace, let name = element.localName else {
                 findings["扩展 XML 内容", default: 0] += 1
                 continue
             }
+            if name == "p" { paragraphOrdinal += 1 }
+            if name == "sectPr" { sectionOrdinal += 1 }
+            if name == "pgSz" { changes.append("第 \(max(1, sectionOrdinal)) 节纸张改用 A4") }
+            if name == "pgMar" { changes.append("第 \(max(1, sectionOrdinal)) 节页边距改用 KongWriter 默认值") }
             if let label = issueNames[name] {
-                findings[label, default: 0] += 1
+                let position = switch name {
+                case "headerReference", "footerReference": "第 \(max(1, sectionOrdinal)) 节"
+                case "ins", "del", "moveFrom", "moveTo", "commentRangeStart", "commentReference":
+                    "第 \(max(1, paragraphOrdinal)) 段"
+                default: ""
+                }
+                findings[position + label, default: 0] += 1
             } else if !supported.contains(name) && name != "rStyle" {
                 findings["未验证的 Word 元素：\(name)", default: 0] += 1
             }
@@ -156,21 +212,28 @@ enum DocxTransfer {
                !WriterParagraphStyle.allCases.contains(where: { $0.wordID == id }) {
                 findings["自定义段落样式：\(id)", default: 0] += 1
             }
-            if name == "rStyle" {
+            let noteSetting: [String: String] = ["numFmt": "decimal", "numStart": "1",
+                                                 "numRestart": "continuous", "pos": "pageBottom"]
+            if let accepted = noteSetting[name],
+               element.parent?.localName != "footnotePr" || attribute("val", of: element) != accepted {
+                findings["脚注编号方式或位置超出支持范围", default: 0] += 1
+            }
+            if name == "rStyle", attribute("val", of: element) != "FootnoteReference" {
                 findings["字符样式", default: 0] += 1
             }
         }
         let pathSet = Set(entries.keys)
-        for (suffix, title) in [("/footnotes.xml", "脚注"), ("/endnotes.xml", "尾注"),
-                                ("/comments.xml", "批注"), ("/numbering.xml", "列表编号定义")] {
+        for (suffix, title) in [("/endnotes.xml", "尾注"), ("/comments.xml", "批注")] {
             if pathSet.contains(where: { $0.hasSuffix(suffix) }),
-               findings[title] == nil, title != "列表编号定义" {
+               findings[title] == nil {
                 findings[title] = 1
             }
         }
         let paragraphs = try body.nodes(forXPath: ".//*[local-name()='p']").compactMap { $0 as? XMLElement }
             .filter { $0.uri == wordNamespace }
         let text = NSMutableAttributedString(string: "")
+        var orderedNotes: [WriterNote] = []
+        var usedNotes = Set<UUID>()
         for (index, paragraph) in paragraphs.enumerated() {
             let styleID = wordChildren(wordChildren(paragraph, named: "pPr").first, named: "pStyle")
                 .first.flatMap { attribute("val", of: $0) }
@@ -195,7 +258,21 @@ enum DocxTransfer {
                     case "t": value += child.stringValue ?? ""
                     case "tab": value += "\t"
                     case "br": value += "\n"
-                    case "footnoteReference", "endnoteReference": value += "［注］"
+                    case "footnoteReference":
+                        text.append(NSAttributedString(string: value, attributes: attributes))
+                        value = ""
+                        if let raw = attribute("id", of: child), let wordID = Int(raw), var note = footnotes[wordID],
+                           attribute("customMarkFollows", of: child) == nil {
+                            if usedNotes.insert(note.id).inserted {
+                                note.number = orderedNotes.count + 1
+                                orderedNotes.append(note)
+                            }
+                            text.append(FootnoteAnchors.symbol(note.id, attributes: attributes))
+                        } else {
+                            findings["第 \(index + 1) 段的脚注无法完整导入", default: 0] += 1
+                            value = "［注］"
+                        }
+                    case "endnoteReference": value += "［尾注］"
                     default: break
                     }
                 }
@@ -207,20 +284,30 @@ enum DocxTransfer {
         }
         if paragraphs.isEmpty { throw WordTransferError.malformed }
         return DocxImport(text: text, unsupported: findings.sorted(by: { $0.key < $1.key })
-            .map { "\($0.key)（\($0.value)）" })
+            .map { "\($0.key)（\($0.value)）" }, notes: orderedNotes, changes: changes)
     }
 
-    static func write(_ text: NSAttributedString, to url: URL) throws {
+    static func write(_ text: NSAttributedString, notes: [WriterNote] = [], to url: URL) throws {
         let archive = try Archive(accessMode: .create)
-        let paragraphXML = try paragraphs(from: text)
+        let anchors = FootnoteAnchors.locations(in: text)
+        let lookup = Dictionary(uniqueKeysWithValues: notes.map { ($0.id, $0) })
+        let references = Dictionary(uniqueKeysWithValues: anchors.enumerated().map { ($0.element.1.location, $0.offset + 1) })
+        let noteEntries = try anchors.map { id, _ in
+            guard let note = lookup[id], validXML(note.text) else {
+                throw WordTransferError.incompatible("有脚注缺少正文或包含无效字符，已中止导出。")
+            }
+            return note
+        }
+        let paragraphXML = try paragraphs(from: text, references: references)
         let override = "application/vnd.openxmlformats-officedocument.wordprocessingml"
-        let parts = [
+        var parts = [
             "[Content_Types].xml": """
             <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
             <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
             <Default Extension="xml" ContentType="application/xml"/>
             <Override PartName="/word/document.xml" ContentType="\(override).document.main+xml"/>
             <Override PartName="/word/styles.xml" ContentType="\(override).styles+xml"/>
+            \(noteEntries.isEmpty ? "" : "<Override PartName=\"/word/footnotes.xml\" ContentType=\"\(override).footnotes+xml\"/>")
             </Types>
             """,
             "_rels/.rels": """
@@ -231,6 +318,7 @@ enum DocxTransfer {
             "word/_rels/document.xml.rels": """
             <Relationships xmlns="\(packageRelationships)">
             <Relationship Id="rId1" Type="\(officeRelationships)/styles" Target="styles.xml"/>
+            \(noteEntries.isEmpty ? "" : "<Relationship Id=\"rId2\" Type=\"\(officeRelationships)/footnotes\" Target=\"footnotes.xml\"/>")
             </Relationships>
             """,
             "word/document.xml": """
@@ -242,6 +330,22 @@ enum DocxTransfer {
             <w:styles xmlns:w="\(wordNamespace)">\(wordStyles())</w:styles>
             """
         ]
+        if !noteEntries.isEmpty {
+            let body = noteEntries.enumerated().map { index, note in
+                let lines = note.text.replacingOccurrences(of: "\r\n", with: "\n")
+                    .replacingOccurrences(of: "\r", with: "\n").components(separatedBy: "\n")
+                let paragraphs = lines.enumerated().map { lineIndex, line in
+                    let reference = lineIndex == 0 ? "<w:r>\(footnoteReferenceStyle)<w:footnoteRef/></w:r>" : ""
+                    return "<w:p>\(reference)<w:r>\(wordText(line))</w:r></w:p>"
+                }.joined()
+                return "<w:footnote w:id=\"\(index + 1)\">\(paragraphs)</w:footnote>"
+            }.joined()
+            let separators = """
+            <w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>
+            <w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>
+            """
+            parts["word/footnotes.xml"] = "<w:footnotes xmlns:w=\"\(wordNamespace)\">\(separators)\(body)</w:footnotes>"
+        }
         for (path, xml) in parts.sorted(by: { $0.key < $1.key }) {
             let bytes = Data(("<?xml version=\"1.0\" encoding=\"UTF-8\"?>" + xml).utf8)
             try archive.addEntry(with: path, type: .file, uncompressedSize: Int64(bytes.count), compressionMethod: .deflate) {
@@ -267,12 +371,9 @@ enum DocxTransfer {
         }
     }
 
-    private static func paragraphs(from text: NSAttributedString) throws -> String {
+    private static func paragraphs(from text: NSAttributedString, references: [Int: Int]) throws -> String {
         let plain = text.string as NSString
-        guard !text.string.unicodeScalars.contains(where: { scalar in
-            let value = scalar.value
-            return value < 32 && value != 9 && value != 10 && value != 13 || value == 0xFFFE || value == 0xFFFF
-        }) else { throw WordTransferError.incompatible("文稿有 DOCX 不支持的控制字符。") }
+        guard validXML(text.string) else { throw WordTransferError.incompatible("文稿有 DOCX 不支持的控制字符。") }
         var chunks: [String] = []
         var cursor = 0
         repeat {
@@ -287,10 +388,20 @@ enum DocxTransfer {
                 let traits = NSFontManager.shared.traits(of: font)
                 let styleXML = (traits.contains(.boldFontMask) ? "<w:b/>" : "")
                     + (traits.contains(.italicFontMask) ? "<w:i/>" : "")
-                let content = plain.substring(with: span).components(separatedBy: "\t").map {
-                    "<w:t xml:space=\"preserve\">\(escaped($0))</w:t>"
-                }.joined(separator: "<w:tab/>")
-                xml += "<w:r><w:rPr>\(styleXML)</w:rPr>\(content)</w:r>"
+                var start = span.location
+                for offset in span.location..<NSMaxRange(span) {
+                    guard let id = references[offset] else { continue }
+                    if start < offset {
+                        let value = plain.substring(with: NSRange(location: start, length: offset - start))
+                        xml += "<w:r><w:rPr>\(styleXML)</w:rPr>\(wordText(value))</w:r>"
+                    }
+                    xml += "<w:r>\(footnoteReferenceStyle)<w:footnoteReference w:id=\"\(id)\"/></w:r>"
+                    start = offset + 1
+                }
+                if start < NSMaxRange(span) {
+                    let value = plain.substring(with: NSRange(location: start, length: NSMaxRange(span) - start))
+                    xml += "<w:r><w:rPr>\(styleXML)</w:rPr>\(wordText(value))</w:r>"
+                }
             }
             chunks.append(xml + "</w:p>")
             if cursor == end { break }
@@ -307,13 +418,29 @@ enum DocxTransfer {
         return WriterParagraphStyle.allCases.first { $0.headingLevel == paragraph?.headerLevel } ?? .body
     }
 
+    private static let footnoteReferenceStyle = #"<w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr>"#
+
     private static func wordStyles() -> String {
-        WriterParagraphStyle.allCases.map { style in
+        let footnote = #"<w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>"#
+        return footnote + WriterParagraphStyle.allCases.map { style in
             let base = style == .body ? "" : "<w:basedOn w:val=\"Normal\"/>"
             let outline = style.headingLevel > 0 ? "<w:pPr><w:outlineLvl w:val=\"\(style.headingLevel - 1)\"/></w:pPr>" : ""
             let name = style.headingLevel > 0 ? "heading \(style.headingLevel)" : style.wordID
             return "<w:style w:type=\"paragraph\" w:styleId=\"\(style.wordID)\"><w:name w:val=\"\(name)\"/>\(base)\(outline)</w:style>"
         }.joined()
+    }
+
+    private static func validXML(_ value: String) -> Bool {
+        !value.unicodeScalars.contains {
+            let code = $0.value
+            return (code < 32 && code != 9 && code != 10 && code != 13) || code == 0xFFFE || code == 0xFFFF
+        }
+    }
+
+    private static func wordText(_ value: String) -> String {
+        value.components(separatedBy: "\t").map {
+            "<w:t xml:space=\"preserve\">\(escaped($0))</w:t>"
+        }.joined(separator: "<w:tab/>")
     }
 
     private static func escaped(_ value: String) -> String {

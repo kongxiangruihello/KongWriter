@@ -1,0 +1,115 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct WriterUpdateSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("writerIncludePrereleases") private var includePrereleases = true
+    @AppStorage("writerCheckUpdatesOnLaunch") private var checkOnLaunch = false
+    @State private var release: WriterRelease?
+    @State private var task: Task<Void, Never>?
+    @State private var progress: Double?
+    @State private var status = "正在查询 GitHub 发布…"
+    @State private var downloaded: URL?
+    @State private var failure: String?
+    @State private var retry: (() -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("KongWriter 软件更新").font(.title2)
+            LabeledContent("当前版本", value: ReleaseUpdater.currentVersion)
+            LabeledContent("可用版本", value: release?.tag_name ?? "—")
+            Toggle("包含预发行版", isOn: $includePrereleases).disabled(task != nil)
+            Toggle("启动时自动检查更新", isOn: $checkOnLaunch)
+            if let progress {
+                ProgressView(value: progress) { Text(status) } currentValueLabel: {
+                    Text(progress, format: .percent.precision(.fractionLength(0)))
+                }
+            } else if task != nil {
+                ProgressView(status)
+            } else {
+                Text(failure ?? status).foregroundStyle(failure == nil ? Color.secondary : Color.red)
+            }
+            HStack {
+                if let release {
+                    Button("发布说明") { NSWorkspace.shared.open(release.html_url) }
+                    if release.diskImage != nil, downloaded == nil {
+                        Button("下载并校验 DMG…") { chooseDownload(release) }.disabled(task != nil)
+                    }
+                }
+                if let downloaded {
+                    Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([downloaded]) }
+                }
+                if let retry, failure != nil {
+                    Button("重试", action: retry)
+                }
+                Spacer()
+                if task != nil {
+                    Button("取消") { task?.cancel() }
+                } else if failure == nil {
+                    Button("重新检查", action: check)
+                }
+                Button("关闭") { dismiss() }
+            }
+        }.padding(18).frame(minWidth: 540)
+        .onAppear(perform: check)
+        .onDisappear { task?.cancel() }
+    }
+
+    private func check() {
+        guard task == nil else { return }
+        failure = nil
+        downloaded = nil
+        retry = check
+        status = "正在查询 GitHub 发布…"
+        task = Task { @MainActor in
+            defer { task = nil }
+            do {
+                let result = try await ReleaseUpdater.available(includingPrerelease: includePrereleases)
+                try Task.checkCancellation()
+                release = result
+                status = release == nil ? "您已使用此渠道的最新版本。" : "发现新版本。"
+            } catch {
+                if Task.isCancelled { status = "检查已取消。" }
+                else { failure = error.localizedDescription }
+            }
+        }
+    }
+
+    private func chooseDownload(_ release: WriterRelease) {
+        guard let asset = release.diskImage else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = asset.name
+        if let type = UTType(filenameExtension: "dmg") { panel.allowedContentTypes = [type] }
+        guard panel.runModal() == .OK, let target = panel.url else { return }
+        download(release, asset: asset, to: target)
+    }
+
+    private func download(_ release: WriterRelease, asset: WriterRelease.Asset, to target: URL) {
+        guard task == nil else { return }
+        failure = nil
+        progress = 0
+        status = "正在下载…"
+        retry = { download(release, asset: asset, to: target) }
+        task = Task { @MainActor in
+            defer { task = nil; progress = nil }
+            do {
+                let bytes = try await ReleaseUpdater.download(asset, tag: release.tag_name) { value in
+                    progress = value
+                    status = value == 1 ? "正在校验 SHA-256…" : "正在下载…"
+                }
+                try Task.checkCancellation()
+                try DocxTransfer.writeExclusive(bytes, to: target)
+                downloaded = target
+                status = "下载和 SHA-256 校验通过。打开磁盘映像可安装。"
+            } catch {
+                if Task.isCancelled {
+                    status = "下载已取消。"
+                    failure = status
+                } else {
+                    failure = error.localizedDescription
+                }
+            }
+        }
+    }
+}

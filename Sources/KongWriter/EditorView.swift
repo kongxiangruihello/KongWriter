@@ -5,6 +5,9 @@ struct EditorView: NSViewRepresentable {
     @Binding var chapter: WriterChapter
     @Binding var editorView: WriterTextView?
     let didSelect: (NSRange) -> Void
+    let openNote: (UUID) -> Void
+    let notesForCopy: ([UUID]) -> [WriterNote]
+    let restorePastedNotes: ([WriterNote]) -> Void
     let reportError: (Error) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -30,6 +33,12 @@ struct EditorView: NSViewRepresentable {
         view.frame = NSRect(origin: .zero, size: scroll.contentSize)
         view.setAccessibilityLabel("正文")
         view.delegate = context.coordinator
+        view.notesForCopy = { [weak coordinator = context.coordinator] ids in
+            coordinator?.editor.notesForCopy(ids) ?? []
+        }
+        view.receivePastedNotes = { [weak coordinator = context.coordinator] notes in
+            coordinator?.editor.restorePastedNotes(notes)
+        }
         scroll.documentView = view
         let connection = $editorView
         Task { @MainActor in connection.wrappedValue = view }
@@ -68,6 +77,12 @@ struct EditorView: NSViewRepresentable {
             }
         }
 
+        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+            guard let id = FootnoteAnchors.id(from: link) else { return false }
+            editor.openNote(id)
+            return true
+        }
+
         func textViewDidChangeSelection(_ notification: Notification) {
             guard !isLoading, let view = notification.object as? WriterTextView else { return }
             let range = view.selectedRange()
@@ -90,6 +105,41 @@ struct EditorView: NSViewRepresentable {
 }
 
 final class WriterTextView: NSTextView {
+    private static let noteType = NSPasteboard.PasteboardType("com.kongwriter.footnote-clipboard")
+    var notesForCopy: (([UUID]) -> [WriterNote])?
+    var receivePastedNotes: (([WriterNote]) -> Void)?
+
+    private func notePayload() -> Data? {
+        let range = selectedRange()
+        guard range.length > 0, let textStorage,
+              NSMaxRange(range) <= textStorage.length else { return nil }
+        let selection = textStorage.attributedSubstring(from: range)
+        let ids = FootnoteAnchors.locations(in: selection).map { $0.0 }
+        guard !ids.isEmpty, let notes = notesForCopy?(ids), !notes.isEmpty else { return nil }
+        return try? JSONEncoder().encode(notes)
+    }
+
+    override func copy(_ sender: Any?) {
+        let payload = notePayload()
+        super.copy(sender)
+        if let payload { NSPasteboard.general.setData(payload, forType: Self.noteType) }
+    }
+
+    override func cut(_ sender: Any?) {
+        let payload = notePayload()
+        super.cut(sender)
+        if let payload { NSPasteboard.general.setData(payload, forType: Self.noteType) }
+    }
+
+    override func paste(_ sender: Any?) {
+        let payload = NSPasteboard.general.data(forType: Self.noteType)
+        super.paste(sender)
+        guard let payload, payload.count <= 4 * 1024 * 1024, let textStorage,
+              let notes = try? JSONDecoder().decode([WriterNote].self, from: payload) else { return }
+        let active = Set(FootnoteAnchors.locations(in: textStorage).map { $0.0 })
+        receivePastedNotes?(notes.filter { active.contains($0.id) })
+    }
+
     @objc func toggleWriterBold(_ sender: Any?) {
         toggleFontTrait(.boldFontMask)
     }
@@ -115,22 +165,41 @@ final class WriterTextView: NSTextView {
         let attributes = WriterParagraphStyle.body.attributes()
         typingAttributes = attributes
         guard selection.length > 0, shouldChangeText(in: selection, replacementString: nil) else { return }
+        let copy = textStorage.attributedSubstring(from: selection)
+        let anchors = FootnoteAnchors.locations(in: copy)
         textStorage.setAttributes(attributes, range: selection)
+        for (id, local) in anchors {
+            let destination = NSRange(location: selection.location + local.location, length: local.length)
+            textStorage.replaceCharacters(in: destination, with: FootnoteAnchors.symbol(id, attributes: attributes))
+        }
         didChangeText()
     }
 
-    func updateFormatting(font: NSFont, lineSpacing: CGFloat, paragraphSpacing: CGFloat) {
+    func updateFormatting(font: NSFont, lineSpacing: CGFloat, paragraphSpacing: CGFloat,
+                          paragraphBefore: CGFloat = 0, leftIndent: CGFloat? = nil) {
         guard let textStorage else { return }
         let selection = selectedRange()
         let original = (typingAttributes[.paragraphStyle] as? NSParagraphStyle) ?? .default
         let style = original.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
         style.lineSpacing = lineSpacing
         style.paragraphSpacing = paragraphSpacing
+        style.paragraphSpacingBefore = paragraphBefore
+        if let leftIndent {
+            style.headIndent = leftIndent
+            style.firstLineHeadIndent = leftIndent
+        }
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .paragraphStyle: style]
         for (key, value) in attributes { typingAttributes[key] = value }
         guard selection.length > 0, shouldChangeText(in: selection, replacementString: nil) else { return }
         textStorage.addAttributes(attributes, range: selection)
         didChangeText()
+    }
+
+    override func insertNewline(_ sender: Any?) {
+        let styleID = typingAttributes[.writerParagraphStyle] as? String
+        let isHeading = styleID.flatMap(WriterParagraphStyle.init(rawValue:)).map { $0.headingLevel > 0 } ?? false
+        super.insertNewline(sender)
+        if isHeading, !hasMarkedText() { typingAttributes = WriterParagraphStyle.body.attributes() }
     }
 
     func navigate(_ range: NSRange) {
