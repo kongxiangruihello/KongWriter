@@ -5,13 +5,31 @@
     <key>CFBundleIdentifier</key><string>com.kongwriter.app</string>
     <key>CFBundleExecutable</key><string>KongWriter</string>
     <key>CFBundleName</key><string>KongWriter</string>
+    <key>CFBundleIconFile</key><string>KongWriter.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleVersion</key><string>2</string>
+    <key>KongWriterReleaseTag</key><string>v0.1.0-alpha.2</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>com.kongwriter.manuscript</string>
+            <key>UTTypeDescription</key><string>KongWriter Manuscript</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>kongwriter</string></array></dict>
+        </dict>
+    </array>
     <key>CFBundleDocumentTypes</key>
     <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>KongWriter Manuscript</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>LSHandlerRank</key><string>Owner</string>
+            <key>LSItemContentTypes</key><array><string>com.kongwriter.manuscript</string></array>
+        </dict>
         <dict>
             <key>CFBundleTypeName</key><string>Rich Text Format</string>
             <key>CFBundleTypeRole</key><string>Editor</string>
