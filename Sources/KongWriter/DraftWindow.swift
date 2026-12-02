@@ -19,6 +19,12 @@ struct DraftWindow: View {
     @State private var showSearch = false
     @State private var query = ""
     @State private var replacement = ""
+    @State private var searchWholeManuscript = false
+    @State private var searchHits: [ManuscriptHit] = []
+    @State private var confirmReplacement = false
+    @State private var navigateOnChapterChange: NSRange?
+    @State private var headingDepth = 3
+    @State private var paragraphBefore = 0.0
     @State private var failure: String?
     @State private var notice: String?
     @State private var imported: DocxImport?
@@ -32,9 +38,9 @@ struct DraftWindow: View {
     @State private var showLibrary = false
     @State private var source = WriterSource()
     @State private var note = ""
-    @State private var onlineRelease: WriterRelease?
-    @State private var updateDialog = false
-    @State private var checkingUpdates = false
+    @State private var updateSheet = false
+    @AppStorage("writerCheckUpdatesOnLaunch") private var checkOnLaunch = false
+    @AppStorage("writerLastOnlineCheck") private var lastOnlineCheck = 0.0
     @State private var sourceURL: URL?
     @State private var showTransferConfirmation = false
     @State private var exportCurrentChapter = false
@@ -134,9 +140,7 @@ struct DraftWindow: View {
                 Button { showInspector.toggle() } label: { Label("检查器", systemImage: "sidebar.right") }
                     .foregroundStyle(showInspector ? Color.accentColor : Color.primary)
                 Menu {
-                    Button(checkingUpdates ? "正在检查…" : "检查更新…", action: checkUpdates)
-                        .disabled(checkingUpdates)
-                    Toggle("包含预发行版", isOn: $includePrereleases)
+                    Button("软件更新…") { updateSheet = true }
                     Button("恢复文稿检查点…", action: openRecovery)
                 } label: { Label("更多", systemImage: "ellipsis.circle") }
             }
@@ -155,6 +159,11 @@ struct DraftWindow: View {
         }
         .sheet(isPresented: $showLibrary) { library }
         .sheet(isPresented: $recoverySheet) { recovery }
+        .confirmationDialog("全部替换", isPresented: $confirmReplacement, titleVisibility: .visible) {
+            Button("替换 \(searchHits.count) 处", role: .destructive, action: replaceAll)
+        } message: {
+            Text(replacementSummary)
+        }
         .confirmationDialog("导出 Word 副本", isPresented: $showTransferConfirmation, titleVisibility: .visible) {
             Button("继续选择新文件…", action: exportWord)
         } message: {
@@ -167,16 +176,16 @@ struct DraftWindow: View {
             }
             Button("关闭", role: .cancel) {}
         }
-        .alert("检查更新", isPresented: $updateDialog) {
-            if let onlineRelease {
-                if onlineRelease.diskImage != nil {
-                    Button("下载并校验 DMG…") { downloadUpdate(onlineRelease) }
+        .sheet(isPresented: $updateSheet) { WriterUpdateSheet() }
+        .task {
+            let now = Date().timeIntervalSince1970
+            if checkOnLaunch && now - lastOnlineCheck >= 86_400 {
+                lastOnlineCheck = now
+                if let release = try? await ReleaseUpdater.available(includingPrerelease: includePrereleases),
+                   ReleaseUpdater.precedes(ReleaseUpdater.currentVersion, release.tag_name) {
+                    updateSheet = true
                 }
-                Button("打开 GitHub 下载页") { NSWorkspace.shared.open(onlineRelease.html_url) }
             }
-            Button("关闭", role: .cancel) {}
-        } message: {
-            Text(onlineRelease.map { "发现新版本 \($0.tag_name)。请从 GitHub 下载。" } ?? "此更新渠道暂时没有更高版本。")
         }
         .alert("无法完成操作", isPresented: $failure.valuePresent) {
             Button("关闭") { failure = nil }
@@ -191,7 +200,17 @@ struct DraftWindow: View {
                 if document.manuscriptID == nil { document.manuscriptID = UUID() }
             } catch { report(error) }
         }
+        .onChange(of: query) { _, _ in refreshSearch() }
+        .onChange(of: searchWholeManuscript) { _, _ in refreshSearch() }
+        .onChange(of: activeChapter) { _, _ in
+            if !searchWholeManuscript { refreshSearch() }
+            if let range = navigateOnChapterChange {
+                navigateOnChapterChange = nil
+                Task { @MainActor in editor?.navigate(range) }
+            }
+        }
         .onChange(of: document) { _, changed in
+            refreshSearch()
             let name = fileURL?.deletingPathExtension().lastPathComponent ?? importedName ?? changed.chapters[0].title
             RecoveryCheckpoint.schedule(changed, name: name)
         }
@@ -228,9 +247,16 @@ struct DraftWindow: View {
                     }
                 }
                 Section("本章标题") {
-                    ForEach(headingItems, id: \.offset) { item in
+                    Picker("显示层级", selection: $headingDepth) {
+                        Text("一级").tag(1)
+                        Text("二级").tag(2)
+                        Text("三级").tag(3)
+                    }.pickerStyle(.segmented)
+                    let currentHeading = headingItems.last { $0.offset <= selection.location }?.offset
+                    ForEach(headingItems.filter { $0.level <= headingDepth }, id: \.offset) { item in
                         Button(item.title) { editor?.navigate(NSRange(location: item.offset, length: 0)) }
                             .buttonStyle(.plain).padding(.leading, CGFloat(max(0, item.level - 1)) * 8)
+                            .foregroundStyle(currentHeading == item.offset ? Color.accentColor : Color.primary)
                     }
                 }
             }.listStyle(.sidebar)
@@ -261,10 +287,12 @@ struct DraftWindow: View {
                 TextField("字体名称", text: $fontName, prompt: Text("系统字体"))
                 Stepper("字号 \(Int(size)) pt", value: $size, in: 8...72)
                 Stepper("行间距 \(Int(lineSpace)) pt", value: $lineSpace, in: 0...36)
+                Stepper("段前间距 \(Int(paragraphBefore)) pt", value: $paragraphBefore, in: 0...48)
                 Stepper("段后间距 \(Int(paragraphSpace)) pt", value: $paragraphSpace, in: 0...48)
                 Button("应用格式") {
                     editor?.updateFormatting(font: NSFont(name: fontName, size: size) ?? .systemFont(ofSize: size),
-                                             lineSpacing: lineSpace, paragraphSpacing: paragraphSpace)
+                                             lineSpacing: lineSpace, paragraphSpacing: paragraphSpace,
+                                             paragraphBefore: paragraphBefore)
                 }
                 Toggle("PDF 自动生成目录", isOn: Binding(
                     get: { document.includeContentsInPDF ?? false },
@@ -287,19 +315,33 @@ struct DraftWindow: View {
     }
 
     private var searchBar: some View {
-        HStack {
-            TextField("查找", text: $query).onSubmit { nextMatch() }
-            let total = matches
-            Text(total.firstIndex(of: selection).map { "\($0 + 1) / \(total.count)" } ?? "\(total.count) 处")
-                .font(.caption)
-            Button("下一处", action: nextMatch).disabled(matches.isEmpty)
-            TextField("替换为", text: $replacement)
-            Button("替换") { replaceMatch() }.disabled(matches.isEmpty)
-            Button("全部替换") { replaceAll() }.disabled(matches.isEmpty)
-            Button { showSearch = false } label: { Image(systemName: "xmark") }.accessibilityLabel("关闭查找")
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                TextField("查找", text: $query).onSubmit { nextMatch() }
+                Toggle("全稿", isOn: $searchWholeManuscript).toggleStyle(.checkbox)
+                Text("\(searchHits.count) 处").font(.caption)
+                Button("下一处", action: nextMatch).disabled(searchHits.isEmpty)
+                TextField("替换为", text: $replacement)
+                Button("替换", action: replaceMatch).disabled(searchHits.isEmpty)
+                Button("全部替换") { confirmReplacement = true }.disabled(searchHits.isEmpty)
+                Button { showSearch = false } label: { Image(systemName: "xmark") }.accessibilityLabel("关闭查找")
+            }
+            if searchWholeManuscript && !searchHits.isEmpty {
+                let grouped = Dictionary(grouping: searchHits, by: \.chapter)
+                ScrollView(.horizontal) {
+                    HStack {
+                        ForEach(grouped.keys.sorted(), id: \.self) { index in
+                            if let first = grouped[index]?.first, document.chapters.indices.contains(index) {
+                                Button("\(document.chapters[index].title)（\(grouped[index]?.count ?? 0)）") {
+                                    navigate(first)
+                                }.buttonStyle(.bordered)
+                            }
+                        }
+                    }
+                }
+            }
         }.padding(7)
     }
-
     private var library: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -366,18 +408,16 @@ struct DraftWindow: View {
         return selection.length > 0 ? "选区 \(count) 字" : "本章 \(count) 字"
     }
 
-    private var matches: [NSRange] {
-        guard !query.isEmpty, let source = editor?.string else { return [] }
-        let value = source as NSString
-        var results: [NSRange] = []
-        var current = NSRange(location: 0, length: value.length)
-        while current.length > 0 {
-            let match = value.range(of: query, options: .caseInsensitive, range: current)
-            guard match.location != NSNotFound, match.length > 0 else { break }
-            results.append(match)
-            current = NSRange(location: NSMaxRange(match), length: value.length - NSMaxRange(match))
-        }
-        return results
+    private var replacementSummary: String {
+        let groups = Dictionary(grouping: searchHits, by: \.chapter)
+        return groups.keys.sorted().compactMap { index in
+            guard document.chapters.indices.contains(index) else { return nil }
+            return "\(document.chapters[index].title)：\(groups[index]?.count ?? 0) 处"
+        }.joined(separator: "\n")
+    }
+
+    private func refreshSearch() {
+        searchHits = ManuscriptSearch.find(query, in: document, only: searchWholeManuscript ? nil : currentIndex)
     }
 
     private func fontTrait(_ trait: NSFontTraitMask) -> Bool {
@@ -399,24 +439,41 @@ struct DraftWindow: View {
         return results
     }
 
+    private func navigate(_ hit: ManuscriptHit) {
+        guard document.chapters.indices.contains(hit.chapter) else { return }
+        if hit.chapter == currentIndex {
+            editor?.navigate(hit.range)
+        } else {
+            navigateOnChapterChange = hit.range
+            activeChapter = hit.chapter
+        }
+    }
+
     private func nextMatch() {
-        guard let target = matches.first(where: { $0.location >= NSMaxRange(selection) }) ?? matches.first else { return }
-        editor?.navigate(target)
+        if let hit = searchHits.first(where: { $0.chapter > currentIndex ||
+            ($0.chapter == currentIndex && $0.range.location >= NSMaxRange(selection)) }) ?? searchHits.first {
+            navigate(hit)
+        }
     }
 
     private func replaceMatch() {
-        guard let editor else { return }
+        guard imported?.readOnly != true, let editor, !editor.hasMarkedText() else { return }
         let range = editor.selectedRange()
-        guard matches.contains(range) else { nextMatch(); return }
+        guard searchHits.contains(where: { $0.chapter == currentIndex && $0.range == range }) else { nextMatch(); return }
         editor.insertText(replacement, replacementRange: range)
     }
 
     private func replaceAll() {
-        guard let editor else { return }
-        let all = matches.reversed()
-        editor.undoManager?.beginUndoGrouping()
-        defer { editor.undoManager?.endUndoGrouping() }
-        for range in all { editor.insertText(replacement, replacementRange: range) }
+        guard imported?.readOnly != true, editor?.hasMarkedText() != true else { return }
+        do {
+            let verified = ManuscriptSearch.find(query, in: document, only: searchWholeManuscript ? nil : currentIndex)
+            guard verified == searchHits else {
+                searchHits = verified
+                throw WordTransferError.incompatible("文稿内容已变动，请重新确认替换范围。")
+            }
+            let revised = try ManuscriptSearch.replacing(verified, with: replacement, in: document)
+            performDocumentEdit(revised, name: "全部替换")
+        } catch { report(error) }
     }
 
     private func addChapter() {
@@ -699,34 +756,6 @@ struct DraftWindow: View {
         } catch { report(error) }
     }
 
-    private func checkUpdates() {
-        checkingUpdates = true
-        Task { @MainActor in
-            defer { checkingUpdates = false }
-            do {
-                onlineRelease = try await ReleaseUpdater.available(includingPrerelease: includePrereleases)
-                updateDialog = true
-            } catch { report(error) }
-        }
-    }
-
-    private func downloadUpdate(_ release: WriterRelease) {
-        guard let asset = release.diskImage, !checkingUpdates else { return }
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = asset.name
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
-        checkingUpdates = true
-        Task { @MainActor in
-            defer { checkingUpdates = false }
-            do {
-                let bytes = try await ReleaseUpdater.download(asset, tag: release.tag_name)
-                try DocxTransfer.writeExclusive(bytes, to: destination)
-                NSWorkspace.shared.activateFileViewerSelecting([destination])
-                notice = "更新已下载并通过 SHA-256 校验。请打开磁盘映像安装。"
-            } catch { report(error) }
-        }
-    }
-
     private func inspectDiskVersion() {
         guard let fileURL else { return }
         do {
@@ -791,18 +820,7 @@ struct DraftWindow: View {
     }
 
     private func performDocumentEdit(_ revised: DraftDocument, name: String) {
-        let binding = $document
-        func apply(_ next: DraftDocument, undo: UndoManager?) {
-            let before = binding.wrappedValue
-            if let undo {
-                undo.registerUndo(withTarget: undo) { manager in
-                    MainActor.assumeIsolated { apply(before, undo: manager) }
-                }
-                undo.setActionName(name)
-            }
-            binding.wrappedValue = next
-        }
-        apply(revised, undo: undoManager)
+        DocumentEditUndo(binding: $document, undo: undoManager, name: name).apply(revised)
     }
 
     private func report(_ error: Error) {

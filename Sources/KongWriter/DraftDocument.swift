@@ -7,13 +7,13 @@ extension UTType {
     static let wordOpenXML = UTType(filenameExtension: "docx") ?? .data
 }
 
-struct StyleSpan: Codable, Equatable {
+struct StyleSpan: Codable, Equatable, Sendable {
     let offset: Int
     let length: Int
     let style: WriterParagraphStyle
 }
 
-struct WriterChapter: Codable, Equatable, Identifiable {
+struct WriterChapter: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
     var title = "正文"
     var rtf = WriterChapter.emptyRTF
@@ -48,13 +48,13 @@ struct WriterChapter: Codable, Equatable, Identifiable {
     }
 }
 
-struct WriterNote: Codable, Equatable, Identifiable {
+struct WriterNote: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
     var number: Int
     var text: String
 }
 
-struct WriterSource: Codable, Equatable, Identifiable {
+struct WriterSource: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
     var author = ""
     var title = ""
@@ -70,7 +70,7 @@ struct WriterSource: Codable, Equatable, Identifiable {
     }
 }
 
-struct DraftDocument: FileDocument, Codable, Equatable {
+struct DraftDocument: FileDocument, Codable, Equatable, Sendable {
     static let readableContentTypes: [UTType] = [.kongWriter, .rtf]
     static let writableContentTypes: [UTType] = [.kongWriter, .rtf]
 

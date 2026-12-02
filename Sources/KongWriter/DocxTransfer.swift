@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import ZIPFoundation
 
-enum WriterParagraphStyle: String, Codable, CaseIterable, Identifiable {
+enum WriterParagraphStyle: String, Codable, CaseIterable, Identifiable, Sendable {
     case body, heading1, heading2, heading3, quotation
     var id: Self { self }
 

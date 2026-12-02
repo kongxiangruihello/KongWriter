@@ -126,18 +126,27 @@ final class WriterTextView: NSTextView {
         didChangeText()
     }
 
-    func updateFormatting(font: NSFont, lineSpacing: CGFloat, paragraphSpacing: CGFloat) {
+    func updateFormatting(font: NSFont, lineSpacing: CGFloat, paragraphSpacing: CGFloat,
+                          paragraphBefore: CGFloat = 0) {
         guard let textStorage else { return }
         let selection = selectedRange()
         let original = (typingAttributes[.paragraphStyle] as? NSParagraphStyle) ?? .default
         let style = original.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
         style.lineSpacing = lineSpacing
         style.paragraphSpacing = paragraphSpacing
+        style.paragraphSpacingBefore = paragraphBefore
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .paragraphStyle: style]
         for (key, value) in attributes { typingAttributes[key] = value }
         guard selection.length > 0, shouldChangeText(in: selection, replacementString: nil) else { return }
         textStorage.addAttributes(attributes, range: selection)
         didChangeText()
+    }
+
+    override func insertNewline(_ sender: Any?) {
+        let styleID = typingAttributes[.writerParagraphStyle] as? String
+        let isHeading = styleID.flatMap(WriterParagraphStyle.init(rawValue:)).map { $0.headingLevel > 0 } ?? false
+        super.insertNewline(sender)
+        if isHeading, !hasMarkedText() { typingAttributes = WriterParagraphStyle.body.attributes() }
     }
 
     func navigate(_ range: NSRange) {

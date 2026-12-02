@@ -1,4 +1,5 @@
 import AppKit
+import PDFKit
 import SwiftUI
 
 @main
@@ -47,6 +48,7 @@ struct KongWriterLauncher {
             throw CocoaError(.fileReadCorruptFile)
         }
         try transferSmokeTest()
+        try manuscriptSmokeTest()
         let composition = WriterTextView(usingTextLayoutManager: true)
         composition.string = "《論語》"
         composition.setSelectedRange(NSRange(location: (composition.string as NSString).length, length: 0))
@@ -60,6 +62,51 @@ struct KongWriterLauncher {
         print("AppKit marked-text composition and commit passed.")
         print("AppKit editor and RTF round trip passed: Chinese, Unicode and bold selection.")
     }
+    @MainActor
+    private static func manuscriptSmokeTest() throws {
+        var manuscript = DraftDocument()
+        let first = WriterNote(number: 1, text: "First source\nSecond paragraph")
+        let second = WriterNote(number: 2, text: "Another source")
+        manuscript.notes = [first, second]
+        let body = NSMutableAttributedString(string: "論語", attributes: WriterParagraphStyle.body.attributes())
+        body.append(FootnoteAnchors.symbol(first.id, attributes: WriterParagraphStyle.body.attributes()))
+        body.append(NSAttributedString(string: "原文"))
+        try manuscript.chapters[0].update(from: body)
+        let next = NSMutableAttributedString(string: "論語", attributes: WriterParagraphStyle.body.attributes())
+        next.append(FootnoteAnchors.symbol(second.id, attributes: WriterParagraphStyle.body.attributes()))
+        var chapter = WriterChapter(title: "第二章", restartPageNumber: 4)
+        try chapter.update(from: next)
+        manuscript.chapters.append(chapter)
+        manuscript.includeContentsInPDF = true
+        let encoded = try JSONEncoder().encode(manuscript)
+        var decoded = try DraftDocument.readNative(encoded)
+        decoded.chapters.swapAt(0, 1)
+        let numbers = FootnoteAnchors.numbers(for: decoded)
+        guard numbers[second.id] == 1, numbers[first.id] == 2 else {
+            throw WordTransferError.incompatible("脚注锚点未能随章节重排。")
+        }
+        let hits = ManuscriptSearch.find("論語", in: decoded, only: nil)
+        let replaced = try ManuscriptSearch.replacing(hits, with: "经典", in: decoded)
+        guard hits.count == 2, FootnoteAnchors.numbers(for: replaced) == numbers else {
+            throw WordTransferError.incompatible("全文替换应保留脚注锚点。")
+        }
+        guard let pdf = PDFDocument(data: try PageComposer.pdf(for: replaced)), pdf.pageCount >= 3,
+              pdf.page(at: 0)?.annotations.contains(where: { $0.destination?.page != nil }) == true else {
+            throw WordTransferError.incompatible("PDF 目录页未产生跳转链接。")
+        }
+
+        let guardrail = SaveBaseline()
+        let original = Data("current saved file".utf8)
+        guardrail.accept(original)
+        try guardrail.checkAndStage(existing: original, output: Data("next version".utf8))
+        do {
+            try guardrail.checkAndStage(existing: Data("externally edited".utf8), output: Data("new write".utf8))
+            throw CocoaError(.fileWriteUnknown)
+        } catch WordTransferError.incompatible {}
+        guard guardrail.accepts(original) else { throw CocoaError(.fileReadCorruptFile) }
+        print("Stable RTF anchors, search across chapters, clickable PDF contents and disk-baseline guard passed.")
+    }
+
     @MainActor
     private static func transferSmokeTest() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)

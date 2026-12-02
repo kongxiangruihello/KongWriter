@@ -59,15 +59,22 @@ enum PageComposer {
         }
 
         var contentsPageCount = 0
+        var contentsLinks: [ContentsLink] = []
         if includeContents && !folios.isEmpty {
             let lines = folios.map { item in
                 String(repeating: "　", count: item.level - 1) + "\(item.title)  ·  \(item.label)"
             }
-            let contents = NSAttributedString(string: "目录\n\n" + lines.joined(separator: "\n"),
-                                              attributes: WriterParagraphStyle.body.attributes())
-            let rendered = try render(contents, notes: [], margin: margin, firstPage: 1)
+            var body = "目录\n\n"
+            var offsets: [Int: Int] = [:]
+            for (index, line) in lines.enumerated() {
+                offsets[body.utf16.count] = index
+                body += line + "\n"
+            }
+            let contents = NSAttributedString(string: body, attributes: WriterParagraphStyle.body.attributes())
+            let rendered = try render(contents, notes: [], margin: margin, firstPage: 1, contentsOffsets: offsets)
             try append(rendered)
             contentsPageCount = rendered.starts.count
+            contentsLinks = rendered.links
         }
         for chapter in chapters { try append(chapter) }
         let outline = PDFOutline()
@@ -78,18 +85,32 @@ enum PageComposer {
             entry.destination = PDFDestination(page: page, at: CGPoint(x: margin, y: paper.maxY - margin))
             outline.insertChild(entry, at: outline.numberOfChildren)
         }
+        for link in contentsLinks {
+            guard let contentsPage = output.page(at: link.page),
+                  let destination = output.page(at: contentsPageCount + folios[link.folio].page) else { continue }
+            let annotation = PDFAnnotation(bounds: link.rect, forType: .link, withProperties: nil)
+            annotation.destination = PDFDestination(page: destination, at: CGPoint(x: margin, y: paper.maxY - margin))
+            contentsPage.addAnnotation(annotation)
+        }
         output.outlineRoot = outline
         guard let data = output.dataRepresentation() else { throw CocoaError(.fileWriteUnknown) }
         return data
     }
 
+    private struct ContentsLink {
+        let page: Int
+        let folio: Int
+        let rect: CGRect
+    }
+
     private struct Rendered {
         let data: Data
         let starts: [Int]
+        let links: [ContentsLink]
     }
 
     private static func render(_ manuscript: NSAttributedString, notes: [WriterNote], margin: CGFloat,
-                               firstPage: Int) throws -> Rendered {
+                               firstPage: Int, contentsOffsets: [Int: Int] = [:]) throws -> Rendered {
         let text = NSMutableAttributedString(attributedString: manuscript)
         let full = NSRange(location: 0, length: text.length)
         text.addAttribute(.foregroundColor, value: NSColor.black, range: full)
@@ -107,11 +128,26 @@ enum PageComposer {
         var cursor = 0
         var pageNumber = firstPage
         var starts: [Int] = []
+        var links: [ContentsLink] = []
+        let plain = text.string as NSString
+        func bodyFrame(start: Int, rect: CGRect) -> CTFrame {
+            let layout = frame(framesetter, start: start, rect: rect)
+            let length = CTFrameGetVisibleStringRange(layout).length
+            let stop = start + length
+            guard stop < text.length, length > 0 else { return layout }
+            let last = plain.paragraphRange(for: NSRange(location: stop - 1, length: 0))
+            if last.location > start, NSMaxRange(last) == stop,
+               DocxTransfer.semanticStyle(in: text, at: last.location).headingLevel > 0 {
+                return frame(framesetter, start: start, length: last.location - start, rect: rect)
+            }
+            return layout
+        }
         repeat {
             starts.append(cursor)
-            var reservation: CGFloat = pending.length > 0 ? 140 : 0
+            let isContinuation = pending.length > 0
+            var reservation: CGFloat = isContinuation ? 140 : 0
             var noteIDs: [Int] = []
-            var body = frame(framesetter, start: cursor, rect: textArea)
+            var body = bodyFrame(start: cursor, rect: textArea)
             var visible = CTFrameGetVisibleStringRange(body)
             while cursor < text.length {
                 let capacity = NSRange(location: cursor, length: visible.length)
@@ -123,13 +159,13 @@ enum PageComposer {
                 reservation = 140
                 let reduced = CGRect(x: textArea.minX, y: textArea.minY + reservation,
                                      width: textArea.width, height: textArea.height - reservation)
-                body = frame(framesetter, start: cursor, rect: reduced)
+                body = bodyFrame(start: cursor, rect: reduced)
                 visible = CTFrameGetVisibleStringRange(body)
             }
             if reservation > 0 && cursor < text.length {
                 let reduced = CGRect(x: textArea.minX, y: textArea.minY + reservation,
                                      width: textArea.width, height: textArea.height - reservation)
-                body = frame(framesetter, start: cursor, rect: reduced)
+                body = bodyFrame(start: cursor, rect: reduced)
                 visible = CTFrameGetVisibleStringRange(body)
                 let capacity = NSRange(location: cursor, length: visible.length)
                 noteIDs = marker.matches(in: text.string, range: capacity).compactMap { match in
@@ -149,9 +185,35 @@ enum PageComposer {
             }
             context.beginPDFPage(nil)
             context.textMatrix = .identity
-            if cursor < text.length { CTFrameDraw(body, context) }
+            if cursor < text.length {
+                CTFrameDraw(body, context)
+                if !contentsOffsets.isEmpty {
+                    let lines = CTFrameGetLines(body) as? [CTLine] ?? []
+                    var origins = [CGPoint](repeating: .zero, count: lines.count)
+                    if !lines.isEmpty {
+                        origins.withUnsafeMutableBufferPointer {
+                            CTFrameGetLineOrigins(body, CFRange(location: 0, length: 0), $0.baseAddress!)
+                        }
+                    }
+                    for (index, line) in lines.enumerated() {
+                        let range = CTLineGetStringRange(line)
+                        guard let link = contentsOffsets[range.location] else { continue }
+                        let rect = CGRect(x: textArea.minX, y: textArea.minY + reservation + origins[index].y - 3,
+                                          width: textArea.width, height: 18)
+                        links.append(ContentsLink(page: starts.count - 1, folio: link, rect: rect))
+                    }
+                }
+            }
             if pending.length > 0 {
-                let noteArea = CGRect(x: textArea.minX, y: textArea.minY, width: textArea.width, height: 124)
+                let noteArea = CGRect(x: textArea.minX, y: textArea.minY, width: textArea.width,
+                                      height: isContinuation ? 109 : 124)
+                if isContinuation {
+                    let continued = NSAttributedString(string: "脚注续", attributes: [
+                        .font: NSFont.boldSystemFont(ofSize: 9), .foregroundColor: NSColor.black
+                    ])
+                    context.textPosition = CGPoint(x: noteArea.minX, y: noteArea.maxY + 4)
+                    CTLineDraw(CTLineCreateWithAttributedString(continued), context)
+                }
                 let noteFrame = frame(CTFramesetterCreateWithAttributedString(pending), start: 0, rect: noteArea)
                 let used = CTFrameGetVisibleStringRange(noteFrame).length
                 guard used > 0 else { throw WordTransferError.incompatible("脚注无法放入当前页面。") }
@@ -170,11 +232,11 @@ enum PageComposer {
             pageNumber += 1
         } while cursor < text.length || pending.length > 0
         context.closePDF()
-        return Rendered(data: data as Data, starts: starts)
+        return Rendered(data: data as Data, starts: starts, links: links)
     }
 
-    private static func frame(_ setter: CTFramesetter, start: Int, rect: CGRect) -> CTFrame {
-        CTFramesetterCreateFrame(setter, CFRange(location: start, length: 0), CGPath(rect: rect, transform: nil), nil)
+    private static func frame(_ setter: CTFramesetter, start: Int, length: Int = 0, rect: CGRect) -> CTFrame {
+        CTFramesetterCreateFrame(setter, CFRange(location: start, length: length), CGPath(rect: rect, transform: nil), nil)
     }
 }
 
