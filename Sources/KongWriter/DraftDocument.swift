@@ -18,6 +18,7 @@ struct WriterChapter: Codable, Equatable, Identifiable {
     var title = "正文"
     var rtf = WriterChapter.emptyRTF
     var styles: [StyleSpan] = []
+    var restartPageNumber: Int?
 
     static let emptyRTF = Data(#"{\rtf1\ansi\deff0{\fonttbl{\f0 Helvetica;}}\f0\fs30 }"#.utf8)
 
@@ -78,6 +79,7 @@ struct DraftDocument: FileDocument, Codable, Equatable {
     var notes: [WriterNote] = []
     var sources: [WriterSource] = []
     var margin: Double = 72
+    var includeContentsInPDF: Bool?
 
     init() {}
 
@@ -99,7 +101,8 @@ struct DraftDocument: FileDocument, Codable, Equatable {
         guard draft.schemaVersion == 1, !draft.chapters.isEmpty,
               Set(draft.chapters.map(\.id)).count == draft.chapters.count,
               Set(draft.notes.map(\.number)).count == draft.notes.count,
-              draft.notes.allSatisfy({ $0.number > 0 }),
+              draft.notes.allSatisfy({ $0.number > 0 && $0.number < 1_000_000 }),
+              draft.chapters.allSatisfy({ $0.restartPageNumber.map { (1...9999).contains($0) } ?? true }),
               (36...144).contains(draft.margin) else {
             throw CocoaError(.fileReadCorruptFile)
         }
@@ -118,7 +121,7 @@ struct DraftDocument: FileDocument, Codable, Equatable {
 
     @MainActor
     func compiledText() throws -> NSAttributedString {
-        let all = NSMutableAttributedString()
+        let all = NSMutableAttributedString(string: "")
         for (index, chapter) in chapters.enumerated() {
             if index > 0 { all.append(NSAttributedString(string: "\n\n")) }
             if chapters.count > 1 {

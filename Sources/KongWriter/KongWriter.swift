@@ -5,7 +5,22 @@ import SwiftUI
 struct KongWriterLauncher {
     @MainActor
     static func main() throws {
-        if CommandLine.arguments.contains("--smoke-test") {
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments.first == "--inspect-docx", arguments.count == 2 {
+            _ = NSApplication.shared
+            let result = try DocxTransfer.read(URL(fileURLWithPath: arguments[1]))
+            let encoded = try JSONEncoder().encode(result.unsupported)
+            print(String(decoding: encoded, as: UTF8.self))
+            return
+        }
+        if arguments.first == "--roundtrip-docx", arguments.count == 3 {
+            _ = NSApplication.shared
+            let result = try DocxTransfer.read(URL(fileURLWithPath: arguments[1]))
+            guard !result.readOnly else { throw WordTransferError.incompatible(result.unsupported.joined(separator: "、")) }
+            try DocxTransfer.write(result.text, to: URL(fileURLWithPath: arguments[2]))
+            return
+        }
+        if arguments.first == "--smoke-test" {
             _ = NSApplication.shared
             try smokeTest()
             return
@@ -32,6 +47,17 @@ struct KongWriterLauncher {
             throw CocoaError(.fileReadCorruptFile)
         }
         try transferSmokeTest()
+        let composition = WriterTextView(usingTextLayoutManager: true)
+        composition.string = "《論語》"
+        composition.setSelectedRange(NSRange(location: (composition.string as NSString).length, length: 0))
+        let explicit = NSRange(location: NSNotFound, length: 0)
+        composition.setMarkedText("zhong", selectedRange: NSRange(location: 5, length: 0), replacementRange: explicit)
+        guard composition.hasMarkedText() else { throw CocoaError(.fileWriteUnknown) }
+        composition.insertText("中", replacementRange: explicit)
+        guard !composition.hasMarkedText(), composition.string == "《論語》中" else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        print("AppKit marked-text composition and commit passed.")
         print("AppKit editor and RTF round trip passed: Chinese, Unicode and bold selection.")
     }
     @MainActor

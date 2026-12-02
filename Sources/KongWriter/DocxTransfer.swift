@@ -83,6 +83,8 @@ enum DocxTransfer {
     private static let maxPartBytes = 16 * 1024 * 1024
 
     static func read(_ url: URL) throws -> DocxImport {
+        let metadata = try url.resourceValues(forKeys: [.fileSizeKey])
+        guard (metadata.fileSize ?? Int.max) <= 128 * 1024 * 1024 else { throw WordTransferError.tooLarge }
         let archive = try Archive(url: url, accessMode: .read)
         var entries: [String: Entry] = [:]
         for entry in archive {
@@ -128,11 +130,15 @@ enum DocxTransfer {
             "ins": "修订", "del": "修订", "moveFrom": "修订", "moveTo": "修订",
             "fldSimple": "域", "instrText": "域", "hyperlink": "超链接", "sdt": "内容控件",
             "numPr": "自动编号", "altChunk": "嵌入内容", "headerReference": "页眉",
-            "footerReference": "页脚", "pageBreakBefore": "强制分页", "tab": "制表符",
+            "footerReference": "页脚", "pageBreakBefore": "强制分页",
             "br": "手动换行或分页", "vertAlign": "上标或下标", "ruby": "注音",
             "u": "下划线", "strike": "删除线", "highlight": "高亮",
             "shd": "背景底纹", "rFonts": "原文字体", "sz": "原文字号", "color": "文字颜色",
             "jc": "对齐方式", "ind": "段落缩进", "spacing": "自定义段落间距"
+        ]
+        let supported: Set<String> = [
+            "p", "pPr", "r", "rPr", "t", "tab", "pStyle", "b", "i", "bCs", "iCs", "lang",
+            "sectPr", "pgSz", "pgMar", "cols", "docGrid", "proofErr", "lastRenderedPageBreak"
         ]
         var findings: [String: Int] = [:]
         let descendants = try body.nodes(forXPath: ".//*").compactMap { $0 as? XMLElement }
@@ -143,6 +149,8 @@ enum DocxTransfer {
             }
             if let label = issueNames[name] {
                 findings[label, default: 0] += 1
+            } else if !supported.contains(name) && name != "rStyle" {
+                findings["未验证的 Word 元素：\(name)", default: 0] += 1
             }
             if name == "pStyle", let id = attribute("val", of: element),
                !WriterParagraphStyle.allCases.contains(where: { $0.wordID == id }) {
@@ -162,7 +170,7 @@ enum DocxTransfer {
         }
         let paragraphs = try body.nodes(forXPath: ".//*[local-name()='p']").compactMap { $0 as? XMLElement }
             .filter { $0.uri == wordNamespace }
-        let text = NSMutableAttributedString()
+        let text = NSMutableAttributedString(string: "")
         for (index, paragraph) in paragraphs.enumerated() {
             let styleID = wordChildren(wordChildren(paragraph, named: "pPr").first, named: "pStyle")
                 .first.flatMap { attribute("val", of: $0) }
@@ -174,10 +182,10 @@ enum DocxTransfer {
                 var attributes = base
                 let properties = wordChildren(run, named: "rPr").first
                 var font = base[.font] as? NSFont ?? .systemFont(ofSize: 15)
-                if isEnabled(wordChildren(properties, named: "b").first) {
+                if isEnabled(wordChildren(properties, named: "b").first ?? wordChildren(properties, named: "bCs").first) {
                     font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
                 }
-                if isEnabled(wordChildren(properties, named: "i").first) {
+                if isEnabled(wordChildren(properties, named: "i").first ?? wordChildren(properties, named: "iCs").first) {
                     font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
                 }
                 attributes[.font] = font
