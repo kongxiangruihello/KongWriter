@@ -134,7 +134,8 @@ struct ManuscriptReviewView: View {
                 guard !imported.readOnly else {
                     throw WordTransferError.incompatible("此 DOCX 的结构超出对照范围：" + imported.unsupported.joined(separator: "、"))
                 }
-                older = try draftForComparison(imported)
+                let target = try secondVersion.map { try stored($0) } ?? draft
+                older = try draftForComparison(imported, against: target)
             } else {
                 let data = try ManuscriptVersions.read(url, limit: 128 * 1024 * 1024)
                 older = try DraftDocument.readNative(data)
@@ -144,11 +145,11 @@ struct ManuscriptReviewView: View {
         } catch { failure = error.localizedDescription }
     }
 
-    private func draftForComparison(_ imported: DocxImport) throws -> DraftDocument {
+    private func draftForComparison(_ imported: DocxImport, against target: DraftDocument) throws -> DraftDocument {
         var result = DraftDocument()
         result.notes = imported.notes
-        if draft.chapters.count == 1 {
-            result.chapters[0].title = draft.chapters[0].title
+        if target.chapters.count == 1 {
+            result.chapters[0].title = target.chapters[0].title
             try result.chapters[0].update(from: imported.text)
             return result
         }

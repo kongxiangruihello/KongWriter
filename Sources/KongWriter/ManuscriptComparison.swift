@@ -106,8 +106,11 @@ enum ManuscriptComparison {
 
         func label(_ note: Note) -> String {
             guard let anchor = note.positions.first else { return "未引用脚注" }
+            let chapter = chapters[anchor.chapter]
+            let paragraph = chapter.paragraphs[anchor.paragraph] as NSString
+            let prefix = paragraph.substring(to: min(anchor.offset, paragraph.length)).count
             let more = note.positions.count > 1 ? "等 \(note.positions.count) 处" : ""
-            return "\(chapters[anchor.chapter].title) · 第 \(anchor.paragraph + 1) 段\(more)"
+            return "\(chapter.title) · 第 \(anchor.paragraph + 1) 段 · 字符 \(prefix + 1) 前\(more)"
         }
     }
 
@@ -180,7 +183,12 @@ enum ManuscriptComparison {
                 || (a.offset >= left.count - suffix && b.offset == a.offset + right.count - left.count)
         }
         func sameReference(_ a: Note, _ b: Note) -> Bool {
-            a.positions.count == b.positions.count && zip(a.positions, b.positions).allSatisfy { samePosition($0, $1) }
+            guard a.positions.count == b.positions.count else { return false }
+            let previous = a.positions.sorted {
+                (chapterPairs[$0.chapter] ?? -1, paragraphPairs[$0.chapter]?[$0.paragraph] ?? -1, $0.offset) <
+                    (chapterPairs[$1.chapter] ?? -1, paragraphPairs[$1.chapter]?[$1.paragraph] ?? -1, $1.offset)
+            }
+            return zip(previous, b.positions).allSatisfy { samePosition($0, $1) }
         }
         let byID = Dictionary(uniqueKeysWithValues: new.notes.map { ($0.id, $0) })
         var matches = [UUID: Note]()
@@ -201,10 +209,13 @@ enum ManuscriptComparison {
             }
         }
         let unmatched = new.notes.filter { !used.contains($0.id) }
-        let byChapter = Dictionary(grouping: unmatched) { $0.positions.first?.chapter }
+        let byParagraph = Dictionary(grouping: unmatched) { note in
+            note.positions.first.map { "\($0.chapter):\($0.paragraph)" }
+        }
         for note in old.notes where matches[note.id] == nil {
-            guard let oldChapter = note.positions.first?.chapter, let newChapter = chapterPairs[oldChapter],
-                  let candidates = byChapter[newChapter] else { continue }
+            guard let first = note.positions.first, let newChapter = chapterPairs[first.chapter],
+                  let newParagraph = paragraphPairs[first.chapter]?[first.paragraph],
+                  let candidates = byParagraph["\(newChapter):\(newParagraph)"] else { continue }
             let possible = candidates.filter { !used.contains($0.id) && sameReference(note, $0) }
             if possible.count == 1, let other = possible.first {
                 matches[note.id] = other

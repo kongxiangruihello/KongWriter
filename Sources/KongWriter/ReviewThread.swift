@@ -57,7 +57,7 @@ enum ParagraphReviews {
                     }
                 }
                 guard let first else { continue }
-                let paragraph = (text.string as NSString).paragraphRange(for: first)
+                let paragraph = (text.string as NSString).paragraphRange(for: NSRange(location: first.location, length: 0))
                 if chapter.id == chapterID { return (index, paragraph) }
                 if other == nil { other = (index, paragraph) } else { multipleOthers = true }
             }

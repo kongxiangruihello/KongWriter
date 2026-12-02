@@ -878,10 +878,9 @@ struct DraftWindow: View {
 
     private func exportNative() {
         do {
-            let data = try JSONEncoder().encode(document)
-            try export(type: .kongWriter, name: (importedName ?? "文稿") + "-副本.kongwriter") {
-                try DocxTransfer.writeExclusive(data, to: $0)
-            }
+            var copy = document
+            copy.manuscriptID = UUID()
+            try saveVersionCopy(copy, name: (importedName ?? "文稿") + "-副本")
         } catch { report(error) }
     }
 

@@ -66,6 +66,22 @@ enum ReviewVerification {
         print("Named snapshots, three-chapter manuscript diff, footnote changes, persistent review anchors and update channels passed.")
     }
 
+    nonisolated static func verifyPublicUpdate(metadata: URL) async throws {
+        let release = try JSONDecoder().decode(WriterRelease.self, from: Data(contentsOf: metadata))
+        guard let update = ReleaseUpdater.select(from: [release], installed: "v0.1.0-alpha.2",
+                                                   includingPrerelease: true),
+              update.tag_name == "v0.1.0-alpha.3", let asset = update.diskImage,
+              ReleaseUpdater.select(from: [release], installed: "v0.1.0-alpha.2", includingPrerelease: false) == nil else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let data = try await ReleaseUpdater.download(asset, tag: update.tag_name)
+        // UDIF disk images end with a 512-byte trailer whose first four bytes are 'koly'.
+        guard data.count > 512, data.suffix(512).prefix(4) == Data("koly".utf8) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        print("Public GitHub update selected, transferred through the app downloader and verified as an intact DMG.")
+    }
+
     private static func rich(_ text: String, note: UUID, tail: String) -> NSMutableAttributedString {
         let output = NSMutableAttributedString(string: text)
         output.append(FootnoteAnchors.symbol(note))

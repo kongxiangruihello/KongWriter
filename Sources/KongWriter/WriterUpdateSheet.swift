@@ -85,7 +85,7 @@ struct WriterUpdateSheet: View {
                 let result = try await ReleaseUpdater.available(includingPrerelease: includePrereleases)
                 try Task.checkCancellation()
                 release = result
-                status = release == nil ? "您已使用此渠道的最新版本。" : "发现新版本。"
+                status = release == nil ? "此渠道未找到高于当前版本的更新。" : "发现新版本。"
             } catch {
                 if Task.isCancelled { status = "检查已取消。" }
                 else { failure = error.localizedDescription }

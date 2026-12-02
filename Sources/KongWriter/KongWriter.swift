@@ -39,6 +39,19 @@ struct KongWriterLauncher {
             try readRecoveryTest(in: URL(fileURLWithPath: arguments[1], isDirectory: true))
             return
         }
+        if arguments.count == 2, arguments.first == "--verify-update-download" {
+            let metadata = URL(fileURLWithPath: arguments[1])
+            Task {
+                do {
+                    try await ReviewVerification.verifyPublicUpdate(metadata: metadata)
+                    exit(EXIT_SUCCESS)
+                } catch {
+                    FileHandle.standardError.write(Data(error.localizedDescription.utf8))
+                    exit(EXIT_FAILURE)
+                }
+            }
+            dispatchMain()
+        }
         if arguments.first == "--smoke-test" {
             _ = NSApplication.shared
             try smokeTest()

@@ -31,6 +31,13 @@ jobs:
       - run: python -m pip install python-docx==1.2.0
       - run: python -m Tools.validate_swift_word "$(swift build --show-bin-path)/KongWriter"
       - run: python -m Tools.validate_recovery "$(swift build --show-bin-path)/KongWriter"
+      - name: Test download of a public KongWriter update
+        if: matrix.os == 'macos-15'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/kongxiangruihello/KongWriter/releases/tags/v0.1.0-alpha.3 > "$RUNNER_TEMP/kongwriter-release.json"
+          "$(swift build --show-bin-path)/KongWriter" --verify-update-download "$RUNNER_TEMP/kongwriter-release.json"
       - name: Package development build
         if: matrix.os == 'macos-15'
         run: bash Tools/package-macos.sh

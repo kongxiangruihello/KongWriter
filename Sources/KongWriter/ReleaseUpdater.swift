@@ -42,7 +42,7 @@ enum ReleaseUpdater {
     static func select(from releases: [WriterRelease], installed: String, includingPrerelease: Bool) -> WriterRelease? {
         releases.filter {
             !$0.draft && (includingPrerelease || (!$0.prerelease && version($0.tag_name)?.identifiers.isEmpty == true))
-                && isReleaseURL($0.html_url) && $0.html_url.path.hasSuffix("/" + $0.tag_name)
+                && isReleaseURL($0.html_url) && $0.html_url.path == "/kongxiangruihello/KongWriter/releases/tag/" + $0.tag_name
                 && precedes(installed, $0.tag_name)
         }.max { precedes($0.tag_name, $1.tag_name) }
     }
