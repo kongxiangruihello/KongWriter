@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import PDFKit
 import SwiftUI
 
@@ -19,6 +20,23 @@ struct KongWriterLauncher {
             let result = try DocxTransfer.read(URL(fileURLWithPath: arguments[1]))
             guard !result.readOnly else { throw WordTransferError.incompatible(result.unsupported.joined(separator: "、")) }
             try DocxTransfer.write(result.text, notes: result.notes, to: URL(fileURLWithPath: arguments[2]))
+            return
+        }
+        if arguments.count == 2, arguments.first == "--write-recovery-test" {
+            _ = NSApplication.shared
+            let directory = URL(fileURLWithPath: arguments[1], isDirectory: true)
+            Task { @MainActor in
+                do { try await writeRecoveryTest(in: directory) }
+                catch {
+                    FileHandle.standardError.write(Data(error.localizedDescription.utf8))
+                    exit(EXIT_FAILURE)
+                }
+            }
+            dispatchMain()
+        }
+        if arguments.count == 2, arguments.first == "--read-recovery-test" {
+            _ = NSApplication.shared
+            try readRecoveryTest(in: URL(fileURLWithPath: arguments[1], isDirectory: true))
             return
         }
         if arguments.first == "--smoke-test" {
@@ -62,6 +80,43 @@ struct KongWriterLauncher {
         print("AppKit marked-text composition and commit passed.")
         print("AppKit editor and RTF round trip passed: Chinese, Unicode and bold selection.")
     }
+    @MainActor
+    private static func writeRecoveryTest(in directory: URL) async throws {
+        RecoveryCheckpoint.useTestDirectory(directory)
+        for name in ["论语讲稿", "学术书稿"] {
+            var manuscript = DraftDocument()
+            let text = NSAttributedString(string: name + "尚未保存的正文")
+            try manuscript.chapters[0].update(from: text)
+            RecoveryCheckpoint.schedule(manuscript, name: name)
+        }
+        let deadline = Date().addingTimeInterval(10)
+        repeat {
+            try await Task.sleep(for: .milliseconds(50))
+            let files = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+            if files.filter({ $0.hasSuffix(".json") }).count == 2 {
+                try Data().write(to: directory.appendingPathComponent("ready"), options: .atomic)
+                return
+            }
+        } while Date() < deadline
+        throw WordTransferError.incompatible("两份文稿的自动检查点未及时写入。")
+    }
+
+    @MainActor
+    private static func readRecoveryTest(in directory: URL) throws {
+        RecoveryCheckpoint.useTestDirectory(directory)
+        let entries = try RecoveryCheckpoint.entries()
+        guard Set(entries.map(\.name)) == ["论语讲稿", "学术书稿"],
+              Set(entries.map(\.id)).count == 2 else { throw CocoaError(.fileReadCorruptFile) }
+        for item in entries {
+            let recovered = try RecoveryCheckpoint.load(item.id)
+            let contents = try recovered.compiledText()
+            guard contents.string == item.name + "尚未保存的正文" else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
+        print("Two independent manuscript checkpoints survived process termination.")
+    }
+
     @MainActor
     private static func manuscriptSmokeTest() throws {
         var manuscript = DraftDocument()
@@ -111,14 +166,24 @@ struct KongWriterLauncher {
         }
 
         let guardrail = SaveBaseline()
+        let location = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: location) }
         let original = Data("current saved file".utf8)
-        guardrail.accept(original)
-        try guardrail.checkAndStage(existing: original, output: Data("next version".utf8))
+        try original.write(to: location, options: .atomic)
+        guardrail.accept(try Data(contentsOf: location))
+        try guardrail.checkAndStage(existing: Data(contentsOf: location), output: Data("next version".utf8))
+        let external = Data("externally edited".utf8)
+        try external.write(to: location, options: .atomic)
         do {
-            try guardrail.checkAndStage(existing: Data("externally edited".utf8), output: Data("new write".utf8))
+            try guardrail.checkAndStage(existing: Data(contentsOf: location), output: Data("new write".utf8))
             throw CocoaError(.fileWriteUnknown)
         } catch WordTransferError.incompatible {}
-        guard guardrail.accepts(original) else { throw CocoaError(.fileReadCorruptFile) }
+        guard try Data(contentsOf: location) == external else { throw CocoaError(.fileReadCorruptFile) }
+        guardrail.markExternalChange(true)
+        do {
+            try guardrail.checkAndStage(existing: original, output: Data("cached write".utf8))
+            throw CocoaError(.fileWriteUnknown)
+        } catch WordTransferError.incompatible {}
         print("Stable RTF anchors, search across chapters, clickable PDF contents and disk-baseline guard passed.")
     }
 

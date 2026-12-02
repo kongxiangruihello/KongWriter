@@ -5,13 +5,14 @@ import Foundation
 final class SaveBaseline: @unchecked Sendable, Equatable {
     private let lock = NSLock()
     private var known: [SHA256.Digest] = []
+    private var externallyChanged = false
 
     static func == (lhs: SaveBaseline, rhs: SaveBaseline) -> Bool { lhs === rhs }
 
     func checkAndStage(existing: Data?, output: Data) throws {
         lock.lock()
         defer { lock.unlock() }
-        if let existing, !known.contains(SHA256.hash(data: existing)) {
+        if externallyChanged || existing.map({ !known.contains(SHA256.hash(data: $0)) }) == true {
             throw WordTransferError.incompatible("磁盘文件已被其他程序修改。当前稿件仍保留，请使用新的文件名保存副本。")
         }
         remember(SHA256.hash(data: output))
@@ -21,6 +22,12 @@ final class SaveBaseline: @unchecked Sendable, Equatable {
         lock.lock()
         defer { lock.unlock() }
         remember(SHA256.hash(data: data))
+    }
+
+    func markExternalChange(_ value: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        externallyChanged = value
     }
 
     func accepts(_ data: Data) -> Bool {

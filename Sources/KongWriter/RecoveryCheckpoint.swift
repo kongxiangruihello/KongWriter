@@ -18,6 +18,12 @@ enum RecoveryCheckpoint {
 
     private static var timers: [UUID: Task<Void, Never>] = [:]
     private static var pending: [UUID: Record] = [:]
+    private static var testDirectory: URL?
+
+    static func useTestDirectory(_ directory: URL) {
+        precondition(timers.isEmpty && pending.isEmpty)
+        testDirectory = directory
+    }
 
     static func schedule(_ document: DraftDocument, name: String) {
         guard let id = document.manuscriptID else { return }
@@ -74,13 +80,19 @@ enum RecoveryCheckpoint {
     }
 
     private static func legacyURL() throws -> URL {
-        try directory().deletingLastPathComponent().appendingPathComponent("recovery.kongwriter")
+        if let testDirectory { return testDirectory.appendingPathComponent("legacy.recovery") }
+        return try directory().deletingLastPathComponent().appendingPathComponent("recovery.kongwriter")
     }
 
     private static func directory() throws -> URL {
         let fm = FileManager.default
-        let root = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-            .appendingPathComponent("KongWriter", isDirectory: true).appendingPathComponent("Recovery", isDirectory: true)
+        let root: URL
+        if let testDirectory {
+            root = testDirectory
+        } else {
+            root = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                .appendingPathComponent("KongWriter", isDirectory: true).appendingPathComponent("Recovery", isDirectory: true)
+        }
         try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return root
     }
