@@ -12,3 +12,15 @@
 | [版本历史](CHANGELOG.md) | 开发进度与版本记录 |
 
 本项目目前处于核心技术验证阶段。探针的运行命令见技术验证文档。
+
+## 原生编辑器开发版
+
+在 macOS 15 及以上、装有 Swift 6 工具链的环境运行：
+
+```bash
+swift run KongWriter
+swift run KongWriter --smoke-test
+bash Tools/package-macos.sh
+```
+
+原型使用 RTF，通过文件菜单新建、打开和保存，提供查找、粗体、斜体和系统文本编辑。DOCX、脚注和分页仍通过独立探针验证。打包脚本输出开发用 DMG、ZIP 和 SHA256SUMS。

@@ -3,3 +3,5 @@
 .swiftpm/
 __pycache__/
 *.pyc
+
+/dist/
