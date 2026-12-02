@@ -25,14 +25,13 @@ enum PageComposer {
             }
         }
         let margin = CGFloat(document.margin)
-        var folios: [(title: String, level: Int, page: Int)] = []
+        var folios: [(title: String, level: Int, page: Int, label: Int)] = []
         var chapters: [Rendered] = []
         // On explicit section breaks, page numbering may restart. PDF outline destinations remain physical.
         var nextPage = 1
         for chapter in document.chapters {
             let title = chapter.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            let text = NSMutableAttributedString(string: title + "
-", attributes: WriterParagraphStyle.heading1.attributes())
+            let text = NSMutableAttributedString(string: title + "\n", attributes: WriterParagraphStyle.heading1.attributes())
             text.append(try chapter.attributedText())
             let startPage = chapter.restartPageNumber ?? nextPage
             let rendered = try render(text, notes: document.notes, margin: margin, firstPage: startPage)
@@ -44,7 +43,7 @@ enum PageComposer {
                 if level > 0 {
                     let heading = value.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
                     let localPage = rendered.starts.lastIndex(where: { $0 <= location }) ?? 0
-                    if !heading.isEmpty { folios.append((heading, level, output.pageCount + chapters.reduce(0) { $0 + $1.starts.count } + localPage)) }
+                    if !heading.isEmpty { folios.append((heading, level, chapters.reduce(0) { $0 + $1.starts.count } + localPage, startPage + localPage)) }
                 }
                 location = NSMaxRange(range)
             }
@@ -55,12 +54,9 @@ enum PageComposer {
         var contentsPageCount = 0
         if includeContents && !folios.isEmpty {
             let lines = folios.map { item in
-                String(repeating: "　", count: item.level - 1) + "\(item.title)"
+                String(repeating: "　", count: item.level - 1) + "\(item.title)  ·  \(item.label)"
             }
-            let contents = NSAttributedString(string: "目录
-
-" + lines.joined(separator: "
-"),
+            let contents = NSAttributedString(string: "目录\n\n" + lines.joined(separator: "\n"),
                                               attributes: WriterParagraphStyle.body.attributes())
             let rendered = try render(contents, notes: [], margin: margin, firstPage: 1)
             try append(rendered)
@@ -100,7 +96,7 @@ enum PageComposer {
         let marker = try NSRegularExpression(pattern: "〔注([0-9]+)〕")
         let noteByNumber = Dictionary(uniqueKeysWithValues: notes.map { ($0.number, $0.text) })
         var included = Set<Int>()
-        var pending = NSMutableAttributedString(string: "")
+        let pending = NSMutableAttributedString(string: "")
         var cursor = 0
         var pageNumber = firstPage
         var starts: [Int] = []

@@ -517,8 +517,7 @@ struct DraftWindow: View {
 
     private func exportBibliography() {
         do {
-            let bibliography = document.sources.enumerated().map { "\($0.offset + 1). \($0.element.citation)" }.joined(separator: "
-")
+            let bibliography = document.sources.enumerated().map { "\($0.offset + 1). \($0.element.citation)" }.joined(separator: "\n")
             try export(type: .plainText, name: "参考文献.txt") { try DocxTransfer.writeExclusive(Data(bibliography.utf8), to: $0) }
         } catch { report(error) }
     }
@@ -537,7 +536,8 @@ struct DraftWindow: View {
                     sourceURL = url
                 }
             } else {
-                let text = try String(contentsOf: url, encoding: .utf8)
+                let content = try String(contentsOf: url, encoding: .utf8)
+                let text = content.hasPrefix("\u{FEFF}") ? String(content.dropFirst()) : content
                 try installImport(NSAttributedString(string: text), name: url.deletingPathExtension().lastPathComponent)
             }
         } catch { report(error) }

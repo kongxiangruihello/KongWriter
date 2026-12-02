@@ -331,7 +331,7 @@ enum DocxTransfer {
     }
 
     private static func attribute(_ name: String, of element: XMLElement) -> String? {
-        element.attribute(localName: name, uri: wordNamespace)?.stringValue
+        element.attribute(forLocalName: name, uri: wordNamespace)?.stringValue
     }
 
     private static func isEnabled(_ element: XMLElement?) -> Bool {
