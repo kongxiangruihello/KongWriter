@@ -48,8 +48,10 @@ def main(executable):
         namespace = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
         with ZipFile(exported_note) as package:
             root = ElementTree.fromstring(package.read("word/footnotes.xml"))
-            paragraphs = root.findall("w:footnote/w:p", namespace)
-            assert len(paragraphs) == 2
+            normal = [note for note in root.findall("w:footnote", namespace)
+                      if note.get("{" + namespace["w"] + "}type") is None]
+            assert len(normal) == 1
+            assert len(normal[0].findall("w:p", namespace)) == 2
         assert [run.note_id for run in notes.paragraphs[0].runs if run.note_id] == [1]
         complex_document = Document()
         complex_document.add_table(rows=1, cols=1).cell(0, 0).text = "表格"

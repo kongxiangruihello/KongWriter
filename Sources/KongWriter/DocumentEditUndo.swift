@@ -15,8 +15,8 @@ final class DocumentEditUndo {
     func apply(_ next: DraftDocument) {
         let before = binding.wrappedValue
         if let undo {
-            undo.registerUndo(withTarget: self) { target in
-                MainActor.assumeIsolated { target.apply(before) }
+            undo.registerUndo(withTarget: undo) { [self] _ in
+                MainActor.assumeIsolated { apply(before) }
             }
             undo.setActionName(name)
         }

@@ -140,7 +140,8 @@ enum DocxTransfer {
         ]
         let supported: Set<String> = [
             "p", "pPr", "r", "rPr", "t", "tab", "pStyle", "b", "i", "bCs", "iCs", "lang",
-            "sectPr", "pgSz", "pgMar", "cols", "docGrid", "proofErr", "lastRenderedPageBreak", "footnoteReference"
+            "sectPr", "pgSz", "pgMar", "cols", "docGrid", "proofErr", "lastRenderedPageBreak", "footnoteReference",
+            "footnotePr", "numFmt", "numStart", "numRestart", "pos"
         ]
         var findings: [String: Int] = [:]
         var changes: [String] = []
@@ -210,6 +211,12 @@ enum DocxTransfer {
             if name == "pStyle", let id = attribute("val", of: element),
                !WriterParagraphStyle.allCases.contains(where: { $0.wordID == id }) {
                 findings["自定义段落样式：\(id)", default: 0] += 1
+            }
+            let noteSetting: [String: String] = ["numFmt": "decimal", "numStart": "1",
+                                                 "numRestart": "continuous", "pos": "pageBottom"]
+            if let accepted = noteSetting[name],
+               element.parent?.localName != "footnotePr" || attribute("val", of: element) != accepted {
+                findings["脚注编号方式或位置超出支持范围", default: 0] += 1
             }
             if name == "rStyle", attribute("val", of: element) != "FootnoteReference" {
                 findings["字符样式", default: 0] += 1
@@ -328,12 +335,16 @@ enum DocxTransfer {
                 let lines = note.text.replacingOccurrences(of: "\r\n", with: "\n")
                     .replacingOccurrences(of: "\r", with: "\n").components(separatedBy: "\n")
                 let paragraphs = lines.enumerated().map { lineIndex, line in
-                    let reference = lineIndex == 0 ? "<w:r><w:footnoteRef/></w:r>" : ""
+                    let reference = lineIndex == 0 ? "<w:r>\(footnoteReferenceStyle)<w:footnoteRef/></w:r>" : ""
                     return "<w:p>\(reference)<w:r>\(wordText(line))</w:r></w:p>"
                 }.joined()
                 return "<w:footnote w:id=\"\(index + 1)\">\(paragraphs)</w:footnote>"
             }.joined()
-            parts["word/footnotes.xml"] = "<w:footnotes xmlns:w=\"\(wordNamespace)\">\(body)</w:footnotes>"
+            let separators = """
+            <w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>
+            <w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>
+            """
+            parts["word/footnotes.xml"] = "<w:footnotes xmlns:w=\"\(wordNamespace)\">\(separators)\(body)</w:footnotes>"
         }
         for (path, xml) in parts.sorted(by: { $0.key < $1.key }) {
             let bytes = Data(("<?xml version=\"1.0\" encoding=\"UTF-8\"?>" + xml).utf8)
@@ -384,7 +395,7 @@ enum DocxTransfer {
                         let value = plain.substring(with: NSRange(location: start, length: offset - start))
                         xml += "<w:r><w:rPr>\(styleXML)</w:rPr>\(wordText(value))</w:r>"
                     }
-                    xml += "<w:r><w:footnoteReference w:id=\"\(id)\"/></w:r>"
+                    xml += "<w:r>\(footnoteReferenceStyle)<w:footnoteReference w:id=\"\(id)\"/></w:r>"
                     start = offset + 1
                 }
                 if start < NSMaxRange(span) {
@@ -407,8 +418,11 @@ enum DocxTransfer {
         return WriterParagraphStyle.allCases.first { $0.headingLevel == paragraph?.headerLevel } ?? .body
     }
 
+    private static let footnoteReferenceStyle = #"<w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr>"#
+
     private static func wordStyles() -> String {
-        WriterParagraphStyle.allCases.map { style in
+        let footnote = #"<w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>"#
+        return footnote + WriterParagraphStyle.allCases.map { style in
             let base = style == .body ? "" : "<w:basedOn w:val=\"Normal\"/>"
             let outline = style.headingLevel > 0 ? "<w:pPr><w:outlineLvl w:val=\"\(style.headingLevel - 1)\"/></w:pPr>" : ""
             let name = style.headingLevel > 0 ? "heading \(style.headingLevel)" : style.wordID

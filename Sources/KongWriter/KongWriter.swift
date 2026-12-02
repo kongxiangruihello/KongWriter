@@ -95,6 +95,21 @@ struct KongWriterLauncher {
             throw WordTransferError.incompatible("PDF 目录页未产生跳转链接。")
         }
 
+        var undoable = decoded
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        undo.beginUndoGrouping()
+        let binding = Binding(get: { undoable }, set: { undoable = $0 })
+        DocumentEditUndo(binding: binding, undo: undo, name: "全部替换").apply(replaced)
+        undo.endUndoGrouping()
+        guard ManuscriptSearch.find("经典", in: undoable, only: nil).count == 2, undo.canUndo else {
+            throw WordTransferError.incompatible("全稿替换的撤销操作未注册。")
+        }
+        undo.undo()
+        guard ManuscriptSearch.find("論語", in: undoable, only: nil).count == 2 else {
+            throw WordTransferError.incompatible("一次撤销应恢复全稿。")
+        }
+
         let guardrail = SaveBaseline()
         let original = Data("current saved file".utf8)
         guardrail.accept(original)
