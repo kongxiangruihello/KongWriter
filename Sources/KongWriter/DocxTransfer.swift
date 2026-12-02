@@ -57,6 +57,7 @@ struct DocxImport {
     let text: NSAttributedString
     let unsupported: [String]
     let notes: [WriterNote]
+    let changes: [String]
     var readOnly: Bool { !unsupported.isEmpty }
 }
 
@@ -142,6 +143,9 @@ enum DocxTransfer {
             "sectPr", "pgSz", "pgMar", "cols", "docGrid", "proofErr", "lastRenderedPageBreak", "footnoteReference"
         ]
         var findings: [String: Int] = [:]
+        var changes: [String] = []
+        var paragraphOrdinal = 0
+        var sectionOrdinal = 0
         var footnotes: [Int: WriterNote] = [:]
         let references = try body.nodes(forXPath: ".//*[local-name()='footnoteReference']").compactMap { $0 as? XMLElement }
         if !references.isEmpty {
@@ -188,8 +192,18 @@ enum DocxTransfer {
                 findings["扩展 XML 内容", default: 0] += 1
                 continue
             }
+            if name == "p" { paragraphOrdinal += 1 }
+            if name == "sectPr" { sectionOrdinal += 1 }
+            if name == "pgSz" { changes.append("第 \(max(1, sectionOrdinal)) 节纸张改用 A4") }
+            if name == "pgMar" { changes.append("第 \(max(1, sectionOrdinal)) 节页边距改用 KongWriter 默认值") }
             if let label = issueNames[name] {
-                findings[label, default: 0] += 1
+                let position = switch name {
+                case "headerReference", "footerReference": "第 \(max(1, sectionOrdinal)) 节"
+                case "ins", "del", "moveFrom", "moveTo", "commentRangeStart", "commentReference":
+                    "第 \(max(1, paragraphOrdinal)) 段"
+                default: ""
+                }
+                findings[position + label, default: 0] += 1
             } else if !supported.contains(name) && name != "rStyle" {
                 findings["未验证的 Word 元素：\(name)", default: 0] += 1
             }
@@ -263,7 +277,7 @@ enum DocxTransfer {
         }
         if paragraphs.isEmpty { throw WordTransferError.malformed }
         return DocxImport(text: text, unsupported: findings.sorted(by: { $0.key < $1.key })
-            .map { "\($0.key)（\($0.value)）" }, notes: orderedNotes)
+            .map { "\($0.key)（\($0.value)）" }, notes: orderedNotes, changes: changes)
     }
 
     static func write(_ text: NSAttributedString, notes: [WriterNote] = [], to url: URL) throws {

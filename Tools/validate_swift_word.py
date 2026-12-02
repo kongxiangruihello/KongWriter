@@ -5,6 +5,8 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from hashlib import sha256
+from xml.etree import ElementTree
+from zipfile import ZipFile
 
 from docx import Document
 from Tools.docx_probe import Manuscript, Paragraph, Run, export_bytes, import_bytes
@@ -35,14 +37,19 @@ def main(executable):
         annotated = directory / "附注講稿.docx"
         annotated.write_bytes(export_bytes(Manuscript(
             (Paragraph("Normal", (Run("原文"), Run(note_id=7))),),
-            ((7, "第一段史料注释。"),),
+            ((7, "第一段史料注释。\n第二段古籍出处。"),),
         )))
         diagnostic = subprocess.check_output([executable, "--inspect-docx", annotated], text=True)
         assert json.loads(diagnostic) == []
         exported_note = directory / "腳注往返.docx"
         subprocess.run([executable, "--roundtrip-docx", annotated, exported_note], check=True)
         notes = import_bytes(exported_note.read_bytes())
-        assert notes.notes == ((1, "第一段史料注释。"),)
+        assert notes.notes == ((1, "第一段史料注释。第二段古籍出处。"),)
+        namespace = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+        with ZipFile(exported_note) as package:
+            root = ElementTree.fromstring(package.read("word/footnotes.xml"))
+            paragraphs = root.findall("w:footnote/w:p", namespace)
+            assert len(paragraphs) == 2
         assert [run.note_id for run in notes.paragraphs[0].runs if run.note_id] == [1]
         complex_document = Document()
         complex_document.add_table(rows=1, cols=1).cell(0, 0).text = "表格"

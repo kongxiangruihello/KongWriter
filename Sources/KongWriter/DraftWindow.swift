@@ -25,6 +25,7 @@ struct DraftWindow: View {
     @State private var navigateOnChapterChange: NSRange?
     @State private var headingDepth = 3
     @State private var paragraphBefore = 0.0
+    @State private var leftIndent = 24.0
     @State private var failure: String?
     @State private var notice: String?
     @State private var imported: DocxImport?
@@ -84,7 +85,8 @@ struct DraftWindow: View {
                         }.padding()
                     } else {
                         EditorView(chapter: chapter, editorView: $editor, didSelect: { selection = $0 },
-                                   openNote: { id in focusedNote = id; showLibrary = true }) {
+                                   openNote: { id in focusedNote = id; showLibrary = true },
+                                   notesForCopy: notesForClipboard, restorePastedNotes: mergeNotes) {
                             error in report(error)
                         }
                     }
@@ -289,10 +291,17 @@ struct DraftWindow: View {
                 Stepper("行间距 \(Int(lineSpace)) pt", value: $lineSpace, in: 0...36)
                 Stepper("段前间距 \(Int(paragraphBefore)) pt", value: $paragraphBefore, in: 0...48)
                 Stepper("段后间距 \(Int(paragraphSpace)) pt", value: $paragraphSpace, in: 0...48)
+                Stepper("引文缩进 \(Int(leftIndent)) pt", value: $leftIndent, in: 0...96, step: 4)
                 Button("应用格式") {
                     editor?.updateFormatting(font: NSFont(name: fontName, size: size) ?? .systemFont(ofSize: size),
                                              lineSpacing: lineSpace, paragraphSpacing: paragraphSpace,
                                              paragraphBefore: paragraphBefore)
+                }
+                Button("将选区设为自定义引文") {
+                    editor?.useStyle(.quotation)
+                    editor?.updateFormatting(font: NSFont(name: fontName, size: size) ?? .systemFont(ofSize: size),
+                                             lineSpacing: lineSpace, paragraphSpacing: paragraphSpace,
+                                             paragraphBefore: paragraphBefore, leftIndent: leftIndent)
                 }
                 Toggle("PDF 自动生成目录", isOn: Binding(
                     get: { document.includeContentsInPDF ?? false },
@@ -533,6 +542,21 @@ struct DraftWindow: View {
         editor.insertText(text, replacementRange: editor.selectedRange())
     }
 
+    private func notesForClipboard(_ ids: [UUID]) -> [WriterNote] {
+        let selected = Set(ids)
+        return document.notes.filter { selected.contains($0.id) }
+    }
+
+    private func mergeNotes(_ additions: [WriterNote]) {
+        var existing = Set(document.notes.map(\.id))
+        var next = (document.notes.map(\.number).max() ?? 0) + 1
+        for var note in additions where existing.insert(note.id).inserted {
+            note.number = next
+            document.notes.append(note)
+            next += 1
+        }
+    }
+
     private func noteCaption(_ item: WriterNote) -> String {
         FootnoteAnchors.numbers(for: document)[item.id].map { "注 \($0)" } ?? "未引用"
     }
@@ -644,11 +668,11 @@ struct DraftWindow: View {
                     imported = result
                 } else {
                     try installImport(result.text, name: url.deletingPathExtension().lastPathComponent)
-                    for var note in result.notes {
-                        note.number = (document.notes.map(\.number).max() ?? 0) + 1
-                        document.notes.append(note)
-                    }
+                    mergeNotes(result.notes)
                     sourceURL = url
+                    if !result.changes.isEmpty {
+                        notice = "可编辑并导出。以下版面可能变化：\n" + result.changes.joined(separator: "、")
+                    }
                 }
             } else {
                 let content = try String(contentsOf: url, encoding: .utf8)

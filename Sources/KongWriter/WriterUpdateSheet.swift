@@ -65,8 +65,9 @@ struct WriterUpdateSheet: View {
         task = Task { @MainActor in
             defer { task = nil }
             do {
-                release = try await ReleaseUpdater.available(includingPrerelease: includePrereleases)
+                let result = try await ReleaseUpdater.available(includingPrerelease: includePrereleases)
                 try Task.checkCancellation()
+                release = result
                 status = release == nil ? "您已使用此渠道的最新版本。" : "发现新版本。"
             } catch {
                 if Task.isCancelled { status = "检查已取消。" }
