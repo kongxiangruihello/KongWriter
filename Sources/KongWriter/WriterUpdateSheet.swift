@@ -95,10 +95,8 @@ struct WriterUpdateSheet: View {
             defer { task = nil; progress = nil }
             do {
                 let bytes = try await ReleaseUpdater.download(asset, tag: release.tag_name) { value in
-                    await MainActor.run {
-                        progress = value
-                        status = value == 1 ? "正在校验 SHA-256…" : "正在下载…"
-                    }
+                    progress = value
+                    status = value == 1 ? "正在校验 SHA-256…" : "正在下载…"
                 }
                 try Task.checkCancellation()
                 try DocxTransfer.writeExclusive(bytes, to: target)

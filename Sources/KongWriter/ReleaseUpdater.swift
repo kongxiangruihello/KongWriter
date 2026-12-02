@@ -49,7 +49,7 @@ enum ReleaseUpdater {
     }
 
     static func download(_ asset: WriterRelease.Asset, tag: String,
-                         progress: (Double) async -> Void = { _ in }) async throws -> Data {
+                         progress: @MainActor @Sendable (Double) -> Void = { _ in }) async throws -> Data {
         let url = asset.browser_download_url
         let root = "/kongxiangruihello/KongWriter/releases/download/"
         guard asset.name == "KongWriter-\(tag)-macos-arm64.dmg",
