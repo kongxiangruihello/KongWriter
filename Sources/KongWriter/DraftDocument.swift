@@ -19,6 +19,7 @@ struct WriterChapter: Codable, Equatable, Identifiable, Sendable {
     var rtf = WriterChapter.emptyRTF
     var styles: [StyleSpan] = []
     var restartPageNumber: Int?
+    var reviewAnchors: [ReviewAnchorSpan]?
 
     static let emptyRTF = Data(#"{\rtf1\ansi\deff0{\fonttbl{\f0 Helvetica;}}\f0\fs30 }"#.utf8)
 
@@ -32,6 +33,12 @@ struct WriterChapter: Codable, Equatable, Identifiable, Sendable {
             restored.addAttribute(.writerParagraphStyle, value: span.style.rawValue,
                                   range: NSRange(location: span.offset, length: span.length))
         }
+        for span in reviewAnchors ?? [] {
+            guard span.offset >= 0, span.length > 0, span.offset <= restored.length,
+                  span.length <= restored.length - span.offset else { throw CocoaError(.fileReadCorruptFile) }
+            restored.addAttribute(.reviewThreads, value: span.threads.map(\.uuidString),
+                                  range: NSRange(location: span.offset, length: span.length))
+        }
         return restored
     }
 
@@ -43,8 +50,16 @@ struct WriterChapter: Codable, Equatable, Identifiable, Sendable {
             guard let raw = value as? String, let style = WriterParagraphStyle(rawValue: raw), style != .body else { return }
             semanticSpans.append(StyleSpan(offset: range.location, length: range.length, style: style))
         }
+        var anchors: [ReviewAnchorSpan] = []
+        text.enumerateAttribute(.reviewThreads, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            let ids = (value as? [String])?.compactMap(UUID.init(uuidString:)) ?? []
+            if !ids.isEmpty {
+                anchors.append(ReviewAnchorSpan(offset: range.location, length: range.length, threads: ids))
+            }
+        }
         rtf = serialized
         styles = semanticSpans
+        reviewAnchors = anchors.isEmpty ? nil : anchors
     }
 }
 
@@ -81,10 +96,11 @@ struct DraftDocument: FileDocument, Codable, Equatable, Sendable {
     var sources: [WriterSource] = []
     var margin: Double = 72
     var includeContentsInPDF: Bool?
+    var reviewThreads: [ReviewThread]?
     let saveBaseline = SaveBaseline()
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, manuscriptID, chapters, notes, sources, margin, includeContentsInPDF
+        case schemaVersion, manuscriptID, chapters, notes, sources, margin, includeContentsInPDF, reviewThreads
     }
 
     init() {}
@@ -105,7 +121,10 @@ struct DraftDocument: FileDocument, Codable, Equatable, Sendable {
 
     static func readNative(_ data: Data) throws -> Self {
         let draft = try JSONDecoder().decode(Self.self, from: data)
-        guard (1...2).contains(draft.schemaVersion), !draft.chapters.isEmpty,
+        let threads = draft.reviewThreads ?? []
+        guard (1...3).contains(draft.schemaVersion), Set(threads.map(\.id)).count == threads.count,
+              threads.allSatisfy({ !$0.messages.isEmpty &&
+                  Set($0.messages.map(\.id)).count == $0.messages.count }), !draft.chapters.isEmpty,
               Set(draft.chapters.map(\.id)).count == draft.chapters.count,
               Set(draft.notes.map(\.id)).count == draft.notes.count,
               Set(draft.notes.map(\.number)).count == draft.notes.count,
@@ -120,7 +139,8 @@ struct DraftDocument: FileDocument, Codable, Equatable, Sendable {
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         let data: Data
         if configuration.contentType == .rtf {
-            guard chapters.count == 1, chapters[0].styles.isEmpty, notes.isEmpty, sources.isEmpty else {
+            guard chapters.count == 1, chapters[0].styles.isEmpty, notes.isEmpty, sources.isEmpty,
+                  reviewThreads?.isEmpty != false else {
                 throw WordTransferError.incompatible("此稿包含章节、语义样式或学术资料。请保存为 KongWriter 文稿。")
             }
             data = chapters[0].rtf

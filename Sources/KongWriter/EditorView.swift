@@ -172,6 +172,12 @@ final class WriterTextView: NSTextView {
             let destination = NSRange(location: selection.location + local.location, length: local.length)
             textStorage.replaceCharacters(in: destination, with: FootnoteAnchors.symbol(id, attributes: attributes))
         }
+        copy.enumerateAttribute(.reviewThreads, in: NSRange(location: 0, length: copy.length)) { value, range, _ in
+            if let value {
+                textStorage.addAttribute(.reviewThreads, value: value,
+                                         range: NSRange(location: selection.location + range.location, length: range.length))
+            }
+        }
         didChangeText()
     }
 

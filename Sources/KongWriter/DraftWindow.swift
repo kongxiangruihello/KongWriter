@@ -7,6 +7,12 @@ struct DraftWindow: View {
     @Binding var document: DraftDocument
     let fileURL: URL?
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openWindow) private var openWindow
+    @State private var showVersions = false
+    @State private var showReviews = false
+    @State private var reviewTarget: ReviewThread.Target?
+    @State private var reviewParagraphRange: NSRange?
+    @State private var pendingNoteReview: UUID?
     @State private var recoveryEntries: [RecoveryCheckpoint.Entry] = []
     @State private var recoverySheet = false
     @State private var recoveryPreview: DraftDocument?
@@ -39,7 +45,6 @@ struct DraftWindow: View {
     @State private var showLibrary = false
     @State private var source = WriterSource()
     @State private var note = ""
-    @State private var updateSheet = false
     @AppStorage("writerCheckUpdatesOnLaunch") private var checkOnLaunch = false
     @AppStorage("writerLastOnlineCheck") private var lastOnlineCheck = 0.0
     @State private var sourceURL: URL?
@@ -139,10 +144,15 @@ struct DraftWindow: View {
                 Button { showSearch.toggle() } label: { Label("查找与替换", systemImage: "magnifyingglass") }
                 Button { presentPages() } label: { Label("分页预览", systemImage: "doc.richtext") }
                 Button { showLibrary = true } label: { Label("脚注与文献", systemImage: "books.vertical") }
+                Menu {
+                    Button("版本快照与两稿对照…") { showVersions = true }
+                    Button("查看批注…") { openReviews(for: nil) }
+                    Button("批注当前段落…") { openParagraphReview() }
+                } label: { Label("审阅", systemImage: "text.bubble") }
                 Button { showInspector.toggle() } label: { Label("检查器", systemImage: "sidebar.right") }
                     .foregroundStyle(showInspector ? Color.accentColor : Color.primary)
                 Menu {
-                    Button("软件更新…") { updateSheet = true }
+                    Button("软件更新…") { openWindow(id: WriterUpdateSheet.windowID) }
                     Button("恢复文稿检查点…", action: openRecovery)
                 } label: { Label("更多", systemImage: "ellipsis.circle") }
             }
@@ -159,7 +169,20 @@ struct DraftWindow: View {
                 }.frame(minWidth: 650, minHeight: 640)
             }
         }
-        .sheet(isPresented: $showLibrary) { library }
+        .sheet(isPresented: $showLibrary, onDismiss: {
+            if let pendingNoteReview {
+                self.pendingNoteReview = nil
+                openReviews(for: .footnote(pendingNoteReview))
+            }
+        }) { library }
+        .sheet(isPresented: $showVersions) {
+            ManuscriptReviewView(draft: document, suggestedName: fileURL?.deletingPathExtension().lastPathComponent ?? "文稿",
+                                 saveCopy: saveVersionCopy)
+        }
+        .sheet(isPresented: $showReviews) {
+            ReviewThreadsView(document: $document, initialTarget: reviewTarget, add: addReview,
+                              reply: replyToReview, toggleResolved: toggleReview, navigate: navigateReview)
+        }
         .sheet(isPresented: $recoverySheet) { recovery }
         .confirmationDialog("全部替换", isPresented: $confirmReplacement, titleVisibility: .visible) {
             Button("替换 \(searchHits.count) 处", role: .destructive, action: replaceAll)
@@ -178,14 +201,13 @@ struct DraftWindow: View {
             }
             Button("关闭", role: .cancel) {}
         }
-        .sheet(isPresented: $updateSheet) { WriterUpdateSheet() }
         .task {
             let now = Date().timeIntervalSince1970
             if checkOnLaunch && now - lastOnlineCheck >= 86_400 {
                 lastOnlineCheck = now
                 if let release = try? await ReleaseUpdater.available(includingPrerelease: includePrereleases),
                    ReleaseUpdater.precedes(ReleaseUpdater.currentVersion, release.tag_name) {
-                    updateSheet = true
+                    openWindow(id: WriterUpdateSheet.windowID)
                 }
             }
         }
@@ -371,6 +393,11 @@ struct DraftWindow: View {
                                     .buttonStyle(.plain)
                                     .foregroundStyle(focusedNote == item.id ? Color.accentColor : Color.primary)
                                 TextField("注释", text: $item.text, axis: .vertical)
+                                Button {
+                                    pendingNoteReview = item.id
+                                    showLibrary = false
+                                } label: { Image(systemName: "text.bubble") }
+                                    .buttonStyle(.plain).accessibilityLabel("批注脚注")
                                 Button { removeNote(item.id) } label: { Image(systemName: "trash") }
                                     .buttonStyle(.plain).accessibilityLabel("删除脚注")
                             }
@@ -746,12 +773,114 @@ struct DraftWindow: View {
         } catch { report(error) }
     }
 
+    private func saveVersionCopy(_ copy: DraftDocument, name: String) throws {
+        let data = try JSONEncoder().encode(copy)
+        let safeName = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        try export(type: .kongWriter, name: String(safeName.prefix(100)) + ".kongwriter") {
+            try DocxTransfer.writeExclusive(data, to: $0)
+        }
+    }
+
+    private func openReviews(for target: ReviewThread.Target?) {
+        reviewTarget = target
+        reviewParagraphRange = nil
+        showReviews = true
+    }
+
+    private func openParagraphReview() {
+        guard imported?.readOnly != true, let editor, !editor.hasMarkedText() else {
+            report(WordTransferError.incompatible("请先关闭只读预览或完成输入法组词。"))
+            return
+        }
+        let text = editor.string as NSString
+        let caret = min(editor.selectedRange().location, text.length)
+        let paragraph = text.paragraphRange(for: NSRange(location: caret, length: 0))
+        guard paragraph.length > 0,
+              !text.substring(with: paragraph).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            report(WordTransferError.incompatible("请把光标移到要批注的段落。"))
+            return
+        }
+        reviewTarget = .paragraph(chapter: document.chapters[currentIndex].id)
+        reviewParagraphRange = paragraph
+        showReviews = true
+    }
+
+    private func addReview(_ target: ReviewThread.Target, author: String, message: String) throws {
+        guard (1...12_000).contains(message.count) else {
+            throw WordTransferError.incompatible("请输入 1–12,000 字的批注。")
+        }
+        let id = UUID()
+        var revised = document
+        let excerpt: String
+        switch target {
+        case .paragraph(let chapter):
+            guard let index = revised.chapters.firstIndex(where: { $0.id == chapter }), let range = reviewParagraphRange else {
+                throw WordTransferError.incompatible("原段落已无法定位，请重新选择。")
+            }
+            let rich = NSMutableAttributedString(attributedString: try revised.chapters[index].attributedText())
+            guard range.location < rich.length, range.length <= rich.length - range.location else {
+                throw WordTransferError.incompatible("原段落已发生变化，请重新选择。")
+            }
+            excerpt = (rich.string as NSString).substring(with: range)
+            ParagraphReviews.add(id, to: range, in: rich)
+            try revised.chapters[index].update(from: rich)
+        case .footnote(let note):
+            guard let item = revised.notes.first(where: { $0.id == note }) else {
+                throw WordTransferError.incompatible("找不到这条脚注。")
+            }
+            excerpt = "脚注：" + item.text
+        }
+        let thread = ReviewThread(id: id, target: target, excerpt: String(excerpt.trimmingCharacters(in: .whitespacesAndNewlines).prefix(240)),
+                                  messages: [.init(author: author, text: message)])
+        revised.reviewThreads = (revised.reviewThreads ?? []) + [thread]
+        revised.schemaVersion = max(3, revised.schemaVersion)
+        performDocumentEdit(revised, name: "添加批注")
+    }
+
+    private func replyToReview(_ id: UUID, author: String, message: String) throws {
+        guard (1...12_000).contains(message.count) else {
+            throw WordTransferError.incompatible("请输入 1–12,000 字的回复。")
+        }
+        var revised = document
+        var threads = revised.reviewThreads ?? []
+        guard let index = threads.firstIndex(where: { $0.id == id }), !threads[index].resolved else {
+            throw WordTransferError.incompatible("请先重新打开这条批注。")
+        }
+        threads[index].messages.append(.init(author: author, text: message))
+        revised.reviewThreads = threads
+        performDocumentEdit(revised, name: "回复批注")
+    }
+
+    private func toggleReview(_ id: UUID) throws {
+        var revised = document
+        var threads = revised.reviewThreads ?? []
+        guard let index = threads.firstIndex(where: { $0.id == id }) else {
+            throw WordTransferError.incompatible("找不到这条批注。")
+        }
+        threads[index].resolved.toggle()
+        revised.reviewThreads = threads
+        performDocumentEdit(revised, name: "变更批注状态")
+    }
+
+    private func navigateReview(_ thread: ReviewThread) throws {
+        guard let (index, range) = try ParagraphReviews.location(of: thread, in: document) else {
+            throw WordTransferError.incompatible("这条批注的原文已移除或无法唯一定位。")
+        }
+        imported = nil
+        showReviews = false
+        if index == currentIndex {
+            Task { @MainActor in editor?.navigate(range) }
+        } else {
+            navigateOnChapterChange = range
+            activeChapter = index
+        }
+    }
+
     private func exportNative() {
         do {
-            let data = try JSONEncoder().encode(document)
-            try export(type: .kongWriter, name: (importedName ?? "文稿") + "-副本.kongwriter") {
-                try DocxTransfer.writeExclusive(data, to: $0)
-            }
+            var copy = document
+            copy.manuscriptID = UUID()
+            try saveVersionCopy(copy, name: (importedName ?? "文稿") + "-副本")
         } catch { report(error) }
     }
 

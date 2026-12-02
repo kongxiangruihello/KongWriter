@@ -39,6 +39,19 @@ struct KongWriterLauncher {
             try readRecoveryTest(in: URL(fileURLWithPath: arguments[1], isDirectory: true))
             return
         }
+        if arguments.count == 2, arguments.first == "--verify-update-download" {
+            let metadata = URL(fileURLWithPath: arguments[1])
+            Task {
+                do {
+                    try await ReviewVerification.verifyPublicUpdate(metadata: metadata)
+                    exit(EXIT_SUCCESS)
+                } catch {
+                    FileHandle.standardError.write(Data(error.localizedDescription.utf8))
+                    exit(EXIT_FAILURE)
+                }
+            }
+            dispatchMain()
+        }
         if arguments.first == "--smoke-test" {
             _ = NSApplication.shared
             try smokeTest()
@@ -67,6 +80,7 @@ struct KongWriterLauncher {
         }
         try transferSmokeTest()
         try manuscriptSmokeTest()
+        try ReviewVerification.run()
         let composition = WriterTextView(usingTextLayoutManager: true)
         composition.string = "《論語》"
         composition.setSelectedRange(NSRange(location: (composition.string as NSString).length, length: 0))
@@ -229,6 +243,7 @@ struct KongWriterApp: App {
             DraftWindow(document: file.$document, fileURL: file.fileURL)
         }
         .commands {
+            WriterUpdateCommands()
             CommandMenu("格式") {
                 Button("粗体") {
                     NSApp.sendAction(#selector(WriterTextView.toggleWriterBold(_:)), to: nil, from: nil)
@@ -240,5 +255,8 @@ struct KongWriterApp: App {
                 .keyboardShortcut("i")
             }
         }
+        Window("KongWriter 软件更新", id: WriterUpdateSheet.windowID) {
+            WriterUpdateSheet()
+        }.defaultPosition(.center)
     }
 }
