@@ -23,7 +23,7 @@ struct EditorView: NSViewRepresentable {
         view.textContainerInset = NSSize(width: 30, height: 28)
         view.isVerticallyResizable = true
         view.autoresizingMask = [.width]
-        view.maxSize = NSSize(width: .greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         view.textContainer?.widthTracksTextView = true
         view.frame = NSRect(origin: .zero, size: scroll.contentSize)
         view.setAccessibilityLabel("正文")
