@@ -67,6 +67,7 @@ struct KongWriterLauncher {
         }
         try transferSmokeTest()
         try manuscriptSmokeTest()
+        try ReviewVerification.run()
         let composition = WriterTextView(usingTextLayoutManager: true)
         composition.string = "《論語》"
         composition.setSelectedRange(NSRange(location: (composition.string as NSString).length, length: 0))
@@ -229,6 +230,7 @@ struct KongWriterApp: App {
             DraftWindow(document: file.$document, fileURL: file.fileURL)
         }
         .commands {
+            WriterUpdateCommands()
             CommandMenu("格式") {
                 Button("粗体") {
                     NSApp.sendAction(#selector(WriterTextView.toggleWriterBold(_:)), to: nil, from: nil)
@@ -240,5 +242,8 @@ struct KongWriterApp: App {
                 .keyboardShortcut("i")
             }
         }
+        Window("KongWriter 软件更新", id: WriterUpdateSheet.windowID) {
+            WriterUpdateSheet()
+        }.defaultPosition(.center)
     }
 }

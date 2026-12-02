@@ -2,8 +2,19 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct WriterUpdateCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("检查更新…") { openWindow(id: WriterUpdateSheet.windowID) }
+        }
+    }
+}
+
 struct WriterUpdateSheet: View {
-    @Environment(\.dismiss) private var dismiss
+    static let windowID = "software-update"
+    @Environment(\.dismissWindow) private var dismissWindow
     @AppStorage("writerIncludePrereleases") private var includePrereleases = true
     @AppStorage("writerCheckUpdatesOnLaunch") private var checkOnLaunch = false
     @State private var release: WriterRelease?
@@ -19,7 +30,10 @@ struct WriterUpdateSheet: View {
             Text("KongWriter 软件更新").font(.title2)
             LabeledContent("当前版本", value: ReleaseUpdater.currentVersion)
             LabeledContent("可用版本", value: release?.tag_name ?? "—")
-            Toggle("包含预发行版", isOn: $includePrereleases).disabled(task != nil)
+            Picker("更新渠道", selection: $includePrereleases) {
+                Text("稳定版").tag(false)
+                Text("预发行版（含稳定版）").tag(true)
+            }.disabled(task != nil)
             Toggle("启动时自动检查更新", isOn: $checkOnLaunch)
             if let progress {
                 ProgressView(value: progress) { Text(status) } currentValueLabel: {
@@ -38,6 +52,7 @@ struct WriterUpdateSheet: View {
                     }
                 }
                 if let downloaded {
+                    Button("打开安装包") { verifyAndOpen(downloaded) }
                     Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([downloaded]) }
                 }
                 if let retry, failure != nil {
@@ -49,10 +64,11 @@ struct WriterUpdateSheet: View {
                 } else if failure == nil {
                     Button("重新检查", action: check)
                 }
-                Button("关闭") { dismiss() }
+                Button("关闭") { dismissWindow(id: Self.windowID) }
             }
         }.padding(18).frame(minWidth: 540)
         .onAppear(perform: check)
+        .onChange(of: includePrereleases) { _, _ in check() }
         .onDisappear { task?.cancel() }
     }
 
@@ -60,6 +76,7 @@ struct WriterUpdateSheet: View {
         guard task == nil else { return }
         failure = nil
         downloaded = nil
+        release = nil
         retry = check
         status = "正在查询 GitHub 发布…"
         task = Task { @MainActor in
@@ -73,6 +90,18 @@ struct WriterUpdateSheet: View {
                 if Task.isCancelled { status = "检查已取消。" }
                 else { failure = error.localizedDescription }
             }
+        }
+    }
+
+    private func verifyAndOpen(_ url: URL) {
+        guard let asset = release?.diskImage else { return }
+        do {
+            let data = try ManuscriptVersions.read(url, limit: asset.size)
+            try ReleaseUpdater.validate(data, for: asset)
+            guard NSWorkspace.shared.open(url) else { throw CocoaError(.fileReadUnknown) }
+            status = "安装包已打开。请在磁盘映像中完成安装。"
+        } catch {
+            failure = "无法打开已校验的安装包：" + error.localizedDescription
         }
     }
 
