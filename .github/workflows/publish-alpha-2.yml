@@ -1,0 +1,99 @@
+name: Publish KongWriter v0.1.0-alpha.2
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/releases/v0.1.0-alpha.2.md
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: kongwriter-v0.1.0-alpha.2
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: v0.1.0-alpha.2
+      TARGET: caa04cda36e747b153d284b1d5e5e042a82a3d55
+      ARTIFACT_ID: '15619837035'
+      ARTIFACT_DIGEST: 96200f2916c04e34b81fb991e98fbf1d54b34cbaf1f86b9c9d40f1d6fe55eea1
+      BUILD_RUN: '46911026989'
+      MAIN_RUN: '46911012395'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify tested commit and retrieve build
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GH_REPO="$GITHUB_REPOSITORY"
+          artifact="repos/$GH_REPO/actions/artifacts/$ARTIFACT_ID"
+          build_commit="$(gh api "$artifact" --jq '.workflow_run.head_sha')"
+          [[ "$(gh api "$artifact" --jq '.workflow_run.id')" == "$BUILD_RUN" ]]
+          [[ "$(gh api "repos/$GH_REPO/actions/runs/$MAIN_RUN" --jq '.head_sha')" == "$build_commit" ]]
+          git merge-base --is-ancestor "$TARGET" HEAD
+          git diff --exit-code "$TARGET" "$build_commit"
+
+          check_job() {
+            local run="$1"
+            local job="$2"
+            gh api "repos/$GH_REPO/actions/runs/$run/jobs" |
+              jq -e --arg job "$job" '.jobs | any(.name == $job and .conclusion == "success")'
+          }
+          check_job "$BUILD_RUN" 'textkit (macos-15)'
+          check_job "$MAIN_RUN" 'textkit (macos-26)'
+          check_job "$MAIN_RUN" 'docx'
+
+          gh api "$artifact/zip" > "$RUNNER_TEMP/build.zip"
+          printf '%s  %s\n' "$ARTIFACT_DIGEST" "$RUNNER_TEMP/build.zip" | sha256sum -c -
+          mkdir release-assets
+          unzip -q "$RUNNER_TEMP/build.zip" -d release-assets
+          cd release-assets
+          sha256sum -c SHA256SUMS
+          python3 - <<'PYICON'
+          from plistlib import loads
+          from zipfile import ZipFile
+          with ZipFile("KongWriter-development.zip") as package:
+              assert package.testzip() is None
+              prefix = "KongWriter.app/Contents/"
+              info = loads(package.read(prefix + "Info.plist"))
+              assert info["KongWriterReleaseTag"] == "v0.1.0-alpha.2"
+              assert info["CFBundleIconFile"] == "KongWriter.icns"
+              assert package.read(prefix + "Resources/KongWriter.icns")[:4] == b"icns"
+          PYICON
+          for extension in dmg zip; do
+            mv "KongWriter-development.$extension" "KongWriter-$TAG-macos-arm64.$extension"
+          done
+          sha256sum ./*.dmg ./*.zip > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Upload and verify release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GH_REPO="$GITHUB_REPOSITORY"
+          if ! gh release view "$TAG" --json isDraft,isPrerelease,targetCommitish > "$RUNNER_TEMP/release.json"; then
+            gh release create "$TAG" --draft --prerelease --latest=false --target "$TARGET" \
+              --title "KongWriter $TAG" --notes-file ".github/releases/$TAG.md"
+            gh release view "$TAG" --json isDraft,isPrerelease,targetCommitish > "$RUNNER_TEMP/release.json"
+          fi
+
+          jq -e --arg target "$TARGET" '.isPrerelease and .targetCommitish == $target' "$RUNNER_TEMP/release.json"
+          if jq -e '.isDraft' "$RUNNER_TEMP/release.json" >/dev/null; then
+            gh release upload "$TAG" release-assets/* --clobber
+          fi
+          mkdir "$RUNNER_TEMP/downloaded"
+          gh release download "$TAG" --dir "$RUNNER_TEMP/downloaded"
+          for asset in release-assets/*; do
+            cmp "$asset" "$RUNNER_TEMP/downloaded/${asset##*/}"
+          done
+          (cd "$RUNNER_TEMP/downloaded" && sha256sum -c SHA256SUMS)
+          gh release edit "$TAG" --draft=false --prerelease --latest=false
+          gh release view "$TAG" --json isDraft,isPrerelease,url --jq 'select(.isPrerelease and (.isDraft | not)) | .url'
