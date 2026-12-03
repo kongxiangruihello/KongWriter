@@ -77,6 +77,7 @@ struct KongWriterLauncher {
         try ReviewVerification.run()
         try WorkspaceVerification.run()
         try ProductionVerification.run()
+        try SourceVerification.run()
         let composition = WriterTextView(usingTextLayoutManager: true)
         composition.string = "《論語》"
         composition.setSelectedRange(NSRange(location: (composition.string as NSString).length, length: 0))

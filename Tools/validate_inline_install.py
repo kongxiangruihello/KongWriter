@@ -40,6 +40,28 @@ def prepare(source, destination, settings):
     plist.write_bytes(plistlib.dumps(info))
 
 
+def verify_source_windows(binary, scratch):
+    home_receipt = scratch / "home-receipt"
+    source_receipt = scratch / "source-windows.txt"
+    source_windows = {"txt": "plain", "md": "markdown", "html": "html"}
+    expected = []
+    for suffix, kind in source_windows.items():
+        (scratch / f"sample.{suffix}").write_text("KongWriter 《論語》𠮷", encoding="utf-8")
+        expected += [f"new-{kind}", f"open-{kind}"]
+    with subprocess.Popen([binary, "--home-launch-test", home_receipt]) as home:
+        try:
+            wait_until(home_receipt.exists, timeout=30)
+            assert home_receipt.read_text() == "KongWriter home"
+            print("The packaged app opened the writing home at launch.", flush=True)
+            wait_until(source_receipt.exists, timeout=35)
+            actual = source_receipt.read_text().splitlines()
+            assert actual == expected, f"Source windows: {actual}"
+        finally:
+            home.terminate()
+            home.wait(timeout=10)
+    print("The packaged app created and opened TXT, Markdown, and HTML in their source editor.", flush=True)
+
+
 def main():
     root = Path(__file__).resolve().parent.parent
     signer = swift_tools(root, "sign_update")
@@ -88,8 +110,15 @@ def main():
         }
         old = scratch / "installed" / "KongWriter.app"
         new = scratch / "next" / "KongWriter.app"
-        prepare(source, old, {**shared, "CFBundleVersion": "7", "KongWriterReleaseTag": "v0.1.0-alpha.7"})
-        prepare(source, new, {**shared, "CFBundleVersion": "8", "KongWriterReleaseTag": "v0.1.0-alpha.8"})
+        prepare(source, old, {
+            **shared,
+            "CFBundleVersion": "8",
+            "KongWriterReleaseTag": "v0.1.0-alpha.8",
+            # The temporary Objective-C installer driver has no Swift document classes.
+            "CFBundleDocumentTypes": [],
+            "UTImportedTypeDeclarations": [],
+        })
+        prepare(source, new, {**shared, "CFBundleVersion": "9", "KongWriterReleaseTag": "v0.1.0-alpha.9"})
         framework = source / "Contents" / "Frameworks"
         old_executable = old / "Contents" / "MacOS" / "KongWriter"
         run("clang", "-fobjc-arc", "-F", framework, "-framework", "Cocoa", "-framework", "Sparkle",
@@ -98,7 +127,7 @@ def main():
         for app in (old, new):
             run("codesign", "--force", "--sign", "-", app)
             run("codesign", "--verify", "--deep", "--strict", app)
-        asset = fixture / "KongWriter-8.zip"
+        asset = fixture / "KongWriter-9.zip"
         run("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", new, asset)
         archive = asset.read_bytes()
         signature = run(signer, "-p", "--ed-key-file", secret, asset, capture_output=True, text=True).stdout.strip()
@@ -106,23 +135,14 @@ def main():
         feed.write_text(
             '<?xml version="1.0" encoding="UTF-8"?>\n'
             '<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">'
-            '<channel><title>KongWriter disposable update test</title><item><title>alpha.8</title>'
-            '<sparkle:version>8</sparkle:version><sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>'
+            '<channel><title>KongWriter disposable update test</title><item><title>alpha.9</title>'
+            '<sparkle:version>9</sparkle:version><sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>'
             f'<enclosure url={quoteattr(origin + "/" + asset.name)} length="{len(archive)}" '
             f'type="application/octet-stream" sparkle:edSignature={quoteattr(signature)} /></item></channel></rss>',
             encoding="utf-8",
         )
         run(signer, "--ed-key-file", secret, feed)
         run(signer, "--verify", "--ed-key-file", secret, feed)
-        home_receipt = scratch / "home-receipt"
-        with subprocess.Popen([binary, "--home-launch-test", home_receipt]) as home:
-            try:
-                wait_until(home_receipt.exists, timeout=30)
-                assert home_receipt.read_text() == "KongWriter home"
-            finally:
-                home.terminate()
-                home.wait(timeout=10)
-        print("The packaged app opened the writing home at launch.", flush=True)
         checkpoints = scratch / "checkpoints"
         with subprocess.Popen([binary, "--write-recovery-test", checkpoints]) as saved:
             wait_until(lambda: (checkpoints / "ready").exists(), timeout=15)
@@ -143,9 +163,9 @@ def main():
             procs.append(dropped)
             dropped.wait(timeout=60)
             assert receipt.read_text().startswith("rejected: "), receipt.read_text()
-            assert version() == "7"
+            assert version() == "8"
             run("codesign", "--verify", "--deep", "--strict", old)
-            print("Disconnected transfer rejected; alpha.7 still installed.", flush=True)
+            print("Disconnected transfer rejected; alpha.8 still installed.", flush=True)
             disconnect.unlink()
             receipt.unlink()
             asset.unlink()
@@ -153,9 +173,9 @@ def main():
             procs.append(incomplete)
             incomplete.wait(timeout=60)
             assert receipt.read_text().startswith("rejected: "), receipt.read_text()
-            assert version() == "7"
+            assert version() == "8"
             run("codesign", "--verify", "--deep", "--strict", old)
-            print("Missing network asset rejected; alpha.7 still installed.", flush=True)
+            print("Missing network asset rejected; alpha.8 still installed.", flush=True)
             receipt.unlink()
 
             # Change the archive without changing the advertised signature or length.
@@ -164,15 +184,15 @@ def main():
             procs.append(rejected)
             rejected.wait(timeout=60)
             assert receipt.read_text().startswith("rejected: "), receipt.read_text()
-            assert version() == "7"
+            assert version() == "8"
             run("codesign", "--verify", "--deep", "--strict", old)
-            print("Changed archive rejected; alpha.7 still installed.", flush=True)
+            print("Changed archive rejected; alpha.8 still installed.", flush=True)
 
             asset.write_bytes(archive)
             receipt.unlink()
             installed = subprocess.Popen([old_executable])
             procs.append(installed)
-            wait_until(lambda: version() == "8", timeout=70)
+            wait_until(lambda: version() == "9", timeout=70)
             installed.wait(timeout=20)
             run("codesign", "--verify", "--deep", "--strict", old)
 
@@ -186,7 +206,7 @@ def main():
 
             relaunch = wait_until(new_pid, timeout=30)
             run(old_executable, "--read-recovery-test", checkpoints, timeout=18)
-            print("Sparkle replaced alpha.7 with alpha.8, relaunched it and both draft checkpoints reopened.", flush=True)
+            print("Sparkle replaced alpha.8 with alpha.9, relaunched it and both draft checkpoints reopened.", flush=True)
         finally:
             if relaunch:
                 import os
@@ -200,6 +220,8 @@ def main():
                     process.kill()
                     process.wait(timeout=8)
             server.shutdown()
+
+        verify_source_windows(binary, scratch)
 
 
 if __name__ == "__main__":

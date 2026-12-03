@@ -187,9 +187,13 @@ struct WriterHome: View {
                 Button(action: chooseDocument) {
                     Label("打开文稿…", systemImage: "folder")
                 }
-                Button { newDocument(DraftDocument()) } label: {
-                    Label("新建文稿", systemImage: "plus")
-                }.buttonStyle(.borderedProminent)
+                Menu {
+                    Button("KongWriter 文稿") { newDocument(DraftDocument()) }
+                    Divider()
+                    SourceNewButtons()
+                } label: {
+                    Label("新建", systemImage: "plus")
+                }.menuStyle(.borderedButton)
             }
             HStack {
                 TextField("查找文稿或分组", text: $query).textFieldStyle(.roundedBorder)
@@ -242,12 +246,20 @@ struct WriterHome: View {
         }
         .padding(24).frame(minWidth: 680, minHeight: 470)
         .sheet(isPresented: $showOrganizer) { organizer }
+        .dropDestination(for: URL.self) { urls, _ in
+            let supported = urls.filter { $0.isFileURL && ["kongwriter", "rtf", "txt", "md", "markdown", "html", "htm"].contains($0.pathExtension.lowercased()) }
+            for url in supported { open(url) }
+            return !supported.isEmpty
+        }
         .task {
             workspace.importSystemRecents()
             refreshCheckpoints()
             let arguments = CommandLine.arguments
             if arguments.count == 3, arguments[1] == "--home-launch-test" {
-                try? Data("KongWriter home".utf8).write(to: URL(fileURLWithPath: arguments[2]), options: .atomic)
+                let home = URL(fileURLWithPath: arguments[2])
+                let fixtures = home.deletingLastPathComponent()
+                try? Data("KongWriter home".utf8).write(to: home, options: .atomic)
+                await SourceWindowVerification.run(in: fixtures)
             }
         }
     }
@@ -273,7 +285,7 @@ struct WriterHome: View {
 
     private func relink(_ entry: WriterWorkspace.Entry) {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = DraftDocument.readableContentTypes
+        panel.allowedContentTypes = WriterSourceKind.openTypes
         panel.message = "请选择《\(entry.name)》移动后的文件。"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         workspace.replaceMissing(entry.id, with: url)
@@ -283,7 +295,7 @@ struct WriterHome: View {
 
     private func chooseFavorite() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = DraftDocument.readableContentTypes
+        panel.allowedContentTypes = WriterSourceKind.openTypes
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
         guard panel.runModal() == .OK else { return }
@@ -294,7 +306,7 @@ struct WriterHome: View {
 
     private func chooseDocument() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = DraftDocument.readableContentTypes
+        panel.allowedContentTypes = WriterSourceKind.openTypes
         guard panel.runModal() == .OK, let url = panel.url else { return }
         open(url)
     }
@@ -302,8 +314,11 @@ struct WriterHome: View {
     private func open(_ url: URL) {
         failure = ""
         Task { @MainActor in
-            do { try await openDocument(at: url) }
-            catch { failure = "无法打开《\(url.lastPathComponent)》：\(error.localizedDescription)" }
+            do {
+                if let kind = KongWriterSourceDocument.kind(for: url) {
+                    try KongWriterSourceDocument.open(url, as: kind)
+                } else { try await openDocument(at: url) }
+            } catch { failure = "无法打开《\(url.lastPathComponent)》：\(error.localizedDescription)" }
         }
     }
 
@@ -342,8 +357,18 @@ struct WriterHomeCommands: Commands {
     @Environment(\.openWindow) private var openWindow
     var body: some Commands {
         CommandGroup(after: .newItem) {
+            Menu("新建源码文件") { SourceNewButtons() }
             Button("文稿首页") { openWindow(id: WriterHome.windowID) }
                 .keyboardShortcut("0", modifiers: [.command, .shift])
         }
+    }
+}
+
+
+struct SourceNewButtons: View {
+    var body: some View {
+        Button("纯文本（.txt）") { KongWriterSourceDocument.create(.plain) }
+        Button("Markdown（.md）") { KongWriterSourceDocument.create(.markdown) }
+        Button("HTML（.html）") { KongWriterSourceDocument.create(.html) }
     }
 }
