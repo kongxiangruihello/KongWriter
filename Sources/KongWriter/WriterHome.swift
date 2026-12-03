@@ -149,119 +149,332 @@ final class WriterWorkspace: ObservableObject {
     }
 }
 
+enum HomeLocation: Hashable {
+    case recent, favorites, group(String), recovery
+
+    var title: String {
+        switch self {
+        case .recent: "最近打开"
+        case .favorites: "收藏"
+        case .group(let name): name
+        case .recovery: "恢复检查点"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .recent: "clock"
+        case .favorites: "star"
+        case .group: "folder"
+        case .recovery: "clock.arrow.circlepath"
+        }
+    }
+
+    func entries(_ entries: [WriterWorkspace.Entry], matching query: String) -> [WriterWorkspace.Entry] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scoped = entries.filter { entry in
+            switch self {
+            case .recent: entry.opened != nil
+            case .favorites: entry.favorite
+            case .group(let name): entry.group == name
+            case .recovery: false
+            }
+        }
+        return scoped.filter { entry in
+            term.isEmpty || entry.name.localizedStandardContains(term)
+                || entry.url.path.localizedStandardContains(term)
+                || entry.group?.localizedStandardContains(term) == true
+        }.sorted { lhs, rhs in
+            if self == .recent, lhs.opened != rhs.opened {
+                return (lhs.opened ?? .distantPast) > (rhs.opened ?? .distantPast)
+            }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+    }
+}
+
 struct WriterHome: View {
     static let windowID = "writer-home"
     @ObservedObject private var workspace = WriterWorkspace.shared
-    @Environment(\.openWindow) private var openWindow
     @Environment(\.newDocument) private var newDocument
     @Environment(\.openDocument) private var openDocument
     @State private var query = ""
-    @State private var groupFilter: String?
+    @State private var location: HomeLocation = .recent
     @State private var selected = Set<URL>()
     @State private var showOrganizer = false
     @State private var groupName = ""
     @State private var failure = ""
     @State private var checkpoints: [RecoveryCheckpoint.Entry] = []
+    private let accent = Color(nsColor: .systemBlue)
 
     private var groups: [String] {
         Set(workspace.entries.compactMap(\.group)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
-    private var filtered: [WriterWorkspace.Entry] {
-        workspace.entries.filter {
-            let matchesGroup = groupFilter == nil || groupFilter == $0.group
-            return matchesGroup && (query.isEmpty || $0.name.localizedStandardContains(query)
-                || $0.url.path.localizedStandardContains(query) || $0.group?.localizedStandardContains(query) == true)
-        }
-    }
+    private var gettingStarted: Bool { workspace.entries.isEmpty && checkpoints.isEmpty }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .center, spacing: 14) {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 56, height: 56)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("KongWriter").font(.largeTitle.weight(.semibold))
-                    Text("文稿工作台").foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button(action: chooseDocument) {
-                    Label("打开文稿…", systemImage: "folder")
-                }
-                Menu {
-                    Button("KongWriter 文稿") { newDocument(DraftDocument()) }
-                    Divider()
-                    SourceNewButtons()
-                } label: {
-                    Label("新建", systemImage: "plus")
-                }.menuStyle(.borderedButton)
-            }
-            HStack {
-                TextField("查找文稿或分组", text: $query).textFieldStyle(.roundedBorder)
-                Picker("分组", selection: $groupFilter) {
-                    Text("所有分组").tag(nil as String?)
-                    ForEach(groups, id: \.self) { Text($0).tag(Optional($0)) }
-                }.frame(maxWidth: 190)
-                Button("批量整理…") { selected = []; showOrganizer = true }
-            }
-            List {
-                Section("收藏") {
-                    let favorites = filtered.filter(\.favorite).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-                    if favorites.isEmpty { Text("在文稿右侧点击星标，即可添加收藏。").foregroundStyle(.secondary) }
-                    ForEach(favorites) { entry in row(entry, isRecent: false) }
-                }
-                Section("最近打开") {
-                    let recent = filtered.filter { $0.opened != nil }.sorted { ($0.opened ?? .distantPast) > ($1.opened ?? .distantPast) }
-                    if recent.isEmpty { Text("暂无最近文稿").foregroundStyle(.secondary) }
-                    ForEach(recent) { entry in row(entry, isRecent: true) }
-                }
-                if !checkpoints.isEmpty {
-                    Section("文稿检查点") {
-                        ForEach(checkpoints) { entry in
-                            Button {
-                                do {
-                                    var copy = try RecoveryCheckpoint.load(entry.id)
-                                    copy.manuscriptID = UUID()
-                                    try FootnoteAnchors.migrate(&copy)
-                                    let restored = copy
-                                    newDocument(restored)
-                                } catch { failure = error.localizedDescription }
-                            } label: {
-                                HStack {
-                                    Label(entry.name, systemImage: "clock.arrow.circlepath")
-                                    Spacer()
-                                    Text(entry.recordedAt.formatted(date: .abbreviated, time: .shortened))
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                            }.buttonStyle(.plain).help("以新文稿窗口打开恢复副本")
+        VStack(spacing: 0) {
+            header
+            Divider()
+            if gettingStarted {
+                welcome
+            } else {
+                GeometryReader { geometry in
+                    if geometry.size.width >= 700 {
+                        HStack(spacing: 0) {
+                            sidebar.frame(width: 174)
+                            Divider()
+                            browser
+                        }
+                    } else {
+                        VStack(spacing: 0) {
+                            compactNavigation
+                            Divider()
+                            browser
                         }
                     }
                 }
-            }.listStyle(.inset)
-            HStack {
-                if !failure.isEmpty { Text(failure).foregroundStyle(.red).lineLimit(2) }
-                Spacer()
-                Button("收藏文件…", action: chooseFavorite)
-                Button("软件更新…") { openWindow(id: WriterUpdateSheet.windowID) }
+            }
+            if !failure.isEmpty {
+                Divider()
+                Label(failure, systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 18).padding(.vertical, 8)
             }
         }
-        .padding(24).frame(minWidth: 680, minHeight: 470)
+        .frame(minWidth: 510, minHeight: 370)
+        .background(Color(nsColor: .windowBackgroundColor))
         .sheet(isPresented: $showOrganizer) { organizer }
         .dropDestination(for: URL.self) { urls, _ in
             let supported = urls.filter { $0.isFileURL && ["kongwriter", "rtf", "txt", "md", "markdown", "html", "htm"].contains($0.pathExtension.lowercased()) }
             for url in supported { open(url) }
             return !supported.isEmpty
         }
+        .onChange(of: groups) { if case .group(let name) = location, !groups.contains(name) { select(.recent) } }
         .task {
             workspace.importSystemRecents()
             refreshCheckpoints()
+            if location == .recent && !workspace.entries.contains(where: { $0.opened != nil }) {
+                if workspace.entries.contains(where: \.favorite) { select(.favorites) }
+                else if !checkpoints.isEmpty { select(.recovery) }
+            }
             let arguments = CommandLine.arguments
             if arguments.count == 3, arguments[1] == "--home-launch-test" {
                 let home = URL(fileURLWithPath: arguments[2])
-                let fixtures = home.deletingLastPathComponent()
                 try? Data("KongWriter home".utf8).write(to: home, options: .atomic)
-                await SourceWindowVerification.run(in: fixtures)
+                await SourceWindowVerification.run(in: home.deletingLastPathComponent())
             }
         }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 34, height: 34)
+                .accessibilityHidden(true)
+            Text("KongWriter").font(.system(size: 22, weight: .semibold))
+            Spacer()
+            if !gettingStarted { actionButtons }
+        }
+        .padding(.horizontal, 20).padding(.vertical, 12)
+    }
+
+    private var actionButtons: some View {
+        HStack(spacing: 8) {
+            Button(action: chooseDocument) { Label("打开…", systemImage: "folder") }
+            Menu {
+                Button("KongWriter 文稿") { newDocument(DraftDocument()) }
+                Divider()
+                SourceNewButtons()
+            } label: {
+                Label("新建", systemImage: "plus")
+                    .fontWeight(.semibold)
+                    .padding(.horizontal, 11).padding(.vertical, 6)
+                    .foregroundStyle(.white)
+                    .background(accent, in: RoundedRectangle(cornerRadius: 7))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+        }
+        .controlSize(.regular)
+    }
+
+    private var welcome: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "square.and.pencil")
+                .font(.system(size: 29, weight: .medium))
+                .foregroundStyle(accent)
+                .frame(width: 62, height: 62)
+                .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 16))
+                .accessibilityHidden(true)
+            Text("开始写作").font(.title2.weight(.semibold))
+            actionButtons
+            Text("也可将文稿拖到这个窗口")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+        .padding(22)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityIdentifier("writer-home-welcome")
+    }
+
+    private var sidebar: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 4) {
+                sidebarItem(.recent)
+                sidebarItem(.favorites)
+                if !checkpoints.isEmpty { sidebarItem(.recovery) }
+                if !groups.isEmpty {
+                    Text("分组").font(.caption).foregroundStyle(.secondary)
+                        .padding(.leading, 10).padding(.top, 13).padding(.bottom, 2)
+                    ForEach(groups, id: \.self) { sidebarItem(.group($0)) }
+                }
+            }.padding(10)
+        }
+        .background(.thinMaterial)
+    }
+
+    private func sidebarItem(_ item: HomeLocation) -> some View {
+        Button { select(item) } label: {
+            Label(item.title, systemImage: item.symbol)
+                .lineLimit(1)
+                .fontWeight(location == item ? .semibold : .regular)
+                .foregroundStyle(location == item ? accent : Color.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 9).padding(.vertical, 7)
+                .background(location == item ? accent.opacity(0.11) : .clear,
+                            in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    private var compactNavigation: some View {
+        HStack(spacing: 8) {
+            Button { select(.recent) } label: { Label("最近打开", systemImage: "clock") }
+                .tint(location == .recent ? accent : nil)
+            Button { select(.favorites) } label: { Label("收藏", systemImage: "star") }
+                .tint(location == .favorites ? accent : nil)
+            if !groups.isEmpty || !checkpoints.isEmpty {
+                Menu {
+                    if !checkpoints.isEmpty { Button("恢复检查点") { select(.recovery) } }
+                    ForEach(groups, id: \.self) { name in
+                        Button(name) { select(.group(name)) }
+                    }
+                } label: { Label("分组与恢复", systemImage: "folder") }
+            }
+            Spacer(minLength: 0)
+        }.padding(.horizontal, 16).padding(.vertical, 9)
+    }
+
+    private var browser: some View {
+        VStack(spacing: 0) {
+            listControls
+            Divider().padding(.horizontal, 18)
+            if location == .recovery {
+                recoveryList
+            } else {
+                documentList
+            }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var listControls: some View {
+        HStack(spacing: 10) {
+            Text(location.title)
+                .font(.headline).lineLimit(1).truncationMode(.tail)
+                .frame(maxWidth: 145, alignment: .leading)
+            Spacer(minLength: 2)
+            if location != .recovery {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                    TextField(location == .recent ? "搜索最近文稿" : location == .favorites ? "搜索收藏" : "搜索当前分组",
+                              text: $query)
+                        .textFieldStyle(.plain).accessibilityLabel("搜索当前列表")
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("清除搜索")
+                    }
+                }
+                .padding(.horizontal, 8).padding(.vertical, 6)
+                .frame(minWidth: 112, maxWidth: 231)
+                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
+                if location == .favorites {
+                    Button(action: chooseFavorite) { Label("收藏文件…", systemImage: "star.circle").labelStyle(.iconOnly) }
+                        .help("收藏文件…")
+                }
+                if !workspace.entries.isEmpty {
+                    Button {
+                        selected = []
+                        groupName = ""
+                        showOrganizer = true
+                    } label: {
+                        Label("批量整理…", systemImage: "checklist").labelStyle(.iconOnly)
+                    }.help("批量整理…")
+                }
+            }
+        }.padding(.horizontal, 18).padding(.vertical, 11)
+    }
+
+    private var documentList: some View {
+        let entries = location.entries(workspace.entries, matching: query)
+        return Group {
+            if entries.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: query.isEmpty ? location.symbol : "magnifyingglass")
+                        .font(.system(size: 27)).foregroundStyle(.secondary).accessibilityHidden(true)
+                    Text(query.isEmpty ? emptyTitle : "未找到匹配的文稿").font(.headline)
+                    if !query.isEmpty { Button("清除搜索") { query = "" } }
+                    else if location == .favorites { Button("收藏文件…", action: chooseFavorite) }
+                    else if location == .recent { Button("打开已有文稿…", action: chooseDocument) }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(entries) { entry in
+                            row(entry)
+                            Divider().padding(.leading, 46)
+                        }
+                    }.padding(.horizontal, 15).padding(.vertical, 4)
+                }
+            }
+        }
+    }
+
+    private var emptyTitle: String {
+        switch location {
+        case .recent: "暂无最近文稿"
+        case .favorites: "还没有收藏"
+        case .group: "这个分组暂无文稿"
+        case .recovery: "暂无检查点"
+        }
+    }
+
+    private var recoveryList: some View {
+        List(checkpoints) { entry in
+            Button {
+                do {
+                    var copy = try RecoveryCheckpoint.load(entry.id)
+                    copy.manuscriptID = UUID()
+                    try FootnoteAnchors.migrate(&copy)
+                    let restored = copy
+                    newDocument(restored)
+                } catch { failure = error.localizedDescription }
+            } label: {
+                HStack {
+                    Label(entry.name, systemImage: "clock.arrow.circlepath")
+                    Spacer()
+                    Text(entry.recordedAt.formatted(date: .abbreviated, time: .shortened))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }.buttonStyle(.plain).help("以新文稿窗口打开恢复副本")
+        }.listStyle(.inset)
+    }
+
+    private func select(_ item: HomeLocation) {
+        guard location != item else { return }
+        location = item
+        query = ""
     }
 
     private var organizer: some View {
@@ -274,7 +487,6 @@ struct WriterHome: View {
             HStack {
                 Button("应用分组") {
                     workspace.organize(selected, group: groupName)
-                    if let groupFilter, !groups.contains(groupFilter) { self.groupFilter = nil }
                 }.disabled(selected.isEmpty)
                 Button("取消选中文稿的收藏") { workspace.removeFavorites(selected) }.disabled(selected.isEmpty)
                 Spacer()
@@ -322,35 +534,62 @@ struct WriterHome: View {
         }
     }
 
-    private func row(_ entry: WriterWorkspace.Entry, isRecent: Bool) -> some View {
-        HStack {
-            Button {
-                open(entry.url)
-            } label: {
-                Label {
-                    VStack(alignment: .leading) {
-                        Text(entry.name)
-                        Text(entry.url.deletingLastPathComponent().path).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+    private func row(_ entry: WriterWorkspace.Entry) -> some View {
+        let exists = FileManager.default.fileExists(atPath: entry.url.path)
+        let suffix = entry.url.pathExtension.lowercased()
+        return HStack(spacing: 10) {
+            Button { if exists { open(entry.url) } else { relink(entry) } } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: fileSymbol(suffix))
+                        .font(.system(size: 17)).foregroundStyle(exists ? accent : Color.secondary)
+                        .frame(width: 32, height: 34)
+                        .background(accent.opacity(0.09), in: RoundedRectangle(cornerRadius: 7))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(entry.name).font(.body.weight(.medium)).lineLimit(1)
+                        Text(exists
+                             ? "\(suffix.uppercased())  ·  \(entry.url.deletingLastPathComponent().lastPathComponent)"
+                             : "文件已移动或暂时不可用")
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
-                } icon: { Image(systemName: "doc.text").foregroundStyle(Color.accentColor) }
-            }.buttonStyle(.plain)
-            Spacer()
-            if let group = entry.group { Text(group).font(.caption).foregroundStyle(.secondary) }
-            if isRecent, let date = entry.opened {
-                Text(date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                }.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(entry.url.path)
+            if !exists {
+                Button("重新定位…") { relink(entry) }.controlSize(.small)
+            } else if let date = entry.opened {
+                Text(date.formatted(date: .abbreviated, time: .shortened))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Button { workspace.toggleFavorite(entry.url) } label: {
                 Image(systemName: entry.favorite ? "star.fill" : "star")
                     .foregroundStyle(entry.favorite ? Color.orange : Color.secondary)
-            }.buttonStyle(.borderless).help(entry.favorite ? "取消收藏" : "添加收藏")
-        }.contextMenu {
-            Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([entry.url]) }
-            if !FileManager.default.fileExists(atPath: entry.url.path) {
-                Button("重新定位文件…") { relink(entry) }
             }
-            if isRecent { Button("从最近打开移除") { workspace.clearRecent(entry.url) } }
+            .buttonStyle(.borderless)
+            .help(entry.favorite ? "取消收藏" : "添加收藏")
+            .accessibilityLabel(entry.favorite ? "取消收藏 \(entry.name)" : "收藏 \(entry.name)")
+        }
+        .padding(.horizontal, 5).padding(.vertical, 8)
+        .contextMenu {
+            if exists {
+                Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([entry.url]) }
+            } else { Button("重新定位文件…") { relink(entry) } }
+            if location == .recent { Button("从最近打开移除") { workspace.clearRecent(entry.url) } }
         }
     }
+
+    private func fileSymbol(_ suffix: String) -> String {
+        switch suffix {
+        case "md", "markdown": "text.alignleft"
+        case "html", "htm": "chevron.left.forwardslash.chevron.right"
+        case "txt": "doc.plaintext"
+        case "rtf": "doc.richtext"
+        default: "doc.text"
+        }
+    }
+
 }
 
 struct WriterHomeCommands: Commands {

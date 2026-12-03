@@ -33,6 +33,19 @@ enum WorkspaceVerification {
         guard reopened.entry(for: moved)?.favorite == true, reopened.entry(for: moved)?.opened == nil else {
             throw CocoaError(.fileReadCorruptFile)
         }
+        let notes = root.appendingPathComponent("讲稿笔记.md")
+        let outline = root.appendingPathComponent("讲稿提纲.txt")
+        let entries = [
+            WriterWorkspace.Entry(url: moved, favorite: true, group: "书稿"),
+            WriterWorkspace.Entry(url: notes, opened: Date(timeIntervalSince1970: 10), group: "课程"),
+            WriterWorkspace.Entry(url: outline, opened: Date(timeIntervalSince1970: 20), group: "书稿"),
+        ]
+        guard HomeLocation.recent.entries(entries, matching: "").map(\.url) == [outline, notes],
+              HomeLocation.favorites.entries(entries, matching: "").map(\.url) == [moved],
+              HomeLocation.group("书稿").entries(entries, matching: " 讲稿 ").map(\.url) == [outline],
+              HomeLocation.recovery.entries(entries, matching: "").isEmpty else {
+            throw WordTransferError.incompatible("首页列表或搜索范围错误。")
+        }
         let app = root.appendingPathComponent("KongWriter.app", isDirectory: true)
         try FileManager.default.createDirectory(at: app, withIntermediateDirectories: false)
         guard InlineUpdateConfiguration.installationWritable(app) else { throw CocoaError(.fileWriteNoPermission) }
