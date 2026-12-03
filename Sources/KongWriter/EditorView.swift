@@ -6,6 +6,7 @@ struct EditorView: NSViewRepresentable {
     @Binding var editorView: WriterTextView?
     let didSelect: (NSRange) -> Void
     let openNote: (UUID) -> Void
+    let openReference: (UUID) -> Void
     let notesForCopy: ([UUID]) -> [WriterNote]
     let restorePastedNotes: ([WriterNote]) -> Void
     let reportError: (Error) -> Void
@@ -63,6 +64,7 @@ struct EditorView: NSViewRepresentable {
 
         func apply(_ chapter: WriterChapter, to view: WriterTextView) {
             guard displayedChapter != chapter else { return }
+            if displayedChapter?.id == chapter.id && view.hasMarkedText() { return }
             isLoading = true
             defer { isLoading = false }
             do {
@@ -78,9 +80,9 @@ struct EditorView: NSViewRepresentable {
         }
 
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
-            guard let id = FootnoteAnchors.id(from: link) else { return false }
-            editor.openNote(id)
-            return true
+            if let id = FootnoteAnchors.id(from: link) { editor.openNote(id); return true }
+            if let id = ManuscriptReferences.id(from: link) { editor.openReference(id); return true }
+            return false
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {

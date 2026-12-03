@@ -22,10 +22,10 @@ enum PageComposer {
             }
         }
         let restartNotes = document.restartFootnotesByChapter == true
-        let supportsSections = restartNotes || document.chapters.contains { $0.restartPageNumber != nil }
+        let supportsSections = restartNotes || document.chapters.contains { $0.restartPageNumber != nil || $0.pageLayout != nil }
         let includeContents = document.includeContentsInPDF ?? false
         if !supportsSections && !includeContents {
-            return try render(FootnoteAnchors.printable(document.compiledText(), numbers: numbers), notes: notes(numbered: numbers), margin: CGFloat(document.margin), firstPage: 1).data
+            return try render(FootnoteAnchors.printable(document.compiledText(), numbers: numbers), notes: notes(numbered: numbers), margin: CGFloat(document.margin), firstPage: 1, pageLayout: document.pageLayout ?? .init()).data
         }
 
         let output = PDFDocument()
@@ -39,7 +39,7 @@ enum PageComposer {
             }
         }
         let margin = CGFloat(document.margin)
-        var folios: [(title: String, level: Int, page: Int, label: Int)] = []
+        var folios: [(title: String, level: Int, page: Int, label: String)] = []
         var chapters: [Rendered] = []
         // On explicit section breaks, page numbering may restart. PDF outline destinations remain physical.
         var nextPage = 1
@@ -50,7 +50,8 @@ enum PageComposer {
             let chapterNumbers = restartNotes ? FootnoteAnchors.numbers(in: contents) : numbers
             text.append(FootnoteAnchors.printable(contents, numbers: chapterNumbers))
             let startPage = chapter.restartPageNumber ?? nextPage
-            let rendered = try render(text, notes: notes(numbered: chapterNumbers), margin: margin, firstPage: startPage)
+            let layout = chapter.pageLayout ?? document.pageLayout ?? .init()
+            let rendered = try render(text, notes: notes(numbered: chapterNumbers), margin: margin, firstPage: startPage, pageLayout: layout)
             let value = text.string as NSString
             var location = 0
             while location < text.length {
@@ -59,7 +60,7 @@ enum PageComposer {
                 if level > 0 {
                     let heading = value.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
                     let localPage = rendered.starts.lastIndex(where: { $0 <= location }) ?? 0
-                    if !heading.isEmpty { folios.append((heading, level, chapters.reduce(0) { $0 + $1.starts.count } + localPage, startPage + localPage)) }
+                    if !heading.isEmpty { folios.append((heading, level, chapters.reduce(0) { $0 + $1.starts.count } + localPage, layout.numbering.label(startPage + localPage))) }
                 }
                 location = NSMaxRange(range)
             }
@@ -119,10 +120,15 @@ enum PageComposer {
     }
 
     private static func render(_ manuscript: NSAttributedString, notes: [WriterNote], margin: CGFloat,
-                               firstPage: Int, contentsOffsets: [Int: Int] = [:]) throws -> Rendered {
+                               firstPage: Int, pageLayout: WriterPageLayout = .init(),
+                               contentsOffsets: [Int: Int] = [:]) throws -> Rendered {
         let text = NSMutableAttributedString(attributedString: manuscript)
         let full = NSRange(location: 0, length: text.length)
-        text.addAttribute(.foregroundColor, value: NSColor.black, range: full)
+        manuscript.enumerateAttribute(.foregroundColor, in: full) { value, range, _ in
+            if value == nil || (value as? NSColor) == .textColor {
+                text.addAttribute(.foregroundColor, value: NSColor.black, range: range)
+            }
+        }
         var page = paper
         let data = NSMutableData()
         guard let consumer = CGDataConsumer(data: data), let context = CGContext(consumer: consumer, mediaBox: &page, nil) else {
@@ -229,19 +235,30 @@ enum PageComposer {
                 CTFrameDraw(noteFrame, context)
                 pending.deleteCharacters(in: NSRange(location: 0, length: used))
             }
-            let label = NSAttributedString(string: String(pageNumber), attributes: [
-                .font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.black
-            ])
-            let line = CTLineCreateWithAttributedString(label)
-            let width = CTLineGetTypographicBounds(line, nil, nil, nil)
-            context.textPosition = CGPoint(x: page.midX - CGFloat(width) / 2, y: max(14, margin / 2))
-            CTLineDraw(line, context)
+            drawRunningText(pageLayout.header, in: context, center: page.midX, y: page.maxY - max(19, margin / 2),
+                            width: textArea.width)
+            let numeral = pageLayout.hideFirstNumber && pageNumber == firstPage ? "" : pageLayout.numbering.label(pageNumber)
+            let footer = [pageLayout.footer, numeral].filter { !$0.isEmpty }.joined(separator: "   ·   ")
+            drawRunningText(footer, in: context, center: page.midX, y: max(14, margin / 2), width: textArea.width)
             context.endPDFPage()
             cursor += visible.length
             pageNumber += 1
         } while cursor < text.length || pending.length > 0
         context.closePDF()
         return Rendered(data: data as Data, starts: starts, links: links)
+    }
+
+    private static func drawRunningText(_ label: String, in context: CGContext, center: CGFloat, y: CGFloat, width: CGFloat) {
+        guard !label.isEmpty else { return }
+        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.black]
+        let oneLine = label.components(separatedBy: .newlines).joined(separator: " ")
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: oneLine, attributes: attributes))
+        let ellipsis = CTLineCreateWithAttributedString(NSAttributedString(string: "…", attributes: attributes))
+        let fitted = CTLineCreateTruncatedLine(line, Double(width), .end, ellipsis) ?? line
+        let measured = CTLineGetTypographicBounds(fitted, nil, nil, nil)
+        context.textMatrix = .identity
+        context.textPosition = CGPoint(x: center - CGFloat(measured) / 2, y: y)
+        CTLineDraw(fitted, context)
     }
 
     private static func frame(_ setter: CTFramesetter, start: Int, length: Int = 0, rect: CGRect) -> CTFrame {

@@ -7,6 +7,7 @@ final class WriterWorkspace: ObservableObject {
         var url: URL
         var opened: Date?
         var favorite = false
+        var group: String?
         var chapter: UUID?
         var caret = 0
         var id: URL { url }
@@ -56,6 +57,36 @@ final class WriterWorkspace: ObservableObject {
 
     func toggleFavorite(_ url: URL) {
         modify(normalized(url)) { $0.favorite.toggle() }
+        persist()
+    }
+
+    func organize(_ ids: Set<URL>, group: String) {
+        let name = group.trimmingCharacters(in: .whitespacesAndNewlines)
+        for index in entries.indices where ids.contains(entries[index].id) {
+            entries[index].group = name.isEmpty ? nil : String(name.prefix(60))
+        }
+        persist()
+    }
+
+    func removeFavorites(_ ids: Set<URL>) {
+        for index in entries.indices where ids.contains(entries[index].id) { entries[index].favorite = false }
+        persist()
+    }
+
+    func replaceMissing(_ old: URL, with new: URL) {
+        guard let index = entries.firstIndex(where: { $0.id == old }),
+              !FileManager.default.fileExists(atPath: old.path) else { return }
+        let location = normalized(new)
+        let previous = entries.remove(at: index)
+        modify(location) {
+            $0.favorite = $0.favorite || previous.favorite
+            $0.group = $0.group ?? previous.group
+            if $0.opened == nil || ($0.opened ?? .distantPast) < (previous.opened ?? .distantPast) {
+                $0.opened = previous.opened
+                $0.chapter = previous.chapter
+                $0.caret = previous.caret
+            }
+        }
         persist()
     }
 
@@ -125,11 +156,23 @@ struct WriterHome: View {
     @Environment(\.newDocument) private var newDocument
     @Environment(\.openDocument) private var openDocument
     @State private var query = ""
+    @State private var groupFilter: String?
+    @State private var selected = Set<URL>()
+    @State private var showOrganizer = false
+    @State private var groupName = ""
     @State private var failure = ""
     @State private var checkpoints: [RecoveryCheckpoint.Entry] = []
 
+    private var groups: [String] {
+        Set(workspace.entries.compactMap(\.group)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
     private var filtered: [WriterWorkspace.Entry] {
-        workspace.entries.filter { query.isEmpty || $0.name.localizedStandardContains(query) || $0.url.path.localizedStandardContains(query) }
+        workspace.entries.filter {
+            let matchesGroup = groupFilter == nil || groupFilter == $0.group
+            return matchesGroup && (query.isEmpty || $0.name.localizedStandardContains(query)
+                || $0.url.path.localizedStandardContains(query) || $0.group?.localizedStandardContains(query) == true)
+        }
     }
 
     var body: some View {
@@ -148,7 +191,14 @@ struct WriterHome: View {
                     Label("新建文稿", systemImage: "plus")
                 }.buttonStyle(.borderedProminent)
             }
-            TextField("查找收藏或最近文稿", text: $query).textFieldStyle(.roundedBorder)
+            HStack {
+                TextField("查找文稿或分组", text: $query).textFieldStyle(.roundedBorder)
+                Picker("分组", selection: $groupFilter) {
+                    Text("所有分组").tag(nil as String?)
+                    ForEach(groups, id: \.self) { Text($0).tag(Optional($0)) }
+                }.frame(maxWidth: 190)
+                Button("批量整理…") { selected = []; showOrganizer = true }
+            }
             List {
                 Section("收藏") {
                     let favorites = filtered.filter(\.favorite).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -191,6 +241,7 @@ struct WriterHome: View {
             }
         }
         .padding(24).frame(minWidth: 680, minHeight: 470)
+        .sheet(isPresented: $showOrganizer) { organizer }
         .task {
             workspace.importSystemRecents()
             refreshCheckpoints()
@@ -199,6 +250,33 @@ struct WriterHome: View {
                 try? Data("KongWriter home".utf8).write(to: URL(fileURLWithPath: arguments[2]), options: .atomic)
             }
         }
+    }
+
+    private var organizer: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("批量整理文稿").font(.headline)
+            List(workspace.entries, selection: $selected) { entry in
+                LabeledContent(entry.name, value: entry.group ?? "未分组").tag(entry.id)
+            }.frame(minHeight: 220)
+            TextField("分组名称，留空移出分组", text: $groupName)
+            HStack {
+                Button("应用分组") {
+                    workspace.organize(selected, group: groupName)
+                    if let groupFilter, !groups.contains(groupFilter) { self.groupFilter = nil }
+                }.disabled(selected.isEmpty)
+                Button("取消选中文稿的收藏") { workspace.removeFavorites(selected) }.disabled(selected.isEmpty)
+                Spacer()
+                Button("关闭") { showOrganizer = false }
+            }
+        }.padding(18).frame(minWidth: 470)
+    }
+
+    private func relink(_ entry: WriterWorkspace.Entry) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = DraftDocument.readableContentTypes
+        panel.message = "请选择《\(entry.name)》移动后的文件。"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        workspace.replaceMissing(entry.id, with: url)
     }
 
     private func refreshCheckpoints() { checkpoints = (try? RecoveryCheckpoint.entries()) ?? [] }
@@ -242,6 +320,7 @@ struct WriterHome: View {
                 } icon: { Image(systemName: "doc.text").foregroundStyle(Color.accentColor) }
             }.buttonStyle(.plain)
             Spacer()
+            if let group = entry.group { Text(group).font(.caption).foregroundStyle(.secondary) }
             if isRecent, let date = entry.opened {
                 Text(date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
             }
@@ -251,6 +330,9 @@ struct WriterHome: View {
             }.buttonStyle(.borderless).help(entry.favorite ? "取消收藏" : "添加收藏")
         }.contextMenu {
             Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([entry.url]) }
+            if !FileManager.default.fileExists(atPath: entry.url.path) {
+                Button("重新定位文件…") { relink(entry) }
+            }
             if isRecent { Button("从最近打开移除") { workspace.clearRecent(entry.url) } }
         }
     }

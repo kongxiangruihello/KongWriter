@@ -19,6 +19,10 @@ struct WriterChapter: Codable, Equatable, Identifiable, Sendable {
     var rtf = WriterChapter.emptyRTF
     var styles: [StyleSpan] = []
     var restartPageNumber: Int?
+    var progress: ChapterProgress?
+    var memo: String?
+    var pageLayout: WriterPageLayout?
+    var referenceAnchors: [HeadingReferenceAnchor]?
     var isGeneratedContents: Bool?
     var reviewAnchors: [ReviewAnchorSpan]?
 
@@ -40,6 +44,12 @@ struct WriterChapter: Codable, Equatable, Identifiable, Sendable {
             restored.addAttribute(.reviewThreads, value: span.threads.map(\.uuidString),
                                   range: NSRange(location: span.offset, length: span.length))
         }
+        for anchor in referenceAnchors ?? [] {
+            guard anchor.offset >= 0, anchor.length > 0, anchor.offset <= restored.length,
+                  anchor.length <= restored.length - anchor.offset else { throw CocoaError(.fileReadCorruptFile) }
+            restored.addAttribute(.writerHeadingReference, value: anchor.id.uuidString,
+                                  range: NSRange(location: anchor.offset, length: anchor.length))
+        }
         return restored
     }
 
@@ -58,6 +68,13 @@ struct WriterChapter: Codable, Equatable, Identifiable, Sendable {
                 anchors.append(ReviewAnchorSpan(offset: range.location, length: range.length, threads: ids))
             }
         }
+        var referenceSpans: [HeadingReferenceAnchor] = []
+        text.enumerateAttribute(.writerHeadingReference, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            if let raw = value as? String, let id = UUID(uuidString: raw) {
+                referenceSpans.append(.init(id: id, offset: range.location, length: range.length))
+            }
+        }
+        referenceAnchors = referenceSpans.isEmpty ? nil : referenceSpans
         rtf = serialized
         styles = semanticSpans
         reviewAnchors = anchors.isEmpty ? nil : anchors
@@ -71,6 +88,7 @@ struct WriterNote: Codable, Equatable, Identifiable, Sendable {
     var sourceID: UUID?
     var sourceURL: String?
     var sourceLinks: [String]?
+    var citationLocator: String?
 }
 
 struct WriterSource: Codable, Equatable, Identifiable, Sendable {
@@ -111,10 +129,11 @@ struct DraftDocument: FileDocument, Codable, Equatable, Sendable {
     var includeContentsInPDF: Bool?
     var restartFootnotesByChapter: Bool?
     var reviewThreads: [ReviewThread]?
+    var pageLayout: WriterPageLayout?
     let saveBaseline = SaveBaseline()
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, manuscriptID, chapters, notes, sources, margin, includeContentsInPDF, reviewThreads, restartFootnotesByChapter
+        case schemaVersion, manuscriptID, chapters, notes, sources, margin, includeContentsInPDF, reviewThreads, restartFootnotesByChapter, pageLayout
     }
 
     init() {}
@@ -155,7 +174,9 @@ struct DraftDocument: FileDocument, Codable, Equatable, Sendable {
         let data: Data
         if configuration.contentType == .rtf {
             guard chapters.count == 1, chapters[0].styles.isEmpty, notes.isEmpty, sources.isEmpty,
-                  reviewThreads?.isEmpty != false, restartFootnotesByChapter != true else {
+                  reviewThreads?.isEmpty != false, restartFootnotesByChapter != true, pageLayout == nil,
+                  chapters[0].pageLayout == nil, chapters[0].progress == nil, chapters[0].memo?.isEmpty != false,
+                  chapters[0].referenceAnchors?.isEmpty != false else {
                 throw WordTransferError.incompatible("此稿包含章节、语义样式或学术资料。请保存为 KongWriter 文稿。")
             }
             data = chapters[0].rtf

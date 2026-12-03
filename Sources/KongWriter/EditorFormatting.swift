@@ -24,7 +24,7 @@ extension WriterTextView {
             let old = attributes[.font] as? NSFont ?? .systemFont(ofSize: 15)
             let manager = NSFontManager.shared
             let converted = family.map { manager.convert(old, toFamily: $0) } ?? old
-            attributes[.font] = size.map { manager.convert(converted, toSize: $0) } ?? converted
+            attributes[.font] = size.map { manager.convert(converted, toSize: CGFloat($0)) } ?? converted
         }
     }
 
@@ -70,11 +70,11 @@ extension WriterTextView {
     }
 
     func applyList(_ style: ListStyle?) {
-        let list = style.map { NSTextList(markerFormat: $0.marker, options: 0) }
-        let sublist = style == .outline ? NSTextList(markerFormat: .decimal, options: 0) : nil
+        let list = style.map { NSTextList(markerFormat: $0.marker, options: []) }
+        let sublist = style == .outline ? NSTextList(markerFormat: .decimal, options: []) : nil
         formatParagraph { paragraph in
             paragraph.textLists = [list, sublist].compactMap { $0 }
-            let indentation = style == nil ? 0.0 : (style == .outline ? 36.0 : 20.0)
+            let indentation: CGFloat = style == nil ? 0.0 : (style == .outline ? 36.0 : 20.0)
             paragraph.headIndent = indentation
             paragraph.firstLineHeadIndent = indentation
         }

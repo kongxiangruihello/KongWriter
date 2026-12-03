@@ -3,12 +3,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Choose alpha.5 for initial migration or alpha.6 for in-app update
+        description: Choose an approved KongWriter preview version
         required: true
         type: choice
         options:
           - v0.1.0-alpha.5
           - v0.1.0-alpha.6
+          - v0.1.0-alpha.7
 
 permissions:
   contents: read

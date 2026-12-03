@@ -86,7 +86,7 @@ struct FormatBar: View {
             icon("增加缩进", "increase.indent") { editor?.adjustIndent(16) }
             Menu {
                 ForEach([1.0, 1.15, 1.5, 2.0], id: \.self) { spacing in
-                    Button("\(spacing.formatted()) 倍行距") { editor?.formatParagraph { $0.lineHeightMultiple = spacing } }
+                    Button("\(spacing.formatted()) 倍行距") { editor?.formatParagraph { $0.lineHeightMultiple = CGFloat(spacing) } }
                 }
             } label: { Label("行距", systemImage: "arrow.up.and.down.text.horizontal") }.labelStyle(.iconOnly)
         }.frame(height: 26)
@@ -106,7 +106,7 @@ struct FormatBar: View {
         currentFont.map { NSFontManager.shared.traits(of: $0).contains(trait) } ?? false
     }
     private func attribute(_ key: NSAttributedString.Key) -> Int { editor?.formattingAttributes[key] as? Int ?? 0 }
-    private func readSelection() { pointSize = currentFont?.pointSize ?? 15 }
+    private func readSelection() { pointSize = Double(currentFont?.pointSize ?? 15) }
     private func setSize(_ size: Double) {
         pointSize = min(144, max(6, size))
         editor?.applyFont(size: pointSize)

@@ -133,15 +133,14 @@ enum DocxTransfer {
             "fldSimple": "域", "instrText": "域", "hyperlink": "超链接", "sdt": "内容控件",
             "numPr": "自动编号", "altChunk": "嵌入内容", "headerReference": "页眉",
             "footerReference": "页脚", "pageBreakBefore": "强制分页",
-            "br": "手动换行或分页", "vertAlign": "上标或下标", "ruby": "注音",
-            "u": "下划线", "strike": "删除线", "highlight": "高亮",
-            "shd": "背景底纹", "rFonts": "原文字体", "sz": "原文字号", "color": "文字颜色",
-            "jc": "对齐方式", "ind": "段落缩进", "spacing": "自定义段落间距"
+            "br": "手动换行或分页", "ruby": "注音", "highlight": "Word 预设高亮",
+            "spacing": "自定义段落间距"
         ]
         let supported: Set<String> = [
             "p", "pPr", "r", "rPr", "t", "tab", "pStyle", "b", "i", "bCs", "iCs", "lang",
             "sectPr", "pgSz", "pgMar", "cols", "docGrid", "proofErr", "lastRenderedPageBreak", "footnoteReference",
-            "footnotePr", "numFmt", "numStart", "numRestart", "pos"
+            "footnotePr", "numFmt", "numStart", "numRestart", "pos",
+            "u", "strike", "vertAlign", "color", "shd", "rFonts", "sz", "jc", "ind"
         ]
         var findings: [String: Int] = [:]
         var changes: [String] = []
@@ -221,6 +220,9 @@ enum DocxTransfer {
                       element.parent?.localName != "footnotePr" || attribute("val", of: element) != accepted {
                 findings["脚注编号方式或位置超出支持范围", default: 0] += 1
             }
+            if let reason = unsupportedFormatting(element, name: name) {
+                findings[reason, default: 0] += 1
+            }
             if name == "rStyle", attribute("val", of: element) != "FootnoteReference" {
                 findings["字符样式", default: 0] += 1
             }
@@ -241,13 +243,33 @@ enum DocxTransfer {
             let styleID = wordChildren(wordChildren(paragraph, named: "pPr").first, named: "pStyle")
                 .first.flatMap { attribute("val", of: $0) }
             let style = WriterParagraphStyle.allCases.first { $0.wordID == styleID } ?? .body
-            let base = style.attributes()
+            var base = style.attributes()
+            let layout = (base[.paragraphStyle] as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
+            let paragraphProperties = wordChildren(paragraph, named: "pPr").first
+            if let alignment = wordChildren(paragraphProperties, named: "jc").first.flatMap({ attribute("val", of: $0) }) {
+                layout.alignment = ["left": NSTextAlignment.left, "center": .center, "right": .right, "both": .justified][alignment] ?? .natural
+            }
+            if let indent = wordChildren(paragraphProperties, named: "ind").first {
+                layout.headIndent = CGFloat(attribute("left", of: indent).flatMap(Double.init).map { $0 / 20 } ?? 0)
+                layout.firstLineHeadIndent = layout.headIndent
+                    + CGFloat(attribute("firstLine", of: indent).flatMap(Double.init).map { $0 / 20 } ?? 0)
+                    - CGFloat(attribute("hanging", of: indent).flatMap(Double.init).map { $0 / 20 } ?? 0)
+            }
+            base[.paragraphStyle] = layout
             let runs = try paragraph.nodes(forXPath: ".//*[local-name()='r']").compactMap { $0 as? XMLElement }
                 .filter { $0.uri == wordNamespace }
             for run in runs {
                 var attributes = base
                 let properties = wordChildren(run, named: "rPr").first
                 var font = base[.font] as? NSFont ?? .systemFont(ofSize: 15)
+                if let specified = wordChildren(properties, named: "rFonts").first,
+                   let family = attribute("ascii", of: specified) {
+                    let converted = NSFontManager.shared.convert(font, toFamily: family)
+                    if converted.familyName != family { changes.append("第 \(index + 1) 段字体 \(family) 不可用") }
+                    font = converted
+                }
+                if let size = wordChildren(properties, named: "sz").first.flatMap({ attribute("val", of: $0) }).flatMap(Double.init),
+                   (12...288).contains(size) { font = NSFontManager.shared.convert(font, toSize: CGFloat(size / 2)) }
                 if isEnabled(wordChildren(properties, named: "b").first ?? wordChildren(properties, named: "bCs").first) {
                     font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
                 }
@@ -255,6 +277,16 @@ enum DocxTransfer {
                     font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
                 }
                 attributes[.font] = font
+                if wordChildren(properties, named: "u").first.flatMap({ attribute("val", of: $0) }) == "single" {
+                    attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                }
+                if isEnabled(wordChildren(properties, named: "strike").first) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+                if let vertical = wordChildren(properties, named: "vertAlign").first.flatMap({ attribute("val", of: $0) }) {
+                    if vertical == "superscript" { attributes[.superscript] = 1 }
+                    if vertical == "subscript" { attributes[.superscript] = -1 }
+                }
+                attributes[.foregroundColor] = wordChildren(properties, named: "color").first.flatMap { rgb(attribute("val", of: $0)) }
+                attributes[.backgroundColor] = wordChildren(properties, named: "shd").first.flatMap { rgb(attribute("fill", of: $0)) }
                 var value = ""
                 for child in elements(run) {
                     switch child.localName {
@@ -403,12 +435,19 @@ enum DocxTransfer {
             plain.getParagraphStart(nil, end: &end, contentsEnd: &contentEnd, for: NSRange(location: cursor, length: 0))
             let range = NSRange(location: cursor, length: contentEnd - cursor)
             let style = cursor < text.length ? semanticStyle(in: text, at: cursor) : .body
-            var xml = "<w:p><w:pPr><w:pStyle w:val=\"\(style.wordID)\"/></w:pPr>"
-            text.enumerateAttribute(.font, in: range) { value, span, _ in
-                let font = value as? NSFont ?? .systemFont(ofSize: 15)
-                let traits = NSFontManager.shared.traits(of: font)
-                let styleXML = (traits.contains(.boldFontMask) ? "<w:b/>" : "")
-                    + (traits.contains(.italicFontMask) ? "<w:i/>" : "")
+            var extra = ""
+            if cursor < text.length, let paragraph = text.attribute(.paragraphStyle, at: cursor, effectiveRange: nil) as? NSParagraphStyle {
+                let alignments: [NSTextAlignment: String] = [.left: "left", .center: "center", .right: "right", .justified: "both"]
+                let left = Int(paragraph.headIndent * 20)
+                let first = Int((paragraph.firstLineHeadIndent - paragraph.headIndent) * 20)
+                if left != 0 || first != 0 {
+                    extra += "<w:ind w:left=\"\(left)\" w:\(first < 0 ? "hanging" : "firstLine")=\"\(abs(first))\"/>"
+                }
+                if let alignment = alignments[paragraph.alignment] { extra += "<w:jc w:val=\"\(alignment)\"/>" }
+            }
+            var xml = "<w:p><w:pPr><w:pStyle w:val=\"\(style.wordID)\"/>\(extra)</w:pPr>"
+            text.enumerateAttributes(in: range) { attributes, span, _ in
+                let styleXML = wordRunStyle(attributes, defaultStyle: style)
                 var start = span.location
                 for offset in span.location..<NSMaxRange(span) {
                     guard let id = references[offset] else { continue }
@@ -430,6 +469,57 @@ enum DocxTransfer {
         } while cursor < plain.length
         if plain.hasSuffix("\n") || plain.hasSuffix("\r") { chunks.append("<w:p/>") }
         return chunks.joined()
+    }
+
+    private static func wordRunStyle(_ attributes: [NSAttributedString.Key: Any], defaultStyle: WriterParagraphStyle) -> String {
+        let font = attributes[.font] as? NSFont ?? .systemFont(ofSize: 15)
+        let defaultFont = defaultStyle.attributes()[.font] as? NSFont
+        let traits = NSFontManager.shared.traits(of: font)
+        var xml = ""
+        if let family = font.familyName, family != defaultFont?.familyName, validXML(family) {
+            let name = escaped(family).replacingOccurrences(of: "\"", with: "&quot;")
+            xml += "<w:rFonts w:ascii=\"\(name)\" w:hAnsi=\"\(name)\" w:eastAsia=\"\(name)\"/>"
+        }
+        if traits.contains(.boldFontMask) { xml += "<w:b/>" }
+        if traits.contains(.italicFontMask) { xml += "<w:i/>" }
+        if (attributes[.strikethroughStyle] as? Int ?? 0) != 0 { xml += "<w:strike/>" }
+        if let color = rgbHex(attributes[.foregroundColor] as? NSColor) { xml += "<w:color w:val=\"\(color)\"/>" }
+        if font.pointSize != defaultFont?.pointSize { xml += "<w:sz w:val=\"\(Int(min(144, max(6, font.pointSize)) * 2))\"/>" }
+        if (attributes[.underlineStyle] as? Int ?? 0) != 0 { xml += #"<w:u w:val="single"/>"# }
+        if let color = rgbHex(attributes[.backgroundColor] as? NSColor) { xml += "<w:shd w:val=\"clear\" w:fill=\"\(color)\"/>" }
+        if let shift = attributes[.superscript] as? Int, shift != 0 {
+            xml += "<w:vertAlign w:val=\"\(shift > 0 ? "superscript" : "subscript")\"/>"
+        }
+        return xml
+    }
+
+    private static func unsupportedFormatting(_ element: XMLElement, name: String) -> String? {
+        let value = attribute("val", of: element) ?? ""
+        switch name {
+        case "u" where !["none", "single"].contains(value): return "非单线下划线"
+        case "vertAlign" where !["baseline", "superscript", "subscript"].contains(value): return "上标或下标样式"
+        case "color" where value != "auto" && rgb(value) == nil: return "文字颜色"
+        case "shd" where element.parent?.localName != "rPr" || value != "clear" || rgb(attribute("fill", of: element)) == nil:
+            return "背景底纹"
+        case "jc" where !["left", "center", "right", "both"].contains(value): return "对齐方式"
+        case "sz" where Double(value).map({ !(12...288).contains($0) }) ?? true: return "原文字号"
+        case "rFonts" where attribute("ascii", of: element) == nil: return "主题字体"
+        case "ind" where (element.attributes ?? []).contains(where: { !["left", "firstLine", "hanging"].contains($0.localName ?? "") }):
+            return "复杂缩进"
+        default: return nil
+        }
+    }
+
+    private static func rgb(_ hex: String?) -> NSColor? {
+        guard let hex, hex.count == 6, let number = UInt32(hex, radix: 16) else { return nil }
+        return NSColor(srgbRed: CGFloat((number >> 16) & 255) / 255, green: CGFloat((number >> 8) & 255) / 255,
+                       blue: CGFloat(number & 255) / 255, alpha: 1)
+    }
+
+    private static func rgbHex(_ color: NSColor?) -> String? {
+        guard let color, color != .textColor, let rgb = color.usingColorSpace(.sRGB) else { return nil }
+        return String(format: "%02X%02X%02X", Int((rgb.redComponent * 255).rounded()),
+                      Int((rgb.greenComponent * 255).rounded()), Int((rgb.blueComponent * 255).rounded()))
     }
 
     static func semanticStyle(in text: NSAttributedString, at index: Int) -> WriterParagraphStyle {
