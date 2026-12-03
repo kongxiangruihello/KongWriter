@@ -1,0 +1,80 @@
+name: Publish KongWriter v0.1.0-alpha.6
+on:
+  push:
+    branches: ['release/v0.1.0-alpha.6-macos26']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kongwriter-personal-production-feed
+  cancel-in-progress: true
+
+jobs:
+  ready:
+    if: github.event.created && github.ref == 'refs/heads/release/v0.1.0-alpha.6-macos26'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require the protected personal update key
+        env:
+          SIGNING_KEY: ${{ secrets.KONGWRITER_SPARKLE_PRIVATE_KEY }}
+        run: |
+          if [[ -z "$SIGNING_KEY" ]]; then
+            echo "::error::No personal update signing key is configured."
+            exit 1
+          fi
+  verify:
+    needs: ready
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Confirm completed tests on the exact release source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          run="$(gh api "$api/actions/runs/47071556800")"
+          test "$(jq -r .conclusion <<< "$run")" = success
+          tested="$(jq -er .head_sha <<< "$run")"
+          test "$(gh api "$api/git/commits/$tested" --jq .tree.sha)" = '08243248c3456bd15d1710a4e2546158538af2c5'
+          test "$(gh api "$api/git/commits/7a6b594605a357f3cc5ac8761b0ac33234019a9b" --jq .tree.sha)" = '08243248c3456bd15d1710a4e2546158538af2c5'
+          gh api "$api/actions/runs/47071556800/jobs" --jq '.jobs' | jq -e '
+            any(.[]; .name == "textkit (macos-15)" and .conclusion == "success") and
+            any(.[]; .name == "textkit (macos-26)" and .conclusion == "success") and
+            any(.[]; .name == "docx" and .conclusion == "success")'
+  release:
+    needs: verify
+    runs-on: macos-26
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '7a6b594605a357f3cc5ac8761b0ac33234019a9b'
+          persist-credentials: false
+      - name: Build, sign, verify and publish alpha.6
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KONGWRITER_SPARKLE_PRIVATE_KEY: ${{ secrets.KONGWRITER_SPARKLE_PRIVATE_KEY }}
+        run: |
+          test "$(git rev-parse HEAD)" = '7a6b594605a357f3cc5ac8761b0ac33234019a9b'
+          cat > .github/releases/personal-alpha.6.md <<'NOTES'
+          KongWriter alpha.6 是首个通过应用内更新推送的新版本，适用于 macOS 15 及以上的 Apple 芯片 Mac。
+          
+          ## 应用内安装
+          
+          如果已安装 alpha.5，请在 KongWriter 中选择「检查更新 → 安装并重新启动」。应用会验证签名，在原位置替换并重启。更新传输失败时可重试。
+          
+          ## 新功能
+          
+          - 新增文稿首页，提供新建、打开、收藏、最近打开、查找和恢复检查点。
+          - 增加后台准备更新和退出时安装。保存打开的文稿与写作位置，便于更新后继续工作。
+          - 增加 DOCX 兼容明细、按章导出、脚注续排和分节编号、目录刷新。
+          - 支持采用选中的旧稿差异、按章节和状态筛选批注、导入 BibTeX/RIS，以及从脚注回到 KongFolio 的出处。
+          
+          macOS 15 和 26 自动验证通过。采用临时应用签名，更新清单和归档由 Sparkle 签名。
+          NOTES
+          bash Tools/publish-personal-update.sh v0.1.0-alpha.6
