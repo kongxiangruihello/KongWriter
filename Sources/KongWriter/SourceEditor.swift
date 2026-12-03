@@ -16,8 +16,7 @@ struct SourceEditor: View {
     @State private var originalChanged = false
     @State private var failure = ""
     @AppStorage("writerPlainTextPointSize") private var plainTextPointSize = 14
-    @State private var pasteText: String?
-    @State private var normalizePaste = true
+    @State private var pasteReview: PasteReview?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -60,8 +59,8 @@ struct SourceEditor: View {
         .alert("文件操作未完成", isPresented: Binding(get: { !failure.isEmpty }, set: { if !$0 { failure = "" } })) {
             Button("关闭", role: .cancel) { failure = "" }
         } message: { Text(failure) }
-        .sheet(isPresented: Binding(get: { pasteText != nil }, set: { if !$0 { pasteText = nil } })) {
-            if let pasteText { pasteReview(pasteText) }
+        .sheet(item: $pasteReview) { review in
+            PlainTextPasteSheet(text: review.text) { applyPaste($0, review: review) }
         }
     }
 
@@ -172,31 +171,30 @@ struct SourceEditor: View {
     }
 
     private func preparePaste() {
-        guard let editor, !editor.hasMarkedText(),
-              let value = NSPasteboard.general.string(forType: .string), !value.isEmpty else { return }
-        normalizePaste = true
-        pasteText = value
+        guard let editor, !editor.hasMarkedText() else { return }
+        let range = editor.selectedRange()
+        let original = editor.string
+        let value = range.length > 0 ? (original as NSString).substring(with: range)
+            : NSPasteboard.general.string(forType: .string) ?? ""
+        guard !value.isEmpty else { return }
+        pasteReview = PasteReview(text: value, original: original, range: range)
     }
 
-    private func pasteReview(_ original: String) -> some View {
-        let preview = normalizePaste ? PlainTextTools.trimLineEnds(original) : original
-        return VStack(alignment: .leading, spacing: 12) {
-            Text("整理粘贴").font(.headline)
-            Toggle("移除每行末尾的空格和制表符", isOn: $normalizePaste)
-            ScrollView { Text(verbatim: String(preview.prefix(3000))).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                .frame(height: 140)
-            HStack {
-                Spacer()
-                Button("取消") { pasteText = nil }.keyboardShortcut(.cancelAction)
-                Button("插入") {
-                    if let editor, !editor.hasMarkedText() {
-                        editor.breakUndoCoalescing()
-                        editor.insertText(preview, replacementRange: editor.selectedRange())
-                    }
-                    pasteText = nil
-                }.keyboardShortcut(.defaultAction)
-            }
-        }.padding(20).frame(width: 440)
+    private func applyPaste(_ value: String, review: PasteReview) {
+        guard let editor, !editor.hasMarkedText(), editor.string == review.original else {
+            failure = "正文已变化，请重新打开整理粘贴。"
+            return
+        }
+        editor.breakUndoCoalescing()
+        editor.insertText(value, replacementRange: review.range)
+        editor.breakUndoCoalescing()
+    }
+
+    private struct PasteReview: Identifiable {
+        let id = UUID()
+        let text: String
+        let original: String
+        let range: NSRange
     }
 
     private func exportPlainText(_ format: PlainTextTools.ExportFormat) {
@@ -261,6 +259,50 @@ struct SourceEditor: View {
         let body = ending ? String(original.dropLast()) : original
         let revised = body.components(separatedBy: "\n").map { markdown + $0 }.joined(separator: "\n") + (ending ? "\n" : "")
         editor.insertText(revised, replacementRange: range)
+    }
+}
+
+private struct PlainTextPasteSheet: View {
+    let text: String
+    let insert: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var joinLines = false
+    @State private var dehyphenate = false
+    @State private var compactSpaces = false
+
+    var body: some View {
+        let prepared = joinLines ? PlainTextTools.joinLines(text, dehyphenate: dehyphenate, compactSpaces: compactSpaces) : text
+        VStack(alignment: .leading, spacing: 12) {
+            Text("整理粘贴").font(.headline)
+            Picker("粘贴方式", selection: $joinLines) {
+                Text("原样").tag(false)
+                Text("合并段内断行").tag(true)
+            }.pickerStyle(.segmented).labelsHidden()
+            if joinLines {
+                HStack {
+                    Toggle("合并英文行末断字", isOn: $dehyphenate)
+                    Toggle("清理多余空格", isOn: $compactSpaces)
+                }
+            }
+            HStack(alignment: .top, spacing: 16) {
+                preview("原始文字", text)
+                preview("整理结果", prepared)
+            }
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("采用整理结果") { insert(prepared); dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }.padding(20).frame(width: 580)
+    }
+
+    private func preview(_ title: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            ScrollView {
+                Text(verbatim: text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(height: 160)
+        }
     }
 }
 

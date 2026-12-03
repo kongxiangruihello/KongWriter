@@ -54,8 +54,30 @@ enum PlainTextTools {
                     selection: NSRange(location: selection.location + delta, length: selection.length))
     }
 
-    static func trimLineEnds(_ text: String) -> String {
-        text.replacingOccurrences(of: #"[ \t]+(?=\r\n|\r|\n|\z)"#, with: "", options: .regularExpression)
+    static func joinLines(_ text: String, dehyphenate: Bool, compactSpaces: Bool) -> String {
+        let lineBreak = text.range(of: #"\r\n|\r|\n"#, options: .regularExpression)
+            .map { String(text[$0]) } ?? "\n"
+        var value = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        if dehyphenate {
+            value = value.replacingOccurrences(of: #"([A-Za-z])[-‐]\n([A-Za-z])"#, with: "$1$2", options: .regularExpression)
+        }
+        let lines = value.components(separatedBy: "\n").map { raw in
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            return compactSpaces ? line.replacingOccurrences(of: #"[ \t]+"#, with: " ", options: .regularExpression) : line
+        }
+        var output = ""
+        for (index, line) in lines.enumerated() {
+            if index > 0 {
+                if line.isEmpty || lines[index - 1].isEmpty {
+                    output += lineBreak
+                } else if let last = output.last, let first = line.first,
+                          last.isASCII, first.isASCII, last.isLetter || last.isNumber, first.isLetter || first.isNumber {
+                    output += " "
+                }
+            }
+            output += line
+        }
+        return output
     }
 
     enum ExportFormat {

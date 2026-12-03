@@ -70,7 +70,8 @@ enum SourceVerification {
               merged?.range == NSRange(location: 3, length: 4), merged?.text == " ",
               split?.text == "\r\n\r\n", split?.selection.location == 4,
               PlainTextTools.paragraph(.up, text: text, selection: first) == nil,
-              PlainTextTools.trimLineEnds("  甲 \r\n乙\t\n丙 ") == "  甲\r\n乙\n丙" else {
+              PlainTextTools.joinLines("  甲 \r\n乙\t\r\n\r\nbook-\r\nmark  here", dehyphenate: true, compactSpaces: true)
+                == "甲乙\r\n\r\nbookmark here" else {
             throw CocoaError(.fileReadCorruptFile)
         }
         let fm = FileManager.default
