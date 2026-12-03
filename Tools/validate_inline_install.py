@@ -129,16 +129,9 @@ def main():
             example.write_text("KongWriter 《論語》𠮷", encoding="utf-8")
             for request in [f"new-{kind}", example]:
                 source_receipt = scratch / "source-window"
-                with subprocess.Popen([binary, "--source-window-test", request, source_receipt]) as app:
-                    try:
-                        wait_until(source_receipt.exists, timeout=25)
-                        actual = source_receipt.read_text()
-                        assert actual == kind, f"Source request {request}: expected {kind}, got {actual}"
-                    except RuntimeError as error:
-                        raise RuntimeError(f"Source window did not open for {request}") from error
-                    finally:
-                        app.terminate()
-                        app.wait(timeout=10)
+                run(binary, "--source-window-test", request, source_receipt, timeout=25)
+                actual = source_receipt.read_text()
+                assert actual == kind, f"Source request {request}: expected {kind}, got {actual}"
                 source_receipt.unlink()
         print("The packaged app created and opened TXT, Markdown, and HTML in their source editor.", flush=True)
         checkpoints = scratch / "checkpoints"
