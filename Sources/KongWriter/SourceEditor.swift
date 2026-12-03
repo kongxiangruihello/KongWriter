@@ -17,13 +17,21 @@ struct SourceEditor: View {
     @State private var failure = ""
     @AppStorage("writerPlainTextPointSize") private var plainTextPointSize = 14
     @State private var pasteReview: PasteReview?
+    @State private var showSyntax = false
+    @State private var showOutline = false
+    @AppStorage("writerMarkupPointSize") private var markupPointSize = 14
+
+    private var pointSize: Binding<Int> {
+        kind == .plain ? $plainTextPointSize : $markupPointSize
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            if kind == .plain { plainTextToolbar }
+            sourceToolbar
             if originalChanged { conflictNotice }
             HSplitView {
-                SourceTextView(text: $document.text, view: $editor, pointSize: kind == .plain ? CGFloat(plainTextPointSize) : 14)
+                SourceTextView(text: $document.text, view: $editor, pointSize: CGFloat(pointSize.wrappedValue),
+                               initialCaret: fileURL == nil && kind == .html ? MarkupTools.bodyStart(in: document.text) : nil)
                     .frame(minWidth: 280, maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityLabel("\(kind.title) 源码")
                 if showPreview && kind != .plain {
@@ -38,7 +46,6 @@ struct SourceEditor: View {
             }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 14).padding(.vertical, 6)
         }
         .frame(minWidth: 540, minHeight: 380)
-        .toolbar { if kind != .plain { sourceToolbar } }
         .onAppear {
             track(fileURL)
             showPreview = kind != .plain
@@ -60,8 +67,9 @@ struct SourceEditor: View {
             Button("关闭", role: .cancel) { failure = "" }
         } message: { Text(failure) }
         .sheet(item: $pasteReview) { review in
-            PlainTextPasteSheet(text: review.text) { applyPaste($0, review: review) }
+            PlainTextPasteSheet(text: review.text, allowLineJoining: kind != .html) { applyPaste($0, review: review) }
         }
+        .sheet(isPresented: $showSyntax) { syntaxReference }
     }
 
     private struct PreviewRequest: Hashable {
@@ -69,36 +77,12 @@ struct SourceEditor: View {
         let enabled: Bool
     }
 
-    @ToolbarContentBuilder
-    private var sourceToolbar: some ToolbarContent {
-        ToolbarItemGroup {
-            if kind != .plain {
-                Menu {
-                    Button("标题") { line(markdown: "# ", html: ("<h1>", "</h1>")) }
-                    Button("粗体") { wrap(markdown: "**", html: ("<strong>", "</strong>"), placeholder: "文字") }
-                    Button("斜体") { wrap(markdown: "*", html: ("<em>", "</em>"), placeholder: "文字") }
-                    Button("链接") { wrap(markdown: "[", suffix: "](https://)", html: ("<a href=\"https://\">", "</a>"), placeholder: "链接文字") }
-                    Button("项目符号") { line(markdown: "- ", html: ("<ul>\n  <li>", "</li>\n</ul>")) }
-                    Button("代码块") { wrap(markdown: "\n```\n", suffix: "\n```\n", html: ("<pre><code>", "</code></pre>"), placeholder: "代码") }
-                } label: { Label("插入格式", systemImage: "textformat") }
-                Button { showPreview.toggle() } label: { Label("预览", systemImage: "rectangle.split.2x1") }
-                    .foregroundStyle(showPreview ? Color.accentColor : Color.primary)
-            }
-            Button { find(.showFindInterface) } label: { Label("查找", systemImage: "magnifyingglass") }
-            if let fileURL {
-                Button { workspace.toggleFavorite(fileURL) } label: {
-                    Label("收藏", systemImage: workspace.entry(for: fileURL)?.favorite == true ? "star.fill" : "star")
-                }
-            }
-        }
-    }
-
-    private var plainTextToolbar: some View {
+    private var sourceToolbar: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
                 tool("保存（⌘S）", symbol: "square.and.arrow.down", action: save)
                 Menu {
-                    Picker("显示字号", selection: $plainTextPointSize) {
+                    Picker("显示字号", selection: pointSize) {
                         ForEach([11, 12, 14, 16, 18, 20, 24], id: \.self) { Text("\($0) 点").tag($0) }
                     }
                 } label: { Label("字号", systemImage: "textformat.size").labelStyle(.iconOnly) }
@@ -108,16 +92,35 @@ struct SourceEditor: View {
                 tool("查找并替换", symbol: "arrow.left.arrow.right") { find(.showReplaceInterface) }
                 tool("撤销（⌘Z）", symbol: "arrow.uturn.backward") { replayUndo() }
                 tool("重做（⇧⌘Z）", symbol: "arrow.uturn.forward") { replayUndo(redo: true) }
-                Menu("段落") {
-                    ForEach(PlainTextTools.ParagraphAction.allCases, id: \.self) { action in
-                        Button(action.rawValue) { editParagraph(action) }
+                if kind == .plain {
+                    paragraphMenu
+                    tool("整理粘贴…", symbol: "doc.on.clipboard", action: preparePaste)
+                    Divider().frame(height: 18).padding(.horizontal, 3)
+                    tool("导出 PDF…", symbol: "doc.richtext") { exportSource(.pdf) }
+                    tool("导出 Word…", symbol: "doc.text") { exportSource(.word) }
+                } else {
+                    Divider().frame(height: 18).padding(.horizontal, 3)
+                    markupMenus
+                    Button { showPreview.toggle() } label: {
+                        Label("预览", systemImage: "rectangle.split.2x1")
+                            .labelStyle(.iconOnly).frame(width: 24, height: 24)
+                            .foregroundStyle(showPreview ? Color.accentColor : Color.primary)
                     }
+                    .help(showPreview ? "隐藏格式预览" : "显示格式预览")
+                    .accessibilityAddTraits(showPreview ? .isSelected : [])
                 }
-                tool("整理粘贴…", symbol: "doc.on.clipboard", action: preparePaste)
-                Divider().frame(height: 18).padding(.horizontal, 3)
-                tool("导出 PDF…", symbol: "doc.richtext") { exportPlainText(.pdf) }
-                tool("导出 Word…", symbol: "doc.text") { exportPlainText(.word) }
                 Menu {
+                    if kind != .plain {
+                        if kind == .markdown {
+                            Button("文章大纲…") { showOutline = true }
+                            paragraphMenu
+                        }
+                        Button("整理粘贴…", action: preparePaste)
+                        Button("导出 PDF…") { exportSource(.pdf) }
+                        Button("导出 Word…") { exportSource(.word) }
+                        Button("语法参考…") { showSyntax = true }
+                        Divider()
+                    }
                     Button("另存副本…", action: saveCopy)
                     if let fileURL {
                         Button(workspace.entry(for: fileURL)?.favorite == true ? "取消收藏" : "收藏文件") {
@@ -137,7 +140,69 @@ struct SourceEditor: View {
         .menuStyle(.borderlessButton)
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
-        .accessibilityIdentifier("writer-plain-text-toolbar")
+        .accessibilityIdentifier(kind == .plain ? "writer-plain-text-toolbar" : "writer-markup-toolbar")
+        .popover(isPresented: $showOutline, arrowEdge: .bottom) {
+            outline
+        }
+    }
+
+    private var paragraphMenu: some View {
+        Menu("段落") {
+            ForEach(PlainTextTools.ParagraphAction.allCases, id: \.self) { action in
+                Button(action.rawValue) { editParagraph(action) }
+            }
+        }
+    }
+
+    private var markupMenus: some View {
+        Group {
+            Menu("标题") {
+                ForEach(1...6, id: \.self) { level in
+                    Button("标题 \(level)") { insertMarkup(.heading(level)) }
+                }
+            }
+            tool("粗体", symbol: "bold") { insertMarkup(.bold) }
+            tool("斜体", symbol: "italic") { insertMarkup(.italic) }
+            Menu("插入") {
+                ForEach(MarkupTools.Command.insertionItems(for: kind), id: \.self) { command in
+                    Button(command.title) { insertMarkup(command) }
+                }
+            }
+        }
+    }
+
+    private var outline: some View {
+        let headings = MarkupTools.markdownHeadings(in: document.text)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 6) {
+                if headings.isEmpty { Text("添加标题后，可从这里跳转。").foregroundStyle(.secondary) }
+                ForEach(headings) { heading in
+                    Button {
+                        showOutline = false
+                        guard let editor, !editor.hasMarkedText(), editor.string == document.text else { return }
+                        editor.setSelectedRange(NSRange(location: heading.id, length: 0))
+                        editor.scrollRangeToVisible(editor.selectedRange())
+                        editor.window?.makeFirstResponder(editor)
+                    } label: {
+                        Text(heading.title).lineLimit(1).padding(.leading, CGFloat(heading.level - 1) * 8)
+                    }.buttonStyle(.plain)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
+        }.frame(width: 280, height: 190)
+        .accessibilityLabel("Markdown 文章大纲")
+    }
+
+    private var syntaxReference: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("\(kind.title) 语法参考").font(.headline)
+            Text(verbatim: MarkupTools.syntaxExample(for: kind))
+                .font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack {
+                Spacer()
+                Button("完成") { showSyntax = false }.keyboardShortcut(.defaultAction)
+            }
+        }.padding(20).frame(width: 440)
     }
 
     private func tool(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
@@ -197,13 +262,19 @@ struct SourceEditor: View {
         let range: NSRange
     }
 
-    private func exportPlainText(_ format: PlainTextTools.ExportFormat) {
+    private func exportSource(_ format: PlainTextTools.ExportFormat) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [format.type]
         panel.directoryURL = fileURL?.deletingLastPathComponent()
         panel.nameFieldStringValue = (fileURL?.deletingPathExtension().lastPathComponent ?? "文稿") + "." + format.suffix
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try format.write(document.text, to: url) }
+        do {
+            if kind == .plain {
+                try format.write(document.text, to: url)
+            } else {
+                try format.write(MarkupTools.exportText(document.text, kind: kind), to: url)
+            }
+        }
         catch { failure = error.localizedDescription }
     }
 
@@ -240,30 +311,21 @@ struct SourceEditor: View {
         catch { failure = error.localizedDescription }
     }
 
-    private func wrap(markdown: String, suffix: String? = nil, html: (String, String), placeholder: String) {
-        guard let editor, !editor.hasMarkedText() else { return }
-        let range = editor.selectedRange()
-        let content = (editor.string as NSString).substring(with: range)
-        let pair = kind == .html ? html : (markdown, suffix ?? markdown)
-        let value = content.isEmpty ? placeholder : content
-        editor.insertText(pair.0 + value + pair.1, replacementRange: range)
-        editor.setSelectedRange(NSRange(location: range.location + pair.0.utf16.count, length: value.utf16.count))
-    }
-
-    private func line(markdown: String, html: (String, String)) {
-        guard let editor, !editor.hasMarkedText() else { return }
-        if kind == .html { wrap(markdown: "", html: html, placeholder: "文字"); return }
-        let range = (editor.string as NSString).lineRange(for: editor.selectedRange())
-        let original = (editor.string as NSString).substring(with: range)
-        let ending = original.hasSuffix("\n")
-        let body = ending ? String(original.dropLast()) : original
-        let revised = body.components(separatedBy: "\n").map { markdown + $0 }.joined(separator: "\n") + (ending ? "\n" : "")
-        editor.insertText(revised, replacementRange: range)
+    private func insertMarkup(_ command: MarkupTools.Command) {
+        guard let editor, !editor.hasMarkedText(),
+              let edit = MarkupTools.edit(command, kind: kind, source: editor.string,
+                                          selection: editor.selectedRange()) else { return }
+        editor.breakUndoCoalescing()
+        editor.insertText(edit.text, replacementRange: edit.range)
+        editor.setSelectedRange(edit.selection)
+        editor.breakUndoCoalescing()
+        editor.window?.makeFirstResponder(editor)
     }
 }
 
 private struct PlainTextPasteSheet: View {
     let text: String
+    let allowLineJoining: Bool
     let insert: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var joinLines = false
@@ -274,10 +336,12 @@ private struct PlainTextPasteSheet: View {
         let prepared = joinLines ? PlainTextTools.joinLines(text, dehyphenate: dehyphenate, compactSpaces: compactSpaces) : text
         VStack(alignment: .leading, spacing: 12) {
             Text("整理粘贴").font(.headline)
-            Picker("粘贴方式", selection: $joinLines) {
-                Text("原样").tag(false)
-                Text("合并段内断行").tag(true)
-            }.pickerStyle(.segmented).labelsHidden()
+            if allowLineJoining {
+                Picker("粘贴方式", selection: $joinLines) {
+                    Text("原样").tag(false)
+                    Text("合并段内断行").tag(true)
+                }.pickerStyle(.segmented).labelsHidden()
+            }
             if joinLines {
                 HStack {
                     Toggle("合并英文行末断字", isOn: $dehyphenate)
@@ -310,6 +374,7 @@ private struct SourceTextView: NSViewRepresentable {
     @Binding var text: String
     @Binding var view: NSTextView?
     let pointSize: CGFloat
+    let initialCaret: Int?
 
     func makeCoordinator() -> Coordinator { Coordinator($text) }
 
@@ -333,6 +398,7 @@ private struct SourceTextView: NSViewRepresentable {
         editor.textContainer?.widthTracksTextView = true
         editor.frame = NSRect(origin: .zero, size: scroll.contentSize)
         editor.string = text
+        if let initialCaret { editor.setSelectedRange(NSRange(location: initialCaret, length: 0)) }
         editor.delegate = context.coordinator
         scroll.documentView = editor
         let output = $view

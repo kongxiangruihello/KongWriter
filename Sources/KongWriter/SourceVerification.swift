@@ -53,7 +53,32 @@ enum SourceVerification {
             throw CocoaError(.fileReadCorruptFile)
         }
         try verifyPlainTextTools()
+        try verifyMarkupTools()
         print("Source format encoding, safe markup preview and headings passed.")
+    }
+
+    @MainActor
+    private static func verifyMarkupTools() throws {
+        let selection = NSRange(location: 0, length: 4)
+        let list = MarkupTools.edit(.ordered, kind: .markdown, source: "甲\r\n乙", selection: selection)
+        let title = MarkupTools.edit(.heading(2), kind: .markdown, source: "論語", selection: NSRange(location: 0, length: 2))
+        let code = MarkupTools.edit(.codeBlock, kind: .html, source: "<tag>&", selection: NSRange(location: 0, length: 6))
+        let html = WriterSourceKind.html.initialText
+        guard list?.text == "1. 甲\r\n2. 乙", title?.text == "## 論語",
+              code?.text == "<pre><code>&lt;tag&gt;&amp;</code></pre>",
+              let caret = MarkupTools.bodyStart(in: html),
+              (html as NSString).substring(to: caret).hasSuffix("<body>\n"),
+              MarkupTools.markdownHeadings(in: "# 第一章\n\n~~~\n# 不在目录\n~~~\n## 第二节").map(\.title) == ["第一章", "第二节"] else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let formatted = try MarkupTools.exportText("# 標題\n\n**正文**", kind: .markdown)
+        let visibleHTML = try MarkupTools.exportText("<h2>論語</h2><script>hidden</script><p>經學</p>", kind: .html)
+        guard formatted.string == "標題\n正文",
+              formatted.attribute(.writerParagraphStyle, at: 0, effectiveRange: nil) as? String == "heading1",
+              visibleHTML.string == "論語\n經學" else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        print("Markdown and HTML toolbar commands, outline, and inert formatted export passed.")
     }
 
     @MainActor
