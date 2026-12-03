@@ -2,29 +2,39 @@ import AppKit
 import SwiftUI
 
 struct FormatBar: View {
+    private static let rowHeight: CGFloat = 26
+    private static let rowSpacing: CGFloat = 5
+    private static let verticalPadding: CGFloat = 7
+    static var height: CGFloat { 2 * rowHeight + rowSpacing + 2 * verticalPadding }
+
     let editor: WriterTextView?
     let selection: NSRange
     @State private var foreground = Color.black
     @State private var highlight = Color.yellow
     @State private var pointSize = 15.0
+    @State private var fontLabel = "系统字体"
     private let fonts = NSFontManager.shared.availableFontFamilies.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
 
     var body: some View {
         ScrollView(.horizontal) {
             HStack(alignment: .center, spacing: 13) {
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: Self.rowSpacing) {
                     fontControls
                     characterControls
                 }
-                Divider()
-                VStack(alignment: .leading, spacing: 5) {
+                Divider().frame(height: Self.rowHeight * 2 - 2)
+                VStack(alignment: .leading, spacing: Self.rowSpacing) {
                     listControls
                     paragraphControls
                 }
-            }.padding(.horizontal, 14).padding(.vertical, 7)
+            }
+            .fixedSize(horizontal: true, vertical: true)
+            .padding(.horizontal, 14)
+            .padding(.vertical, Self.verticalPadding)
         }
+        .frame(height: Self.height)
         .scrollIndicators(.hidden)
-        .background(.bar)
+        .background(Color(nsColor: .controlBackgroundColor))
         .buttonStyle(.borderless)
         .disabled(editor == nil)
         .onAppear(perform: readSelection)
@@ -34,9 +44,14 @@ struct FormatBar: View {
     private var fontControls: some View {
         HStack(spacing: 7) {
             Menu {
-                ForEach(fonts, id: \.self) { family in Button(family) { editor?.applyFont(family: family) } }
+                ForEach(fonts, id: \.self) { family in
+                    Button(family) {
+                        editor?.applyFont(family: family)
+                        readSelection()
+                    }
+                }
             } label: {
-                Text(currentFont?.familyName ?? "字体").lineLimit(1).frame(width: 116, alignment: .leading)
+                Text(fontLabel).lineLimit(1).frame(width: 116, alignment: .leading)
             }
             Menu {
                 ForEach([8, 9, 10, 11, 12, 14, 15, 16, 18, 20, 24, 28, 32, 36, 48, 72], id: \.self) { size in
@@ -53,7 +68,7 @@ struct FormatBar: View {
                 Button("词首大写") { editor?.changeCase(.capitalized) }
             } label: { Label("转换大小写", systemImage: "textformat") }.labelStyle(.iconOnly)
             icon("清除格式", "eraser") { editor?.resetFormatting() }
-        }.frame(height: 26)
+        }.frame(height: Self.rowHeight)
     }
 
     private var characterControls: some View {
@@ -64,12 +79,12 @@ struct FormatBar: View {
             icon("删除线", "strikethrough", active: attribute(.strikethroughStyle) != 0) { editor?.toggleCharacterAttribute(.strikethroughStyle) }
             icon("下标", "textformat.subscript", active: attribute(.superscript) < 0) { editor?.toggleCharacterAttribute(.superscript, value: -1) }
             icon("上标", "textformat.superscript", active: attribute(.superscript) > 0) { editor?.toggleCharacterAttribute(.superscript) }
-            ColorPicker("文字颜色", selection: $foreground, supportsOpacity: false).labelsHidden()
-                .help("文字颜色").onChange(of: foreground) { editor?.applyColor(NSColor(foreground), key: .foregroundColor) }
-            ColorPicker("突出显示", selection: $highlight, supportsOpacity: false).labelsHidden()
-                .help("突出显示").onChange(of: highlight) { editor?.applyColor(NSColor(highlight), key: .backgroundColor) }
+            FormatColorMenu(title: "文字颜色", symbol: "textformat", selection: $foreground)
+                .onChange(of: foreground) { editor?.applyColor(NSColor(foreground), key: .foregroundColor) }
+            FormatColorMenu(title: "突出显示", symbol: "highlighter", selection: $highlight)
+                .onChange(of: highlight) { editor?.applyColor(NSColor(highlight), key: .backgroundColor) }
             icon("清除突出显示", "highlighter") { editor?.applyColor(nil, key: .backgroundColor) }
-        }.frame(height: 26)
+        }.frame(height: Self.rowHeight)
     }
 
     private var listControls: some View {
@@ -89,7 +104,7 @@ struct FormatBar: View {
                     Button("\(spacing.formatted()) 倍行距") { editor?.formatParagraph { $0.lineHeightMultiple = CGFloat(spacing) } }
                 }
             } label: { Label("行距", systemImage: "arrow.up.and.down.text.horizontal") }.labelStyle(.iconOnly)
-        }.frame(height: 26)
+        }.frame(height: Self.rowHeight)
     }
 
     private var paragraphControls: some View {
@@ -98,7 +113,7 @@ struct FormatBar: View {
             align("居中", "text.aligncenter", .center)
             align("右对齐", "text.alignright", .right)
             align("两端对齐", "text.justify", .justified)
-        }.frame(height: 26)
+        }.frame(height: Self.rowHeight)
     }
 
     private var currentFont: NSFont? { editor?.formattingAttributes[.font] as? NSFont }
@@ -106,7 +121,16 @@ struct FormatBar: View {
         currentFont.map { NSFontManager.shared.traits(of: $0).contains(trait) } ?? false
     }
     private func attribute(_ key: NSAttributedString.Key) -> Int { editor?.formattingAttributes[key] as? Int ?? 0 }
-    private func readSelection() { pointSize = Double(currentFont?.pointSize ?? 15) }
+    static func displayName(of font: NSFont?) -> String {
+        guard let family = font?.familyName, !family.hasPrefix("."),
+              family != NSFont.systemFont(ofSize: NSFont.systemFontSize).familyName else { return "系统字体" }
+        return family
+    }
+
+    private func readSelection() {
+        pointSize = Double(currentFont?.pointSize ?? 15)
+        fontLabel = Self.displayName(of: currentFont)
+    }
     private func setSize(_ size: Double) {
         pointSize = min(144, max(6, size))
         editor?.applyFont(size: pointSize)
@@ -124,6 +148,38 @@ struct FormatBar: View {
                 .foregroundStyle(active ? Color.accentColor : Color.primary)
                 .background(active ? Color.accentColor.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 5))
         }.help(title).accessibilityLabel(title)
+    }
+}
+
+private struct FormatColorMenu: View {
+    let title: String
+    let symbol: String
+    @Binding var selection: Color
+    @State private var showPicker = false
+
+    private let palette: [(String, Color)] = [
+        ("黑色", .black), ("红色", .red), ("橙色", .orange), ("黄色", .yellow),
+        ("绿色", .green), ("青色", .cyan), ("蓝色", .blue), ("紫色", .purple)
+    ]
+
+    var body: some View {
+        Menu {
+            ForEach(palette, id: \.0) { name, color in
+                Button(name) { selection = color }
+            }
+            Divider()
+            Button("其他颜色…") { showPicker = true }
+        } label: {
+            VStack(spacing: 2) {
+                Image(systemName: symbol).imageScale(.small)
+                RoundedRectangle(cornerRadius: 1).fill(selection).frame(width: 13, height: 3)
+            }.frame(width: 18, height: 22)
+        }
+        .help(title)
+        .accessibilityLabel(title)
+        .popover(isPresented: $showPicker) {
+            ColorPicker(title, selection: $selection, supportsOpacity: false).padding(10)
+        }
     }
 }
 
