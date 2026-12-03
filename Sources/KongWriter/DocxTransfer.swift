@@ -214,8 +214,11 @@ enum DocxTransfer {
             }
             let noteSetting: [String: String] = ["numFmt": "decimal", "numStart": "1",
                                                  "numRestart": "continuous", "pos": "pageBottom"]
-            if let accepted = noteSetting[name],
-               element.parent?.localName != "footnotePr" || attribute("val", of: element) != accepted {
+            if name == "numRestart", element.parent?.localName == "footnotePr",
+               attribute("val", of: element) == "eachSect" {
+                changes.append("第 \(max(1, sectionOrdinal)) 节的脚注按节编号，导入时按正文顺序呈现")
+            } else if let accepted = noteSetting[name],
+                      element.parent?.localName != "footnotePr" || attribute("val", of: element) != accepted {
                 findings["脚注编号方式或位置超出支持范围", default: 0] += 1
             }
             if name == "rStyle", attribute("val", of: element) != "FootnoteReference" {
@@ -288,17 +291,35 @@ enum DocxTransfer {
     }
 
     static func write(_ text: NSAttributedString, notes: [WriterNote] = [], to url: URL) throws {
+        try writeParts([text], notes: notes, restartPerSection: false, to: url)
+    }
+
+    static func writeSections(_ sections: [NSAttributedString], notes: [WriterNote], to url: URL) throws {
+        try writeParts(sections, notes: notes, restartPerSection: true, to: url)
+    }
+
+    private static func writeParts(_ sections: [NSAttributedString], notes: [WriterNote],
+                                   restartPerSection: Bool, to url: URL) throws {
         let archive = try Archive(accessMode: .create)
-        let anchors = FootnoteAnchors.locations(in: text)
         let lookup = Dictionary(uniqueKeysWithValues: notes.map { ($0.id, $0) })
-        let references = Dictionary(uniqueKeysWithValues: anchors.enumerated().map { ($0.element.1.location, $0.offset + 1) })
-        let noteEntries = try anchors.map { id, _ in
-            guard let note = lookup[id], validXML(note.text) else {
-                throw WordTransferError.incompatible("有脚注缺少正文或包含无效字符，已中止导出。")
+        let footnoteSettings = restartPerSection ? #"<w:footnotePr><w:numRestart w:val="eachSect"/></w:footnotePr>"# : ""
+        let sectionSettings = #"<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1417" w:bottom="1417" w:left="1417" w:header="720" w:footer="720" w:gutter="0"/>"#
+        let sectionProperties = "<w:sectPr>\(footnoteSettings)\(sectionSettings)</w:sectPr>"
+        var noteEntries: [WriterNote] = []
+        var paragraphXML = ""
+        for (index, text) in sections.enumerated() {
+            let anchors = FootnoteAnchors.locations(in: text)
+            var references: [Int: Int] = [:]
+            for (id, range) in anchors {
+                guard let note = lookup[id], validXML(note.text) else {
+                    throw WordTransferError.incompatible("有脚注缺少正文或包含无效字符，已中止导出。")
+                }
+                noteEntries.append(note)
+                references[range.location] = noteEntries.count
             }
-            return note
+            if index > 0 { paragraphXML += "<w:p><w:pPr>\(sectionProperties)</w:pPr></w:p>" }
+            paragraphXML += try paragraphs(from: text, references: references)
         }
-        let paragraphXML = try paragraphs(from: text, references: references)
         let override = "application/vnd.openxmlformats-officedocument.wordprocessingml"
         var parts = [
             "[Content_Types].xml": """
@@ -323,7 +344,7 @@ enum DocxTransfer {
             """,
             "word/document.xml": """
             <w:document xmlns:w="\(wordNamespace)"><w:body>\(paragraphXML)
-            <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1417" w:bottom="1417" w:left="1417" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>
+            \(sectionProperties)
             </w:body></w:document>
             """,
             "word/styles.xml": """

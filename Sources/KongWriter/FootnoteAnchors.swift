@@ -60,6 +60,12 @@ enum FootnoteAnchors {
         return result
     }
 
+    static func numbers(in text: NSAttributedString) -> [UUID: Int] {
+        var result: [UUID: Int] = [:]
+        for (id, _) in locations(in: text) where result[id] == nil { result[id] = result.count + 1 }
+        return result
+    }
+
     static func printable(_ text: NSAttributedString, numbers: [UUID: Int]) -> NSAttributedString {
         let output = NSMutableAttributedString(attributedString: text)
         for (id, range) in locations(in: text).reversed() {

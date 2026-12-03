@@ -233,11 +233,15 @@ struct KongWriterApp: App {
     init() { InlineUpdater.shared.startIfConfigured() }
 
     var body: some Scene {
+        WindowGroup("KongWriter", id: WriterHome.windowID) {
+            WriterHome()
+        }.defaultSize(width: 780, height: 530)
         DocumentGroup(newDocument: DraftDocument()) { file in
             DraftWindow(document: file.$document, fileURL: file.fileURL)
         }
         .commands {
             WriterUpdateCommands()
+            WriterHomeCommands()
             CommandMenu("格式") {
                 Button("粗体") {
                     NSApp.sendAction(#selector(WriterTextView.toggleWriterBold(_:)), to: nil, from: nil)

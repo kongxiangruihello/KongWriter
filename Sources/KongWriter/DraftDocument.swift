@@ -19,6 +19,7 @@ struct WriterChapter: Codable, Equatable, Identifiable, Sendable {
     var rtf = WriterChapter.emptyRTF
     var styles: [StyleSpan] = []
     var restartPageNumber: Int?
+    var isGeneratedContents: Bool?
     var reviewAnchors: [ReviewAnchorSpan]?
 
     static let emptyRTF = Data(#"{\rtf1\ansi\deff0{\fonttbl{\f0 Helvetica;}}\f0\fs30 }"#.utf8)
@@ -67,9 +68,17 @@ struct WriterNote: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
     var number: Int
     var text: String
+    var sourceID: UUID?
+    var sourceURL: String?
 }
 
 struct WriterSource: Codable, Equatable, Identifiable, Sendable {
+    enum Kind: String, Codable, CaseIterable, Identifiable, Sendable {
+        case book = "专著"
+        case article = "期刊论文"
+        case classic = "古籍"
+        var id: String { rawValue }
+    }
     var id = UUID()
     var author = ""
     var title = ""
@@ -77,8 +86,11 @@ struct WriterSource: Codable, Equatable, Identifiable, Sendable {
     var edition = ""
     var page = ""
     var url = ""
+    var kind: Kind?
 
-    var citation: String {
+    var citation: String { citation(volume: volume, edition: edition, page: page) }
+
+    func citation(volume: String, edition: String, page: String) -> String {
         [author, title.isEmpty ? "" : "《\(title)》", volume, edition, page]
             .filter { !$0.isEmpty }
             .joined(separator: "，")
@@ -96,11 +108,12 @@ struct DraftDocument: FileDocument, Codable, Equatable, Sendable {
     var sources: [WriterSource] = []
     var margin: Double = 72
     var includeContentsInPDF: Bool?
+    var restartFootnotesByChapter: Bool?
     var reviewThreads: [ReviewThread]?
     let saveBaseline = SaveBaseline()
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, manuscriptID, chapters, notes, sources, margin, includeContentsInPDF, reviewThreads
+        case schemaVersion, manuscriptID, chapters, notes, sources, margin, includeContentsInPDF, reviewThreads, restartFootnotesByChapter
     }
 
     init() {}
@@ -126,6 +139,7 @@ struct DraftDocument: FileDocument, Codable, Equatable, Sendable {
               threads.allSatisfy({ !$0.messages.isEmpty &&
                   Set($0.messages.map(\.id)).count == $0.messages.count }), !draft.chapters.isEmpty,
               Set(draft.chapters.map(\.id)).count == draft.chapters.count,
+              draft.chapters.filter({ $0.isGeneratedContents == true }).count <= 1,
               Set(draft.notes.map(\.id)).count == draft.notes.count,
               Set(draft.notes.map(\.number)).count == draft.notes.count,
               draft.notes.allSatisfy({ $0.number > 0 && $0.number < 1_000_000 }),
@@ -140,7 +154,7 @@ struct DraftDocument: FileDocument, Codable, Equatable, Sendable {
         let data: Data
         if configuration.contentType == .rtf {
             guard chapters.count == 1, chapters[0].styles.isEmpty, notes.isEmpty, sources.isEmpty,
-                  reviewThreads?.isEmpty != false else {
+                  reviewThreads?.isEmpty != false, restartFootnotesByChapter != true else {
                 throw WordTransferError.incompatible("此稿包含章节、语义样式或学术资料。请保存为 KongWriter 文稿。")
             }
             data = chapters[0].rtf
