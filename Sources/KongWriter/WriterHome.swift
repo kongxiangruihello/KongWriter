@@ -258,11 +258,15 @@ struct WriterHome: View {
             if arguments.count == 3, arguments[1] == "--home-launch-test" {
                 try? Data("KongWriter home".utf8).write(to: URL(fileURLWithPath: arguments[2]), options: .atomic)
             } else if arguments.count == 4, arguments[1] == "--source-window-test" {
+                try? await Task.sleep(for: .milliseconds(550))
+                let output = URL(fileURLWithPath: arguments[3])
                 switch arguments[2] {
-                case "new-plain": newDocument(SourceDocument<PlainSource>())
-                case "new-markdown": newDocument(SourceDocument<MarkdownSource>())
-                case "new-html": newDocument(SourceDocument<HTMLSource>())
-                default: try? await openDocument(at: URL(fileURLWithPath: arguments[2]))
+                case "new-plain": newDocument(PlainSourceDocument())
+                case "new-markdown": newDocument(MarkdownSourceDocument())
+                case "new-html": newDocument(HTMLSourceDocument())
+                default:
+                    do { try await openDocument(at: URL(fileURLWithPath: arguments[2])) }
+                    catch { try? Data(error.localizedDescription.utf8).write(to: output, options: .atomic) }
                 }
             }
         }
@@ -370,8 +374,8 @@ struct SourceNewButtons: View {
     @Environment(\.newDocument) private var newDocument
 
     var body: some View {
-        Button("纯文本（.txt）") { newDocument(SourceDocument<PlainSource>()) }
-        Button("Markdown（.md）") { newDocument(SourceDocument<MarkdownSource>()) }
-        Button("HTML（.html）") { newDocument(SourceDocument<HTMLSource>()) }
+        Button("纯文本（.txt）") { newDocument(PlainSourceDocument()) }
+        Button("Markdown（.md）") { newDocument(MarkdownSourceDocument()) }
+        Button("HTML（.html）") { newDocument(HTMLSourceDocument()) }
     }
 }

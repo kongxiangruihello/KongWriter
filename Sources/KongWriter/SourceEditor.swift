@@ -2,8 +2,9 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct SourceEditor<Kind: SourceFileKind>: View {
-    @Binding var document: SourceDocument<Kind>
+struct SourceEditor: View {
+    @Binding var document: SourceFile
+    let kind: WriterSourceKind
     let fileURL: URL?
     @ObservedObject private var workspace = WriterWorkspace.shared
     @Environment(\.scenePhase) private var phase
@@ -13,7 +14,6 @@ struct SourceEditor<Kind: SourceFileKind>: View {
     @State private var trackedURL: URL?
     @State private var originalChanged = false
     @State private var failure = ""
-    private var kind: WriterSourceKind { Kind.kind }
 
     var body: some View {
         VStack(spacing: 0) {

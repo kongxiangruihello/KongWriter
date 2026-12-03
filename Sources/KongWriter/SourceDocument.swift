@@ -52,33 +52,55 @@ enum WriterSourceKind: String, CaseIterable, Identifiable, Sendable {
     static let openTypes = DraftDocument.readableContentTypes + [.writerMarkdown, .html, .plainText]
 }
 
-protocol SourceFileKind: Sendable {
-    static var kind: WriterSourceKind { get }
+struct PlainSourceDocument: FileDocument, Sendable {
+    static let readableContentTypes: [UTType] = [.plainText]
+    var source = SourceFile(.plain)
+
+    init() {}
+    init(configuration: ReadConfiguration) throws { source = try SourceFile(configuration.file) }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        try source.write(existing: configuration.existingFile)
+    }
 }
 
-enum PlainSource: SourceFileKind { static let kind = WriterSourceKind.plain }
-enum MarkdownSource: SourceFileKind { static let kind = WriterSourceKind.markdown }
-enum HTMLSource: SourceFileKind { static let kind = WriterSourceKind.html }
+struct MarkdownSourceDocument: FileDocument, Sendable {
+    static let readableContentTypes: [UTType] = [.writerMarkdown]
+    var source = SourceFile(.markdown)
 
-struct SourceDocument<Kind: SourceFileKind>: FileDocument, Sendable {
-    static var readableContentTypes: [UTType] { [Kind.kind.type] }
-    static var writableContentTypes: [UTType] { readableContentTypes }
+    init() {}
+    init(configuration: ReadConfiguration) throws { source = try SourceFile(configuration.file) }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        try source.write(existing: configuration.existingFile)
+    }
+}
 
+struct HTMLSourceDocument: FileDocument, Sendable {
+    static let readableContentTypes: [UTType] = [.html]
+    var source = SourceFile(.html)
+
+    init() {}
+    init(configuration: ReadConfiguration) throws { source = try SourceFile(configuration.file) }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        try source.write(existing: configuration.existingFile)
+    }
+}
+
+struct SourceFile: Sendable {
     var text: String
     private var encoding = SourceBytes.Encoding.utf8
     let saveBaseline = SaveBaseline()
 
-    init() { text = Kind.kind.initialText }
+    init(_ kind: WriterSourceKind) { text = kind.initialText }
 
-    init(configuration: ReadConfiguration) throws {
-        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+    init(_ file: FileWrapper) throws {
+        guard let data = file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
         (text, encoding) = try SourceBytes.decode(data)
         saveBaseline.accept(data)
     }
 
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+    func write(existing: FileWrapper?) throws -> FileWrapper {
         let data = try SourceBytes.encode(text, as: encoding)
-        try saveBaseline.checkAndStage(existing: configuration.existingFile?.regularFileContents, output: data)
+        try saveBaseline.checkAndStage(existing: existing?.regularFileContents, output: data)
         return FileWrapper(regularFileWithContents: data)
     }
 }
