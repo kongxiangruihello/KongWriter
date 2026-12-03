@@ -75,6 +75,19 @@ struct DraftWindow: View {
     }
 
     var body: some View {
+        editorDialogs
+            .onAppear(perform: prepareDocumentWindow)
+            .onDisappear(perform: closeDocumentWindow)
+            .onChange(of: fileURL) { trackDocument(fileURL) }
+            .onChange(of: editor) { restoreWorkspacePosition() }
+            .onChange(of: query) { refreshSearch() }
+            .onChange(of: searchWholeManuscript) { refreshSearch() }
+            .onChange(of: activeChapter) { chapterDidChange() }
+            .onChange(of: document) { documentDidChange() }
+            .onChange(of: scenePhase) { if scenePhase == .active { inspectDiskVersion() } }
+    }
+
+    private var editorSheets: some View {
         writingArea
             .toolbar { editorToolbar }
         .sheet(isPresented: $showPreview) {
@@ -104,12 +117,16 @@ struct DraftWindow: View {
                               reply: replyToReview, toggleResolved: toggleReview, navigate: navigateReview)
         }
         .sheet(isPresented: $recoverySheet) { recovery }
+        .sheet(isPresented: $showTransferConfirmation) { exportOptions }
+    }
+
+    private var editorDialogs: some View {
+        editorSheets
         .confirmationDialog("全部替换", isPresented: $confirmReplacement, titleVisibility: .visible) {
             Button("替换 \(searchHits.count) 处", role: .destructive, action: replaceAll)
         } message: {
             Text(replacementSummary)
         }
-        .sheet(isPresented: $showTransferConfirmation) { exportOptions }
         .alert("DOCX 副本已导出", isPresented: $showExportComplete) {
             if let lastExport {
                 Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([lastExport]) }
@@ -124,41 +141,36 @@ struct DraftWindow: View {
         .alert("KongWriter", isPresented: $notice.valuePresent) {
             Button("确定") { notice = nil }
         } message: { Text(notice ?? "") }
-        .onAppear {
-            trackDocument(fileURL)
-            do {
-                try FootnoteAnchors.migrate(&document)
-                if document.manuscriptID == nil { document.manuscriptID = UUID() }
-            } catch { report(error) }
+    }
+
+    private func prepareDocumentWindow() {
+        trackDocument(fileURL)
+        do {
+            try FootnoteAnchors.migrate(&document)
+            if document.manuscriptID == nil { document.manuscriptID = UUID() }
+        } catch { report(error) }
+    }
+
+    private func closeDocumentWindow() {
+        if let trackedURL { workspace.closed(trackedURL) }
+        workspace.persist()
+        trackedURL = nil
+        if let id = document.manuscriptID { try? RecoveryCheckpoint.flush(id) }
+    }
+
+    private func chapterDidChange() {
+        if !searchWholeManuscript { refreshSearch() }
+        if let range = navigateOnChapterChange {
+            navigateOnChapterChange = nil
+            Task { @MainActor in editor?.navigate(range) }
         }
-        .onChange(of: fileURL) { _, url in trackDocument(url) }
-        .onChange(of: editor) { _, _ in restoreWorkspacePosition() }
-        .onDisappear {
-            if let trackedURL { workspace.closed(trackedURL) }
-            workspace.persist()
-            trackedURL = nil
-        }
-        .onChange(of: query) { _, _ in refreshSearch() }
-        .onChange(of: searchWholeManuscript) { _, _ in refreshSearch() }
-        .onChange(of: activeChapter) { _, _ in
-            if !searchWholeManuscript { refreshSearch() }
-            if let range = navigateOnChapterChange {
-                navigateOnChapterChange = nil
-                Task { @MainActor in editor?.navigate(range) }
-            }
-            restoreWorkspacePosition()
-        }
-        .onChange(of: document) { _, changed in
-            refreshSearch()
-            let name = fileURL?.deletingPathExtension().lastPathComponent ?? importedName ?? changed.chapters[0].title
-            RecoveryCheckpoint.schedule(changed, name: name)
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { inspectDiskVersion() }
-        }
-        .onDisappear {
-            if let id = document.manuscriptID { try? RecoveryCheckpoint.flush(id) }
-        }
+        restoreWorkspacePosition()
+    }
+
+    private func documentDidChange() {
+        refreshSearch()
+        let name = fileURL?.deletingPathExtension().lastPathComponent ?? importedName ?? document.chapters[0].title
+        RecoveryCheckpoint.schedule(document, name: name)
     }
 
     private var writingArea: some View {
