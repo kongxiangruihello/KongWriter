@@ -1,0 +1,20 @@
+<?xml version="1.0" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>KongWriter</title>
+        <item>
+            <title>0.1.0</title>
+            <pubDate>Thu, 03 Dec 2026 08:25:07 +0000</pubDate>
+            <sparkle:channel>prerelease</sparkle:channel>
+            <sparkle:version>5</sparkle:version>
+            <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <enclosure url="https://github.com/kongxiangruihello/KongWriter/releases/download/v0.1.0-alpha.5/KongWriter-v0.1.0-alpha.5-macos-arm64.zip" length="2382168" type="application/octet-stream" sparkle:edSignature="M9AGJNhP6/n6GBYnEoEVzgbV7CZcBwY8VEMOufyAzsbcng84Zqomh9gflfZwc4md6wMZXGlRzAsapZwUDxcWBg=="></enclosure>
+        </item>
+    </channel>
+</rss><!-- sparkle-signatures:
+edSignature: WS3wlv9M9VIksRQoO7ocJ6PuvAVOZEEg6jKQex8p5t7kc0618tqPxaW/jnZcMQZJbJ95QPWYGUCLiEJJj4D3DA==
+length: 1222
+-->
