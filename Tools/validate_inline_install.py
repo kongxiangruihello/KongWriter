@@ -40,6 +40,28 @@ def prepare(source, destination, settings):
     plist.write_bytes(plistlib.dumps(info))
 
 
+def verify_source_windows(binary, scratch):
+    home_receipt = scratch / "home-receipt"
+    source_receipt = scratch / "source-windows.txt"
+    source_windows = {"txt": "plain", "md": "markdown", "html": "html"}
+    expected = []
+    for suffix, kind in source_windows.items():
+        (scratch / f"sample.{suffix}").write_text("KongWriter 《論語》𠮷", encoding="utf-8")
+        expected += [f"new-{kind}", f"open-{kind}"]
+    with subprocess.Popen([binary, "--home-launch-test", home_receipt]) as home:
+        try:
+            wait_until(home_receipt.exists, timeout=30)
+            assert home_receipt.read_text() == "KongWriter home"
+            print("The packaged app opened the writing home at launch.", flush=True)
+            wait_until(source_receipt.exists, timeout=35)
+            actual = source_receipt.read_text().splitlines()
+            assert actual == expected, f"Source windows: {actual}"
+        finally:
+            home.terminate()
+            home.wait(timeout=10)
+    print("The packaged app created and opened TXT, Markdown, and HTML in their source editor.", flush=True)
+
+
 def main():
     root = Path(__file__).resolve().parent.parent
     signer = swift_tools(root, "sign_update")
@@ -49,25 +71,6 @@ def main():
         run("ditto", "-x", "-k", root / "dist" / "KongWriter-development.zip", base)
         source = base / "KongWriter.app"
         binary = source / "Contents" / "MacOS" / "KongWriter"
-        home_receipt = scratch / "home-receipt"
-        source_receipt = scratch / "source-windows.txt"
-        source_windows = {"txt": "plain", "md": "markdown", "html": "html"}
-        expected = []
-        for suffix, kind in source_windows.items():
-            (scratch / f"sample.{suffix}").write_text("KongWriter 《論語》𠮷", encoding="utf-8")
-            expected += [f"new-{kind}", f"open-{kind}"]
-        with subprocess.Popen([binary, "--home-launch-test", home_receipt]) as home:
-            try:
-                wait_until(home_receipt.exists, timeout=30)
-                assert home_receipt.read_text() == "KongWriter home"
-                print("The packaged app opened the writing home at launch.", flush=True)
-                wait_until(source_receipt.exists, timeout=35)
-                actual = source_receipt.read_text().splitlines()
-                assert actual == expected, f"Source windows: {actual}"
-            finally:
-                home.terminate()
-                home.wait(timeout=10)
-        print("The packaged app created and opened TXT, Markdown, and HTML in their source editor.", flush=True)
         fixture = scratch / "serve"
         fixture.mkdir()
         disconnect = fixture / "disconnect"
@@ -107,7 +110,14 @@ def main():
         }
         old = scratch / "installed" / "KongWriter.app"
         new = scratch / "next" / "KongWriter.app"
-        prepare(source, old, {**shared, "CFBundleVersion": "8", "KongWriterReleaseTag": "v0.1.0-alpha.8"})
+        prepare(source, old, {
+            **shared,
+            "CFBundleVersion": "8",
+            "KongWriterReleaseTag": "v0.1.0-alpha.8",
+            # The temporary Objective-C installer driver has no Swift document classes.
+            "CFBundleDocumentTypes": [],
+            "UTImportedTypeDeclarations": [],
+        })
         prepare(source, new, {**shared, "CFBundleVersion": "9", "KongWriterReleaseTag": "v0.1.0-alpha.9"})
         framework = source / "Contents" / "Frameworks"
         old_executable = old / "Contents" / "MacOS" / "KongWriter"
@@ -210,6 +220,8 @@ def main():
                     process.kill()
                     process.wait(timeout=8)
             server.shutdown()
+
+        verify_source_windows(binary, scratch)
 
 
 if __name__ == "__main__":
