@@ -1,5 +1,6 @@
 import AppKit
 import PDFKit
+import SwiftUI
 
 @MainActor
 enum ProductionVerification {
@@ -7,9 +8,28 @@ enum ProductionVerification {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
+        try verifyFormatBarLayout()
         try verifyFormatting(in: root)
         try verifyReferencesAndSnapshots(in: root)
         try verifyLongManuscript()
+    }
+
+    private static func verifyFormatBarLayout() throws {
+        let editor = WriterTextView(usingTextLayoutManager: true)
+        for width in [380.0, 1100.0] {
+            let view = NSHostingView(rootView: TallFormatBarProposal(width: width) {
+                FormatBar(editor: editor, selection: NSRange(location: 0, length: 0))
+            })
+            let height = view.fittingSize.height
+            guard abs(height - FormatBar.height) < 1 else {
+                throw WordTransferError.incompatible("格式工具栏拟合高度为 \(height) pt，预期 \(FormatBar.height) pt。")
+            }
+        }
+        guard FormatBar.displayName(of: .systemFont(ofSize: 15)) == "系统字体",
+              FormatBar.displayName(of: nil) == "系统字体" else {
+            throw WordTransferError.incompatible("工具栏显示了系统字体的内部名称。")
+        }
+        print("Format bar stays at \(FormatBar.height) pt under tall narrow and wide proposals.")
     }
 
     private static func verifyFormatting(in root: URL) throws {
@@ -102,5 +122,17 @@ enum ProductionVerification {
         }
         print("Long manuscript: \(decoded.chapters.count) chapters, \(decoded.notes.count) notes, \(rendered.pageCount) pages")
         print("Fixture/open \(started.duration(to: openedAt)); search \(openedAt.duration(to: searchedAt)); pagination \(searchedAt.duration(to: .now))")
+    }
+}
+
+private struct TallFormatBarProposal: Layout {
+    let width: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.first?.sizeThatFits(ProposedViewSize(width: width, height: 580)) ?? .zero
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
