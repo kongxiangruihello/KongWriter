@@ -33,6 +33,8 @@ struct WriterUpdateSheet: View {
             Toggle("自动检查更新", isOn: $automaticChecks).disabled(!updater.ready)
             if updater.ready {
                 Text("发现新版本后，可在 KongWriter 中安装并重启。").foregroundStyle(.secondary)
+            } else if let failure = updater.startupFailure {
+                Text(failure).foregroundStyle(.secondary).textSelection(.enabled)
             } else {
                 Text("此构建尚未配置已签名的更新源。").foregroundStyle(.secondary)
             }

@@ -31,9 +31,11 @@ plutil -lint "$app/Contents/Info.plist"
 public_key="${KONGWRITER_SPARKLE_PUBLIC_KEY:-}"
 identity="${KONGWRITER_SIGN_IDENTITY:-}"
 profile="${KONGWRITER_NOTARY_PROFILE:-}"
-if [[ -n "$public_key$identity$profile" ]]; then
-    [[ -n "$public_key" && -n "$identity" && -n "$profile" && "$identity" != "-" ]] ||
-        { echo "A production update package needs a Sparkle public key, Developer ID and notary profile." >&2; exit 1; }
+if [[ -n "$identity$profile" && ( -z "$identity" || -z "$profile" || "$identity" == "-" ) ]]; then
+    echo "Developer ID signing and notarization must be configured together." >&2
+    exit 1
+fi
+if [[ -n "$public_key" ]]; then
     python3 - "$public_key" <<'PYKEY'
 import base64
 import sys
@@ -42,6 +44,9 @@ assert len(key) == 32 and any(key), "Invalid Sparkle public key"
 PYKEY
     /usr/libexec/PlistBuddy         -c "Add :SUPublicEDKey string $public_key"         -c "Add :SUFeedURL string https://raw.githubusercontent.com/kongxiangruihello/KongWriter/kongwriter-updates/appcast.xml"         -c "Add :SURequireSignedFeed bool true"         -c "Add :SUVerifyUpdateBeforeExtraction bool true" "$app/Contents/Info.plist"
 
+fi
+
+if [[ -n "$identity" ]]; then
     framework="$app/Contents/Frameworks/Sparkle.framework"
     while IFS= read -r -d '' helper; do
         codesign --force --timestamp --options runtime --sign "$identity" "$helper"
@@ -55,9 +60,12 @@ PYKEY
     xcrun notarytool submit "$notarization_zip/KongWriter.zip" --keychain-profile "$profile" --wait
     xcrun stapler staple "$app"
     xcrun stapler validate "$app"
-    "$app/Contents/MacOS/KongWriter" --smoke-inline-updater
 else
     codesign --force --sign - "$app"
+fi
+
+if [[ -n "$public_key" ]]; then
+    "$app/Contents/MacOS/KongWriter" --smoke-inline-updater
 fi
 plutil -lint "$app/Contents/Info.plist"
 codesign --verify --deep --strict "$app"

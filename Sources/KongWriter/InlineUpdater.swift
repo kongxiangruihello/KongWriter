@@ -26,14 +26,20 @@ final class InlineUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     @Published private(set) var canCheck = false
     @Published private(set) var ready = false
+    @Published private(set) var startupFailure: String?
     private var controller: SPUStandardUpdaterController?
 
     func startIfConfigured() {
         guard controller == nil,
               InlineUpdateConfiguration.accepts(Bundle.main.infoDictionary ?? [:]) else { return }
         let controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: self, userDriverDelegate: nil)
+        do {
+            try controller.updater.start()
+        } catch {
+            startupFailure = error.localizedDescription
+            return
+        }
         self.controller = controller
-        controller.startUpdater()
         ready = true
         controller.updater.publisher(for: \.canCheckForUpdates).assign(to: &$canCheck)
         controller.updater.automaticallyChecksForUpdates = UserDefaults.standard.bool(forKey: "writerCheckUpdatesOnLaunch")
