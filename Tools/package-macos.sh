@@ -11,7 +11,11 @@ trap 'rm -rf "$staging"' EXIT
 swift build -c release --product KongWriter
 binary_directory="$(swift build -c release --show-bin-path)"
 app="$staging/KongWriter.app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
+sparkle_framework="$(find "$root/.build/artifacts" -type d -name Sparkle.framework -print -quit)"
+[[ -n "$sparkle_framework" ]] || { echo "Sparkle framework was not resolved." >&2; exit 1; }
+ditto "$sparkle_framework" "$app/Contents/Frameworks/Sparkle.framework"
+otool -l "$binary_directory/KongWriter" | grep -F '@executable_path/../Frameworks' >/dev/null
 iconset="$staging/KongWriter.iconset"
 mkdir -p "$iconset"
 for size in 16 32 128 256 512; do
@@ -24,11 +28,42 @@ rm -r "$iconset"
 cp "$binary_directory/KongWriter" "$app/Contents/MacOS/KongWriter"
 cp Tools/Info.plist "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
-codesign --force --sign - "$app"
-codesign --verify --strict "$app"
+public_key="${KONGWRITER_SPARKLE_PUBLIC_KEY:-}"
+identity="${KONGWRITER_SIGN_IDENTITY:-}"
+profile="${KONGWRITER_NOTARY_PROFILE:-}"
+if [[ -n "$public_key$identity$profile" ]]; then
+    [[ -n "$public_key" && -n "$identity" && -n "$profile" && "$identity" != "-" ]] ||
+        { echo "A production update package needs a Sparkle public key, Developer ID and notary profile." >&2; exit 1; }
+    python3 - "$public_key" <<'PYKEY'
+import base64
+import sys
+key = base64.b64decode(sys.argv[1], validate=True)
+assert len(key) == 32 and any(key), "Invalid Sparkle public key"
+PYKEY
+    /usr/libexec/PlistBuddy         -c "Add :SUPublicEDKey string $public_key"         -c "Add :SUFeedURL string https://raw.githubusercontent.com/kongxiangruihello/KongWriter/kongwriter-updates/appcast.xml"         -c "Add :SURequireSignedFeed bool true"         -c "Add :SUVerifyUpdateBeforeExtraction bool true" "$app/Contents/Info.plist"
+
+    framework="$app/Contents/Frameworks/Sparkle.framework"
+    while IFS= read -r -d '' helper; do
+        codesign --force --timestamp --options runtime --sign "$identity" "$helper"
+    done < <(find "$framework/Versions" -depth \( -type d \( -name '*.xpc' -o -name '*.app' \) -o -type f -name Autoupdate \) -print0)
+    codesign --force --timestamp --options runtime --sign "$identity" "$framework"
+    codesign --force --timestamp --options runtime --sign "$identity" "$app"
+
+    notarization_zip="$(mktemp -d)"
+    trap 'rm -rf "$staging" "$notarization_zip"' EXIT
+    ditto -c -k --sequesterRsrc --keepParent "$app" "$notarization_zip/KongWriter.zip"
+    xcrun notarytool submit "$notarization_zip/KongWriter.zip" --keychain-profile "$profile" --wait
+    xcrun stapler staple "$app"
+    xcrun stapler validate "$app"
+    "$app/Contents/MacOS/KongWriter" --smoke-inline-updater
+else
+    codesign --force --sign - "$app"
+fi
+plutil -lint "$app/Contents/Info.plist"
+codesign --verify --deep --strict "$app"
 "$app/Contents/MacOS/KongWriter" --smoke-test
 
-ditto -c -k --keepParent "$app" "$destination/KongWriter-development.zip"
+ditto -c -k --sequesterRsrc --keepParent "$app" "$destination/KongWriter-development.zip"
 hdiutil create -ov -format UDZO -volname KongWriter -srcfolder "$staging" "$destination/KongWriter-development.dmg"
 hdiutil verify "$destination/KongWriter-development.dmg"
 unzip -tq "$destination/KongWriter-development.zip"
