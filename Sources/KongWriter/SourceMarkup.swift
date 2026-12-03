@@ -10,7 +10,7 @@ struct SourcePreviewBlock: Equatable, Sendable {
 }
 
 enum SourceMarkup {
-    private static let previewLimit = 750_000
+    static let previewLimit = 750_000
 
     static func blocks(_ source: String, kind: WriterSourceKind) -> [SourcePreviewBlock] {
         guard source.utf8.count <= previewLimit else {

@@ -88,7 +88,11 @@ enum PlainTextTools {
 
         @MainActor
         func write(_ text: String, to url: URL) throws {
-            let body = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 12)])
+            try write(NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 12)]), to: url)
+        }
+
+        @MainActor
+        func write(_ body: NSAttributedString, to url: URL) throws {
             switch self {
             case .pdf:
                 var draft = DraftDocument()
