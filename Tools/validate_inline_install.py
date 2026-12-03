@@ -118,6 +118,16 @@ def main():
         procs = []
         relaunch = None
         try:
+            asset.unlink()
+            incomplete = subprocess.Popen([old_executable])
+            procs.append(incomplete)
+            incomplete.wait(timeout=60)
+            assert receipt.read_text().startswith("rejected: "), receipt.read_text()
+            assert version() == "5"
+            run("codesign", "--verify", "--deep", "--strict", old)
+            print("Missing network asset rejected; alpha.5 still installed.", flush=True)
+            receipt.unlink()
+
             # Change the archive without changing the advertised signature or length.
             asset.write_bytes(bytes([archive[0] ^ 1]) + archive[1:])
             rejected = subprocess.Popen([old_executable])

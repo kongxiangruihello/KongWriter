@@ -13,3 +13,11 @@
 首次从 alpha.4 迁移需要安装一个包含新更新组件且已配置公钥的版本。之后通过应用菜单原位安装更新。
 
 [官方集成与签名说明](https://sparkle-project.org/documentation/) · [发布清单与签名](https://sparkle-project.org/documentation/publishing/)
+
+## 个人用户部署
+
+仓库维护者可在自己的 Mac 上运行 `bash Tools/configure-personal-update-key.sh`。脚本要求本机 GitHub CLI 已登录并有 KongWriter 仓库 Secrets 权限。它把密钥保存在 macOS 钥匙串，并将临时导出交给 GitHub Actions 密钥存储。请保留钥匙串备份，避免把私钥写到普通文件或聊天中。
+
+密钥就绪后，在 Actions 的「Publish signed personal KongWriter update」先选择 alpha.5。该流程先跑双平台与安装回归，再发布签名安装包和更新清单。安装一次 alpha.5 后，运行同一流程选择 alpha.6。alpha.6 要求 alpha.5 已公开且原更新清单能被同一长期密钥验签。随后用 alpha.5 的「检查更新」完成应用内安装与重启。
+
+未登记长期密钥时，生产发布在打包前停止。GitHub CI 的本机回环测试使用临时密钥和一次性应用副本，实际测试篡改拒绝、旧版保留、自动替换与重启，并由升级后的 App 读取升级前的两份真实检查点。发布服务到个人 Mac 的完整升级、目录不可写及桌面 Microsoft Word 仍需真机验收。

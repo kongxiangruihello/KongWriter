@@ -32,7 +32,6 @@ final class InlineUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
     @Published private(set) var status: String?
     private var controller: SPUStandardUpdaterController?
     private var statusTimer: Task<Void, Never>?
-    private var selectedBuild: String?
     private let receiptKey = "KongWriterExpectedUpdateBuild"
     private var terminationObserver: Any?
 
@@ -103,7 +102,7 @@ final class InlineUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
         }
     }
 
-    func updater(_ updater: SPUUpdater, mayPerformUpdateCheck updateCheck: SPUUpdateCheck) throws {
+    func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
         // Flush pending snapshots before Sparkle can start an installation session.
         try RecoveryCheckpoint.flushAll()
     }
@@ -123,14 +122,10 @@ final class InlineUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
     }
 
     func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) {
-        selectedBuild = item.versionString
+        UserDefaults.standard.set(item.versionString, forKey: receiptKey)
         changeStatus("准备安装并重启…")
         do { try RecoveryCheckpoint.flushAll() }
         catch { NSLog("KongWriter could not refresh a recovery checkpoint: %@", error.localizedDescription) }
-    }
-
-    func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
-        if let selectedBuild { UserDefaults.standard.set(selectedBuild, forKey: receiptKey) }
     }
 
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {

@@ -27,6 +27,11 @@ iconutil -c icns "$iconset" -o "$app/Contents/Resources/KongWriter.icns"
 rm -r "$iconset"
 cp "$binary_directory/KongWriter" "$app/Contents/MacOS/KongWriter"
 cp Tools/Info.plist "$app/Contents/Info.plist"
+if [[ -n "${KONGWRITER_RELEASE_TAG:-}" ]]; then
+    [[ "$KONGWRITER_RELEASE_TAG" =~ ^v0\.1\.0-alpha\.([56])$ ]]
+    /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BASH_REMATCH[1]}" \
+        -c "Set :KongWriterReleaseTag $KONGWRITER_RELEASE_TAG" "$app/Contents/Info.plist"
+fi
 plutil -lint "$app/Contents/Info.plist"
 public_key="${KONGWRITER_SPARKLE_PUBLIC_KEY:-}"
 identity="${KONGWRITER_SIGN_IDENTITY:-}"

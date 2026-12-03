@@ -4,6 +4,7 @@ on:
     branches: [main, inline-update-verification]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read

@@ -1,0 +1,52 @@
+name: Publish signed personal KongWriter update
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Choose alpha.5 for initial migration or alpha.6 for in-app update
+        required: true
+        type: choice
+        options:
+          - v0.1.0-alpha.5
+          - v0.1.0-alpha.6
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kongwriter-personal-production-feed
+  cancel-in-progress: false
+
+jobs:
+  ready:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require the protected personal update key
+        env:
+          SIGNING_KEY: ${{ secrets.KONGWRITER_SPARKLE_PRIVATE_KEY }}
+        run: |
+          if [[ -z "$SIGNING_KEY" ]]; then
+            echo "::error::No personal update signing key is configured."
+            exit 1
+          fi
+  verify:
+    needs: ready
+    uses: ./.github/workflows/verify.yml
+    permissions:
+      contents: read
+  release:
+    needs: verify
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build, sign, verify and publish the selected update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KONGWRITER_SPARKLE_PRIVATE_KEY: ${{ secrets.KONGWRITER_SPARKLE_PRIVATE_KEY }}
+          VERSION: ${{ inputs.version }}
+        run: bash Tools/publish-personal-update.sh "$VERSION"
