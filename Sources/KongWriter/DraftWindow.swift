@@ -10,6 +10,7 @@ struct DraftWindow: View {
     @Environment(\.openWindow) private var openWindow
     @ObservedObject private var workspace = WriterWorkspace.shared
     @State private var trackedURL: URL?
+    @State private var workspacePosition: WriterWorkspace.Entry?
     @State private var showVersions = false
     @State private var showReviews = false
     @State private var reviewTarget: ReviewThread.Target?
@@ -219,6 +220,7 @@ struct DraftWindow: View {
             } catch { report(error) }
         }
         .onChange(of: fileURL) { _, url in trackDocument(url) }
+        .onChange(of: editor) { _, _ in restoreWorkspacePosition() }
         .onDisappear {
             if let trackedURL { workspace.closed(trackedURL) }
             workspace.persist()
@@ -232,6 +234,7 @@ struct DraftWindow: View {
                 navigateOnChapterChange = nil
                 Task { @MainActor in editor?.navigate(range) }
             }
+            restoreWorkspacePosition()
         }
         .onChange(of: document) { _, changed in
             refreshSearch()
@@ -1113,22 +1116,29 @@ struct DraftWindow: View {
         if trackedURL == url { return }
         if let trackedURL { workspace.closed(trackedURL) }
         trackedURL = url
+        workspacePosition = nil
         guard let url else { return }
         let previous = workspace.entry(for: url)
         workspace.opened(url)
         guard let previous, let index = document.chapters.firstIndex(where: { $0.id == previous.chapter }) else { return }
-        let range = NSRange(location: max(0, previous.caret), length: 0)
-        if index == currentIndex {
-            Task { @MainActor in editor?.navigate(range) }
-        } else {
-            navigateOnChapterChange = range
-            activeChapter = index
+        workspacePosition = previous
+        if index == currentIndex { restoreWorkspacePosition() }
+        else { activeChapter = index }
+    }
+
+    private func restoreWorkspacePosition() {
+        guard let editor, let saved = workspacePosition, saved.chapter == document.chapters[currentIndex].id else { return }
+        Task { @MainActor in
+            guard workspacePosition == saved, saved.chapter == document.chapters[currentIndex].id else { return }
+            workspacePosition = nil
+            let length = (editor.string as NSString).length
+            editor.navigate(NSRange(location: min(length, max(0, saved.caret)), length: 0))
         }
     }
 
     private func trackSelection(_ range: NSRange) {
         selection = range
-        if let url = fileURL, range.location != NSNotFound {
+        if workspacePosition == nil, let url = fileURL, range.location != NSNotFound {
             workspace.remember(url, chapter: document.chapters[currentIndex].id, caret: range.location)
         }
     }

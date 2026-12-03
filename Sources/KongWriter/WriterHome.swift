@@ -21,6 +21,7 @@ final class WriterWorkspace: ObservableObject {
     private let defaults: UserDefaults
     private static let entriesKey = "writerWorkspaceEntries"
     private static let relaunchKey = "writerWorkspaceRelaunchFiles"
+    private static let importedRecentsKey = "writerWorkspaceImportedSystemRecents"
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -30,6 +31,18 @@ final class WriterWorkspace: ObservableObject {
 
     func entry(for url: URL) -> Entry? {
         entries.first { $0.url == normalized(url) }
+    }
+
+    func importSystemRecents() {
+        guard !defaults.bool(forKey: Self.importedRecentsKey) else { return }
+        defaults.set(true, forKey: Self.importedRecentsKey)
+        let anchor = (entries.compactMap(\.opened).min() ?? Date()).addingTimeInterval(-1)
+        for (index, item) in NSDocumentController.shared.recentDocumentURLs.prefix(60).enumerated() {
+            let url = normalized(item)
+            guard entry(for: url) == nil else { continue }
+            modify(url) { $0.opened = anchor.addingTimeInterval(-Double(index)) }
+        }
+        persist()
     }
 
     func opened(_ url: URL) {
@@ -113,6 +126,7 @@ struct WriterHome: View {
     @Environment(\.openDocument) private var openDocument
     @State private var query = ""
     @State private var failure = ""
+    @State private var checkpoints: [RecoveryCheckpoint.Entry] = []
 
     private var filtered: [WriterWorkspace.Entry] {
         workspace.entries.filter { query.isEmpty || $0.name.localizedStandardContains(query) || $0.url.path.localizedStandardContains(query) }
@@ -146,20 +160,56 @@ struct WriterHome: View {
                     if recent.isEmpty { Text("暂无最近文稿").foregroundStyle(.secondary) }
                     ForEach(recent) { entry in row(entry, isRecent: true) }
                 }
+                if !checkpoints.isEmpty {
+                    Section("文稿检查点") {
+                        ForEach(checkpoints) { entry in
+                            Button {
+                                do {
+                                    var copy = try RecoveryCheckpoint.load(entry.id)
+                                    copy.manuscriptID = UUID()
+                                    try FootnoteAnchors.migrate(&copy)
+                                    newDocument(copy)
+                                } catch { failure = error.localizedDescription }
+                            } label: {
+                                HStack {
+                                    Label(entry.name, systemImage: "clock.arrow.circlepath")
+                                    Spacer()
+                                    Text(entry.recordedAt.formatted(date: .abbreviated, time: .shortened))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }.buttonStyle(.plain).help("以新文稿窗口打开恢复副本")
+                        }
+                    }
+                }
             }.listStyle(.inset)
             HStack {
                 if !failure.isEmpty { Text(failure).foregroundStyle(.red).lineLimit(2) }
                 Spacer()
+                Button("收藏文件…", action: chooseFavorite)
                 Button("软件更新…") { openWindow(id: WriterUpdateSheet.windowID) }
             }
         }
         .padding(24).frame(minWidth: 680, minHeight: 470)
         .task {
-            await workspace.restoreAfterUpdate()
+            workspace.importSystemRecents()
+            refreshCheckpoints()
             let arguments = CommandLine.arguments
             if arguments.count == 3, arguments[1] == "--home-launch-test" {
                 try? Data("KongWriter home".utf8).write(to: URL(fileURLWithPath: arguments[2]), options: .atomic)
             }
+        }
+    }
+
+    private func refreshCheckpoints() { checkpoints = (try? RecoveryCheckpoint.entries()) ?? [] }
+
+    private func chooseFavorite() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = DraftDocument.readableContentTypes
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls where workspace.entry(for: url)?.favorite != true {
+            workspace.toggleFavorite(url)
         }
     }
 
