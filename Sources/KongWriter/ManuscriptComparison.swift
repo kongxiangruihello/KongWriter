@@ -297,6 +297,7 @@ enum ManuscriptComparison {
                   let index = result.notes.firstIndex(where: { $0.id == currentID }) else { throw unavailable }
             result.notes[index].text = oldNote.text
             result.notes[index].sourceURL = oldNote.sourceURL
+            result.notes[index].sourceLinks = oldNote.sourceLinks
             result.notes[index].sourceID = result.sources.contains(where: { $0.id == oldNote.sourceID }) ? oldNote.sourceID : nil
             for chapter in result.chapters {
                 if let location = FootnoteAnchors.locations(in: try chapter.attributedText()).first(where: { $0.0 == currentID }) {

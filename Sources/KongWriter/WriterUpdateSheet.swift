@@ -34,7 +34,7 @@ struct WriterUpdateSheet: View {
                 Text("预发行版（含稳定版）").tag(true)
             }.disabled(!updater.ready)
             Toggle("自动检查更新", isOn: $automaticChecks).disabled(!updater.ready)
-            Toggle("后台获取更新，准备好后询问安装时间", isOn: $prepareUpdates)
+            Toggle("后台准备更新并在退出时安装", isOn: $prepareUpdates)
                 .disabled(!updater.ready || !automaticChecks)
             if updater.ready {
                 Text("发现新版本后，可在 KongWriter 中安装并重启。").foregroundStyle(.secondary)
@@ -44,6 +44,10 @@ struct WriterUpdateSheet: View {
                 Text("此构建尚未配置已签名的更新源。").foregroundStyle(.secondary)
             }
             HStack {
+                if updater.canInstallPrepared {
+                    Button("立即安装并重新启动", action: updater.installPrepared)
+                    Button("退出时安装") { dismissWindow(id: Self.windowID) }
+                }
                 Button(updater.canRetry ? "重试" : "检查更新…") { updater.check() }.disabled(!updater.canCheck)
                 Spacer()
                 Button("关闭") { dismissWindow(id: Self.windowID) }

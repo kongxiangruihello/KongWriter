@@ -16,6 +16,11 @@ enum InlineUpdateConfiguration {
         return true
     }
 
+    static func installationWritable(_ app: URL) -> Bool {
+        FileManager.default.isWritableFile(atPath: app.deletingLastPathComponent().path)
+            && (try? app.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly) != true
+    }
+
     static var currentVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "KongWriterReleaseTag") as? String ?? "v0.1.0-alpha.5"
     }
@@ -31,6 +36,8 @@ final class InlineUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
     @Published private(set) var availableVersion: String?
     @Published private(set) var status: String?
     @Published private(set) var canRetry = false
+    @Published private(set) var canInstallPrepared = false
+    private var preparedInstaller: (() -> Void)?
     private var controller: SPUStandardUpdaterController?
     private var statusTimer: Task<Void, Never>?
     private let receiptKey = "KongWriterExpectedUpdateBuild"
@@ -78,6 +85,23 @@ final class InlineUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
         controller?.updater.automaticallyDownloadsUpdates = enabled
     }
 
+    func installPrepared() {
+        guard let preparedInstaller else { return }
+        do {
+            try RecoveryCheckpoint.flushAll()
+            WriterWorkspace.shared.prepareForRelaunch()
+            preparedInstaller()
+        } catch { changeStatus(error.localizedDescription) }
+    }
+
+    func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
+                 immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
+        preparedInstaller = immediateInstallHandler
+        canInstallPrepared = true
+        changeStatus("更新已验证，您可以现在安装并重启，或在退出时安装。")
+        return true
+    }
+
     private func waitForServer(_ message: String) {
         statusTimer?.cancel()
         status = message
@@ -104,9 +128,7 @@ final class InlineUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
     }
 
     func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
-        let app = Bundle.main.bundleURL
-        guard FileManager.default.isWritableFile(atPath: app.deletingLastPathComponent().path),
-              (try? app.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly) != true else {
+        guard InlineUpdateConfiguration.installationWritable(Bundle.main.bundleURL) else {
             throw WordTransferError.incompatible("当前安装位置不可写。请从可写的应用程序目录运行 KongWriter。")
         }
         // Flush pending snapshots before Sparkle can start an installation session.
@@ -138,6 +160,8 @@ final class InlineUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
     }
 
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
+        preparedInstaller = nil
+        canInstallPrepared = false
         canRetry = true
         changeStatus(error.localizedDescription)
     }

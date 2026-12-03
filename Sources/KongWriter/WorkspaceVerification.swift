@@ -1,0 +1,84 @@
+import AppKit
+import PDFKit
+
+@MainActor
+enum WorkspaceVerification {
+    static func run() throws {
+        let suite = "kongwriter.workspace.test.\(UUID())"
+        guard let defaults = UserDefaults(suiteName: suite) else { throw CocoaError(.featureUnsupported) }
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let url = root.appendingPathComponent("講稿.kongwriter")
+        let workspace = WriterWorkspace(defaults: defaults)
+        let chapter = UUID()
+        workspace.opened(url)
+        workspace.toggleFavorite(url)
+        workspace.remember(url, chapter: chapter, caret: 8)
+        workspace.prepareForRelaunch()
+        let reopened = WriterWorkspace(defaults: defaults)
+        guard let saved = reopened.entry(for: url), saved.favorite, saved.opened != nil,
+              saved.chapter == chapter, saved.caret == 8 else { throw CocoaError(.fileReadCorruptFile) }
+        reopened.clearRecent(url)
+        guard reopened.entry(for: url)?.favorite == true, reopened.entry(for: url)?.opened == nil else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let app = root.appendingPathComponent("KongWriter.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: false)
+        guard InlineUpdateConfiguration.installationWritable(app) else { throw CocoaError(.fileWriteNoPermission) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path) }
+        guard !InlineUpdateConfiguration.installationWritable(app) else { throw CocoaError(.fileWriteUnknown) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+
+        let bib = """
+        @book{analects,
+            author = {孔子 and 何晏},
+            title = {{論語}集解},
+            year = 2026
+        }
+        """
+        let ris = """
+        TY  - JOUR
+        TI  - 經學研究
+        AU  - 張三
+        SP  - 10
+        EP  - 18
+        ER  -
+        """
+        guard try CitationImport.read(bib, extension: "bib").first?.citation == "孔子、何晏，《論語集解》，2026",
+              try CitationImport.read(ris, extension: "ris").first?.page == "10–18" else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+
+        var manuscript = DraftDocument()
+        manuscript.restartFootnotesByChapter = true
+        let longAnnotation = "首段史料。\n" + String(repeating: "跨頁註文。\n", count: 65) + "末段史料。"
+        manuscript.notes = [WriterNote(number: 1, text: longAnnotation), WriterNote(number: 2, text: "第二章脚注。")]
+        for (index, note) in manuscript.notes.enumerated() {
+            var chapter = WriterChapter(title: "第\(index + 1)章")
+            let rich = NSMutableAttributedString(string: "繁體《論語》𠮷。")
+            rich.append(FootnoteAnchors.symbol(note.id))
+            try chapter.update(from: rich)
+            if index == 0 { manuscript.chapters[0] = chapter }
+            else { manuscript.chapters.append(chapter) }
+        }
+        let pdf = try PageComposer.pdf(for: manuscript)
+        guard let rendered = PDFDocument(data: pdf), rendered.pageCount > 2,
+              rendered.string?.contains("末段史料") == true else {
+            throw WordTransferError.incompatible("跨页脚注未完整渲染。")
+        }
+        let converted = root.appendingPathComponent("sections.docx")
+        let sections = try manuscript.chapters.map { try $0.attributedText() }
+        try DocxTransfer.writeSections(sections, notes: manuscript.notes, to: converted)
+        let checked = try DocxTransfer.read(converted)
+        guard !checked.readOnly, checked.notes.map(\.text) == manuscript.notes.map(\.text),
+              checked.changes.filter({ $0.contains("按节编号") }).count == 2 else {
+            throw WordTransferError.incompatible("Word 分节脚注往返未保留内容。")
+        }
+        print("Workspace persistence, write permissions, bibliography import, long PDF notes, and DOCX section notes passed.")
+    }
+}

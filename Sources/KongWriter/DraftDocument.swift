@@ -70,6 +70,7 @@ struct WriterNote: Codable, Equatable, Identifiable, Sendable {
     var text: String
     var sourceID: UUID?
     var sourceURL: String?
+    var sourceLinks: [String]?
 }
 
 struct WriterSource: Codable, Equatable, Identifiable, Sendable {

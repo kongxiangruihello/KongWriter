@@ -109,6 +109,8 @@ struct WriterHome: View {
     static let windowID = "writer-home"
     @ObservedObject private var workspace = WriterWorkspace.shared
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.newDocument) private var newDocument
+    @Environment(\.openDocument) private var openDocument
     @State private var query = ""
     @State private var failure = ""
 
@@ -125,10 +127,10 @@ struct WriterHome: View {
                     Text("文稿工作台").foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button { NSDocumentController.shared.openDocument(nil) } label: {
+                Button(action: chooseDocument) {
                     Label("打开文稿…", systemImage: "folder")
                 }
-                Button { NSDocumentController.shared.newDocument(nil) } label: {
+                Button { newDocument(DraftDocument()) } label: {
                     Label("新建文稿", systemImage: "plus")
                 }.buttonStyle(.borderedProminent)
             }
@@ -152,17 +154,34 @@ struct WriterHome: View {
             }
         }
         .padding(24).frame(minWidth: 680, minHeight: 470)
-        .task { await workspace.restoreAfterUpdate() }
+        .task {
+            await workspace.restoreAfterUpdate()
+            let arguments = CommandLine.arguments
+            if arguments.count == 3, arguments[1] == "--home-launch-test" {
+                try? Data("KongWriter home".utf8).write(to: URL(fileURLWithPath: arguments[2]), options: .atomic)
+            }
+        }
+    }
+
+    private func chooseDocument() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = DraftDocument.readableContentTypes
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        open(url)
+    }
+
+    private func open(_ url: URL) {
+        failure = ""
+        Task { @MainActor in
+            do { try await openDocument(at: url) }
+            catch { failure = "无法打开《\(url.lastPathComponent)》：\(error.localizedDescription)" }
+        }
     }
 
     private func row(_ entry: WriterWorkspace.Entry, isRecent: Bool) -> some View {
         HStack {
             Button {
-                failure = ""
-                Task { @MainActor in
-                    do { _ = try await NSDocumentController.shared.openDocument(withContentsOf: entry.url, display: true) }
-                    catch { failure = "无法打开《\(entry.name)》：\(error.localizedDescription)" }
-                }
+                open(entry.url)
             } label: {
                 Label {
                     VStack(alignment: .leading) {

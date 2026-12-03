@@ -397,9 +397,12 @@ struct DraftWindow: View {
                                     .buttonStyle(.plain)
                                     .foregroundStyle(focusedNote == item.id ? Color.accentColor : Color.primary)
                                 TextField("注释", text: $item.text, axis: .vertical)
-                                if let url = folioURL(item.sourceURL ?? document.sources.first { $0.id == item.sourceID }?.url) {
-                                    Link(destination: url) { Image(systemName: "arrow.up.right.square") }
-                                        .accessibilityLabel("在 KongFolio 中打开出处")
+                                let sourceLinks = item.sourceLinks ?? [item.sourceURL ?? document.sources.first { $0.id == item.sourceID }?.url ?? ""]
+                                ForEach(Array(sourceLinks.enumerated()), id: \.offset) { index, raw in
+                                    if let url = folioURL(raw) {
+                                        Link(destination: url) { Image(systemName: "arrow.up.right.square") }
+                                            .accessibilityLabel("在 KongFolio 中打开出处 \(index + 1)")
+                                    }
                                 }
                                 Button {
                                     pendingNoteReview = item.id
@@ -661,10 +664,11 @@ struct DraftWindow: View {
     }
 
     @discardableResult
-    private func insertNote(_ text: String, sourceID: UUID? = nil, sourceURL: String? = nil) -> Bool {
+    private func insertNote(_ text: String, sourceID: UUID? = nil, sourceURL: String? = nil,
+                            sourceLinks: [String]? = nil) -> Bool {
         guard let editor, imported?.readOnly != true, !editor.hasMarkedText() else { return false }
         let item = WriterNote(number: (document.notes.map(\.number).max() ?? 0) + 1, text: text,
-                              sourceID: sourceID, sourceURL: sourceURL)
+                              sourceID: sourceID, sourceURL: sourceURL, sourceLinks: sourceLinks)
         let selection = editor.selectedRange()
         let insertion = NSRange(location: NSMaxRange(selection), length: 0)
         let attributes = editor.typingAttributes
@@ -707,7 +711,6 @@ struct DraftWindow: View {
             guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else {
                 throw WordTransferError.incompatible("请在 KongFolio 使用「原文与出处」，再回到此处粘贴。")
             }
-            let rawLinks = text.split(whereSeparator: { $0.isWhitespace }).compactMap { folioURL(String($0)) }
             var richLinks: [URL] = []
             if let rtf = NSPasteboard.general.data(forType: .rtf), let value = try? DraftDocument.decode(rtf) {
                 value.enumerateAttribute(.link, in: NSRange(location: 0, length: value.length)) { item, _, _ in
@@ -715,14 +718,20 @@ struct DraftWindow: View {
                 }
             }
             var seen = Set<URL>()
-            let links = (richLinks + rawLinks).filter { seen.insert($0).inserted }
+            let links = richLinks.filter { seen.insert($0).inserted }
             let lines = text.split(whereSeparator: \.isNewline)
             let citation = try NSRegularExpression(pattern: #"^(?:(.*?)：)?《(.+?)》(.*?)，PDF 第 ([0-9]+) 页(.*)$"#)
             var records: [WriterSource] = []
             var quoteLines: [String] = []
             var citationLines: [String] = []
+            var pendingLink: Int?
             for line in lines {
-                if folioURL(String(line)) != nil { continue }
+                if let link = folioURL(String(line)) {
+                    if let pendingLink { records[pendingLink].url = link.absoluteString }
+                    pendingLink = nil
+                    continue
+                }
+                pendingLink = nil
                 let source = String(line) as NSString
                 guard let match = citation.firstMatch(in: String(line), range: NSRange(location: 0, length: source.length)) else {
                     quoteLines.append(String(line))
@@ -736,12 +745,13 @@ struct DraftWindow: View {
                 records.append(WriterSource(author: value(1), title: value(2),
                                             edition: value(3).trimmingCharacters(in: CharacterSet(charactersIn: "， ")),
                                             page: "PDF 第 \(value(4)) 页" + value(5)))
+                pendingLink = records.count - 1
             }
             guard !records.isEmpty else {
                 throw WordTransferError.incompatible("剪贴板中未识别到 KongFolio 的 PDF 页码行。请使用「原文与出处」复制。")
             }
             if links.count == records.count {
-                for index in records.indices { records[index].url = links[index].absoluteString }
+                for index in records.indices where records[index].url.isEmpty { records[index].url = links[index].absoluteString }
             }
             guard editor != nil, imported?.readOnly != true else { return }
             if asNote {
@@ -750,8 +760,9 @@ struct DraftWindow: View {
                 }
                 insertText(quoteLines.joined(separator: "\n"))
                 let single = records.count == 1 ? records.first : nil
+                let retained = records.map(\.url).filter { !$0.isEmpty }
                 guard insertNote(citationLines.joined(separator: "\n"), sourceID: single?.id,
-                                 sourceURL: single?.url) else { return }
+                                 sourceURL: single?.url, sourceLinks: retained.isEmpty ? nil : retained) else { return }
             } else {
                 insertText(text)
             }
