@@ -1,0 +1,51 @@
+name: Publish KongWriter v0.1.0-alpha.9
+on:
+  push:
+    branches: ['release/v0.1.0-alpha.9']
+permissions:
+  contents: read
+concurrency:
+  group: kongwriter-personal-production-feed
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.event.created && github.ref == 'refs/heads/release/v0.1.0-alpha.9'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Confirm the tested release source and signing configuration
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNING_KEY: ${{ secrets.KONGWRITER_SPARKLE_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          [[ -n "$SIGNING_KEY" ]]
+          api="repos/$GITHUB_REPOSITORY"
+          run="$(gh api "$api/actions/runs/47122402098")"
+          test "$(jq -er .conclusion <<< "$run")" = success
+          tested="$(jq -er .head_sha <<< "$run")"
+          test "$(gh api "$api/git/commits/$tested" --jq .tree.sha)" = '744857b808fcc419df82359a68c83a99abad290e'
+          test "$(gh api "$api/git/commits/c05d366bd8773118184fcda8a508a1888e458242" --jq .tree.sha)" = '744857b808fcc419df82359a68c83a99abad290e'
+          gh api "$api/actions/runs/47122402098/jobs" --jq '.jobs' | jq -e '
+            any(.[]; .name == "textkit (macos-15)" and .conclusion == "success") and
+            any(.[]; .name == "textkit (macos-26)" and .conclusion == "success") and
+            any(.[]; .name == "docx" and .conclusion == "success")'
+  release:
+    needs: verify
+    runs-on: macos-26
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 'c05d366bd8773118184fcda8a508a1888e458242'
+          persist-credentials: false
+      - name: Build, sign, verify and publish alpha.9
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KONGWRITER_SPARKLE_PRIVATE_KEY: ${{ secrets.KONGWRITER_SPARKLE_PRIVATE_KEY }}
+        run: |
+          test "$(git rev-parse HEAD)" = 'c05d366bd8773118184fcda8a508a1888e458242'
+          bash Tools/publish-personal-update.sh v0.1.0-alpha.9
