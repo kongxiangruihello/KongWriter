@@ -1,0 +1,18 @@
+name: Verify packaged KongWriter source windows
+on:
+  push:
+    branches: ['verify/alpha9-source-windows']
+permissions:
+  contents: read
+jobs:
+  packaged:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '1eff8e20f2f24fb4f4a9b2eef1ce2f5f79c5118c'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: bash Tools/package-macos.sh
+      - run: python -m Tools.validate_inline_install
