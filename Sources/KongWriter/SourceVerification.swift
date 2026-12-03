@@ -1,6 +1,8 @@
 import Foundation
+import PDFKit
 
 enum SourceVerification {
+    @MainActor
     static func run() throws {
         let text = "《論語》𠮷\r\nCafe\u{301}\n"
         for encoding in SourceBytes.Encoding.allCases {
@@ -50,7 +52,45 @@ enum SourceVerification {
               rendered.allSatisfy({ $0.text.runs.allSatisfy { $0.link == nil } }) else {
             throw CocoaError(.fileReadCorruptFile)
         }
+        try verifyPlainTextTools()
         print("Source format encoding, safe markup preview and headings passed.")
+    }
+
+    @MainActor
+    private static func verifyPlainTextTools() throws {
+        let text = "甲𠮷\r\n\r\n乙"
+        let first = NSRange(location: 0, length: 3)
+        let second = NSRange(location: 7, length: 1)
+        let moved = PlainTextTools.paragraph(.down, text: text, selection: first)
+        let raised = PlainTextTools.paragraph(.up, text: text, selection: second)
+        let merged = PlainTextTools.paragraph(.merge, text: text, selection: first)
+        let split = PlainTextTools.paragraph(.split, text: text, selection: first)
+        guard moved?.text == "乙\r\n\r\n甲𠮷", moved?.selection == NSRange(location: 5, length: 3),
+              raised?.text == moved?.text, raised?.selection == NSRange(location: 0, length: 1),
+              merged?.range == NSRange(location: 3, length: 4), merged?.text == " ",
+              split?.text == "\r\n\r\n", split?.selection.location == 4,
+              PlainTextTools.paragraph(.up, text: text, selection: first) == nil,
+              PlainTextTools.joinLines("  甲 \r\n乙\t\r\n\r\nbook-\r\nmark  here", dehyphenate: true, compactSpaces: true)
+                == "甲乙\r\n\r\nbookmark here" else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: directory) }
+        let pdf = directory.appendingPathComponent("plain.pdf")
+        let word = directory.appendingPathComponent("plain.docx")
+        try PlainTextTools.ExportFormat.pdf.write("纯文本导出\n第二行", to: pdf)
+        try PlainTextTools.ExportFormat.word.write("纯文本导出\n第二行", to: word)
+        guard PDFDocument(url: pdf)?.string?.contains("纯文本导出") == true,
+              try DocxTransfer.read(word).text.string.contains("第二行") else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        do {
+            try PlainTextTools.ExportFormat.word.write("覆盖", to: word)
+            throw CocoaError(.fileWriteUnknown)
+        } catch WordTransferError.cannotOverwrite {}
+        print("Plain text paragraph tools, paste cleanup, and protected PDF/DOCX export passed.")
     }
 }
 
