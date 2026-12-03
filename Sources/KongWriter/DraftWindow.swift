@@ -45,8 +45,6 @@ struct DraftWindow: View {
     @State private var showLibrary = false
     @State private var source = WriterSource()
     @State private var note = ""
-    @AppStorage("writerCheckUpdatesOnLaunch") private var checkOnLaunch = false
-    @AppStorage("writerLastOnlineCheck") private var lastOnlineCheck = 0.0
     @State private var sourceURL: URL?
     @State private var showTransferConfirmation = false
     @State private var exportCurrentChapter = false
@@ -54,7 +52,6 @@ struct DraftWindow: View {
     @State private var lastExport: URL?
     @State private var showExportComplete = false
     @Environment(\.undoManager) private var undoManager
-    @AppStorage("writerIncludePrereleases") private var includePrereleases = true
 
     private var currentIndex: Int { min(activeChapter, document.chapters.count - 1) }
     private var chapter: Binding<WriterChapter> {
@@ -200,16 +197,6 @@ struct DraftWindow: View {
                 Button("用默认应用打开") { NSWorkspace.shared.open(lastExport) }
             }
             Button("关闭", role: .cancel) {}
-        }
-        .task {
-            let now = Date().timeIntervalSince1970
-            if checkOnLaunch && now - lastOnlineCheck >= 86_400 {
-                lastOnlineCheck = now
-                if let release = try? await ReleaseUpdater.available(includingPrerelease: includePrereleases),
-                   ReleaseUpdater.precedes(ReleaseUpdater.currentVersion, release.tag_name) {
-                    openWindow(id: WriterUpdateSheet.windowID)
-                }
-            }
         }
         .alert("无法完成操作", isPresented: $failure.valuePresent) {
             Button("关闭") { failure = nil }

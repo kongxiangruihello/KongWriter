@@ -39,18 +39,12 @@ struct KongWriterLauncher {
             try readRecoveryTest(in: URL(fileURLWithPath: arguments[1], isDirectory: true))
             return
         }
-        if arguments.count == 2, arguments.first == "--verify-update-download" {
-            let metadata = URL(fileURLWithPath: arguments[1])
-            Task {
-                do {
-                    try await ReviewVerification.verifyPublicUpdate(metadata: metadata)
-                    exit(EXIT_SUCCESS)
-                } catch {
-                    FileHandle.standardError.write(Data(error.localizedDescription.utf8))
-                    exit(EXIT_FAILURE)
-                }
-            }
-            dispatchMain()
+        if arguments == ["--smoke-inline-updater"] {
+            _ = NSApplication.shared
+            InlineUpdater.shared.startIfConfigured()
+            guard InlineUpdater.shared.ready else { throw CocoaError(.featureUnsupported) }
+            print("Signed-feed configuration accepted and Sparkle updater started from the app bundle.")
+            return
         }
         if arguments.first == "--smoke-test" {
             _ = NSApplication.shared
@@ -215,9 +209,7 @@ struct KongWriterLauncher {
         let first = try Data(contentsOf: url)
         let read = try DocxTransfer.read(url)
         guard !read.readOnly, read.text.string == source.string,
-              DocxTransfer.semanticStyle(in: read.text, at: 0) == .heading1,
-              ReleaseUpdater.precedes("v0.1.0-alpha.2", "v0.1.0-alpha.10"),
-              ReleaseUpdater.precedes("v0.1.0-alpha.10", "v0.1.0") else {
+              DocxTransfer.semanticStyle(in: read.text, at: 0) == .heading1 else {
             throw CocoaError(.fileReadCorruptFile)
         }
         do {
@@ -238,6 +230,8 @@ struct KongWriterLauncher {
 }
 
 struct KongWriterApp: App {
+    init() { InlineUpdater.shared.startIfConfigured() }
+
     var body: some Scene {
         DocumentGroup(newDocument: DraftDocument()) { file in
             DraftWindow(document: file.$document, fileURL: file.fileURL)

@@ -63,23 +63,7 @@ enum ReviewVerification {
               position.1.location > 8 else { throw CocoaError(.fileReadCorruptFile) }
 
         try verifyUpdateChannels()
-        print("Named snapshots, three-chapter manuscript diff, footnote changes, persistent review anchors and update channels passed.")
-    }
-
-    nonisolated static func verifyPublicUpdate(metadata: URL) async throws {
-        let release = try JSONDecoder().decode(WriterRelease.self, from: Data(contentsOf: metadata))
-        guard let update = ReleaseUpdater.select(from: [release], installed: "v0.1.0-alpha.2",
-                                                   includingPrerelease: true),
-              update.tag_name == "v0.1.0-alpha.3", let asset = update.diskImage,
-              ReleaseUpdater.select(from: [release], installed: "v0.1.0-alpha.2", includingPrerelease: false) == nil else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
-        let data = try await ReleaseUpdater.download(asset, tag: update.tag_name)
-        // UDIF disk images end with a 512-byte trailer whose first four bytes are 'koly'.
-        guard data.count > 512, data.suffix(512).prefix(4) == Data("koly".utf8) else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
-        print("Public GitHub update selected, transferred through the app downloader and verified as an intact DMG.")
+        print("Named snapshots, three-chapter manuscript diff, footnote changes, persistent review anchors and signed-update configuration passed.")
     }
 
     private static func rich(_ text: String, note: UUID, tail: String) -> NSMutableAttributedString {
@@ -90,24 +74,22 @@ enum ReviewVerification {
     }
 
     private static func verifyUpdateChannels() throws {
-        func release(_ tag: String, draft: Bool = false, pre: Bool = false) -> WriterRelease {
-            WriterRelease(tag_name: tag, html_url: URL(string: "https://github.com/kongxiangruihello/KongWriter/releases/tag/" + tag)!,
-                          draft: draft, prerelease: pre, assets: [])
+        let key = Data(repeating: 17, count: 32).base64EncodedString()
+        let config: [String: Any] = [
+            "SUFeedURL": InlineUpdateConfiguration.feed, "SUPublicEDKey": key,
+            "SUVerifyUpdateBeforeExtraction": true, "SURequireSignedFeed": true
+        ]
+        guard InlineUpdateConfiguration.accepts(config) else { throw CocoaError(.fileReadCorruptFile) }
+        for (field, invalid) in [
+            ("SUFeedURL", "https://example.org/appcast.xml"),
+            ("SUPublicEDKey", Data(repeating: 0, count: 32).base64EncodedString())
+        ] {
+            var rejected = config
+            rejected[field] = invalid
+            guard !InlineUpdateConfiguration.accepts(rejected) else { throw CocoaError(.fileReadCorruptFile) }
         }
-        let versions = [release("v0.1.1"), release("v0.1.2-alpha.10", pre: true), release("v0.1.2-alpha.2", pre: true),
-                        release("v0.9.0", draft: true), release("v1.0.0-"), release("v1.0.0.1")]
-        let asset = WriterRelease.Asset(
-            name: "KongWriter-v0.1.1-macos-arm64.dmg", size: 3,
-            digest: "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-            browser_download_url: URL(string: "https://github.com/kongxiangruihello/KongWriter/releases/download/v0.1.1/KongWriter-v0.1.1-macos-arm64.dmg")!)
-        guard ReleaseUpdater.select(from: versions, installed: "v0.1.0-alpha.4", includingPrerelease: false)?.tag_name == "v0.1.1",
-              ReleaseUpdater.select(from: versions, installed: "v0.1.0-alpha.4", includingPrerelease: true)?.tag_name == "v0.1.2-alpha.10",
-              ReleaseUpdater.validDownload(asset, tag: "v0.1.1"),
-              !ReleaseUpdater.validDownload(asset, tag: "v0.1.2") else { throw CocoaError(.fileReadCorruptFile) }
-        try ReleaseUpdater.validate(Data("abc".utf8), for: asset)
-        do {
-            try ReleaseUpdater.validate(Data("abd".utf8), for: asset)
-            throw CocoaError(.fileWriteUnknown)
-        } catch let error as URLError where error.code == .cannotDecodeContentData {}
+        var unsigned = config
+        unsigned["SURequireSignedFeed"] = false
+        guard !InlineUpdateConfiguration.accepts(unsigned) else { throw CocoaError(.fileReadCorruptFile) }
     }
 }
