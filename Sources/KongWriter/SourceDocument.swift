@@ -160,7 +160,7 @@ final class KongWriterSourceDocument: NSDocument {
 
     override func makeWindowControllers() {
         refreshWindowModel()
-        let view = SourceDocumentWindow(model: model, save: { [weak self] in self?.saveDocument(nil) }) { [weak self] source in
+        let view = SourceDocumentWindow(model: model, save: { [weak self] in self?.save(nil) }) { [weak self] source in
             guard let self else { return }
             self.state.withLock { $0.source = source }
             self.model.source = source
