@@ -5,16 +5,16 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <title>KongWriter</title>
         <item>
             <title>0.1.0</title>
-            <pubDate>Thu, 03 Dec 2026 10:09:08 +0000</pubDate>
+            <pubDate>Thu, 03 Dec 2026 11:01:10 +0000</pubDate>
             <sparkle:channel>prerelease</sparkle:channel>
-            <sparkle:version>6</sparkle:version>
+            <sparkle:version>7</sparkle:version>
             <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/kongxiangruihello/KongWriter/releases/download/v0.1.0-alpha.6/KongWriter-v0.1.0-alpha.6-macos-arm64.zip" length="2609044" type="application/octet-stream" sparkle:edSignature="JDPdGCfllKSU2mG0V6j+J2Wxr/lTrE5UY1L8sXq1I8IxGC+TWfXJQF/QizwlnLVG7VYtzxyh0xZB1rpS52vMAQ=="></enclosure>
+            <enclosure url="https://github.com/kongxiangruihello/KongWriter/releases/download/v0.1.0-alpha.7/KongWriter-v0.1.0-alpha.7-macos-arm64.zip" length="2837743" type="application/octet-stream" sparkle:edSignature="BXln+g5POw4Yz+QLcxa1qQ+IHp/9BpVh6xecclEJ5f3YM7k8O3WdYSnTuw3Iff1WidcgMw8eSVLiy8+6Mx7DBg=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: sB3WbDlQ4VIOYFwwbuRZ8affKPpnqJPLZClPpr2KczNTD5/MdO250qzi26eHd6r1blmYNVLyKpTTYIvGRCU0DQ==
+edSignature: PXi7VBRb/rVwFJhB9WlqM3OHOaUQ8PSs0gGwFb9PPGUKupzZFnFIijjBu9OcdzYcOHWXFgVZIwG2qc/0NdhBBg==
 length: 1222
 -->
