@@ -26,6 +26,8 @@ struct WriterUpdateSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("KongWriter 软件更新").font(.title2)
             LabeledContent("当前版本", value: InlineUpdateConfiguration.currentVersion)
+            LabeledContent("可用版本", value: updater.availableVersion ?? "—")
+            if let status = updater.status { Text(status).foregroundStyle(.secondary).textSelection(.enabled) }
             Picker("更新渠道", selection: $includePrereleases) {
                 Text("稳定版").tag(false)
                 Text("预发行版（含稳定版）").tag(true)

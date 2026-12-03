@@ -1,9 +1,10 @@
 name: Verify KongWriter probes
 on:
   push:
-    branches: [main, alpha-5-inline-update]
+    branches: [main, inline-update-verification]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -37,12 +38,28 @@ jobs:
       - name: Verify signed inline updater
         if: matrix.os == 'macos-15'
         run: bash Tools/verify-inline-updater.sh
+      - name: Verify Sparkle replacement, relaunch and recovery
+        if: matrix.os == 'macos-15'
+        run: python -m Tools.validate_inline_install
       - uses: actions/upload-artifact@v4
         if: matrix.os == 'macos-15'
         with:
           name: KongWriter-development
           path: dist/
           if-no-files-found: error
+  signing-readiness:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report whether the release signing key is configured
+        env:
+          KONGWRITER_SPARKLE_PRIVATE_KEY: ${{ secrets.KONGWRITER_SPARKLE_PRIVATE_KEY }}
+        run: |
+          if [[ -n "$KONGWRITER_SPARKLE_PRIVATE_KEY" ]]; then
+            echo "Personal update signing key is configured."
+          else
+            echo "Personal update signing key is not configured."
+          fi
   docx:
     runs-on: ubuntu-latest
     steps:
