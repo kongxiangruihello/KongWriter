@@ -57,6 +57,18 @@ enum ReviewVerification {
             throw WordTransferError.incompatible("审阅回归验证失败：\(change.map { $0.kind.rawValue })")
         }
 
+        guard let changeToRestore = change.first(where: { $0.kind == .noteEdited })?.restore,
+              let paragraphToRestore = change.first(where: { $0.kind == .bodyEdited && $0.before == "原结论" })?.restore else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let (oldNote, target, range) = try ManuscriptComparison.restoring(changeToRestore, from: saved, into: savedNew)
+        let (oldBody, bodyTarget, _) = try ManuscriptComparison.restoring(paragraphToRestore, from: saved, into: savedNew)
+        guard oldNote.notes.last?.text == "旧注释", target == central.id, range != nil,
+              bodyTarget == closing.id, try oldBody.chapters.last?.attributedText().string == "原结论",
+              oldBody.reviewThreads == savedNew.reviewThreads else {
+            throw WordTransferError.incompatible("采用旧稿差异后未能保留脚注或批注。")
+        }
+
         let footnoteThread = ReviewThread(target: .footnote(moving.id), excerpt: "验证脚注锚点",
                                           messages: [.init(author: "作者", text: "核对脚注")])
         guard let position = try ParagraphReviews.location(of: footnoteThread, in: savedNew), position.0 == 0,

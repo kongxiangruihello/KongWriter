@@ -3,9 +3,10 @@ import SwiftUI
 
 struct ManuscriptReviewView: View {
     @Environment(\.dismiss) private var dismiss
-    let draft: DraftDocument
+    @Binding var draft: DraftDocument
     let suggestedName: String
     let saveCopy: (DraftDocument, String) throws -> Void
+    let applyChange: (DraftDocument, UUID?, NSRange?) -> Void
 
     @State private var versions: [ManuscriptVersion] = []
     @State private var firstVersion: UUID?
@@ -13,6 +14,8 @@ struct ManuscriptReviewView: View {
     @State private var snapshotName = ""
     @State private var comparison: [ManuscriptChange]?
     @State private var comparisonName = ""
+    @State private var previousDraft: DraftDocument?
+    @State private var comparisonBaseline: DraftDocument?
     @State private var footnotesOnly = false
     @State private var failure: String?
 
@@ -74,6 +77,9 @@ struct ManuscriptReviewView: View {
                             HStack(alignment: .top, spacing: 12) {
                                 excerpt("旧稿", row.before)
                                 excerpt("新稿", row.after)
+                            }
+                            if comparisonBaseline != nil, let operation = row.restore {
+                                Button("采用旧稿这处改动") { apply(operation) }
                             }
                         }.padding(.vertical, 4)
                     }
@@ -186,8 +192,22 @@ struct ManuscriptReviewView: View {
         let newer = try secondVersion.map { try stored($0) } ?? draft
         let newName = secondVersion.flatMap { id in versions.first { $0.id == id }?.title } ?? "当前稿件"
         comparison = try ManuscriptComparison.compare(earlier: older, later: newer)
+        previousDraft = older
+        comparisonBaseline = secondVersion == nil ? newer : nil
         comparisonName = "\(name) → \(newName)"
         failure = nil
+    }
+
+    private func apply(_ operation: ManuscriptChange.Restore) {
+        guard let previousDraft, let comparisonBaseline, draft == comparisonBaseline else {
+            failure = "当前稿件已变化，请重新对照。"
+            return
+        }
+        do {
+            let (revised, chapter, range) = try ManuscriptComparison.restoring(operation, from: previousDraft, into: draft)
+            dismiss()
+            applyChange(revised, chapter, range)
+        } catch { failure = error.localizedDescription }
     }
 
     private func restore() {
@@ -213,12 +233,22 @@ struct ReviewThreadsView: View {
     let navigate: (ReviewThread) throws -> Void
 
     @State private var selected: UUID?
-    @State private var showResolved = false
+    @State private var reviewFilter: ReviewFilter = .open
+    @State private var selectedChapter: UUID?
+
+    private enum ReviewFilter: String, CaseIterable {
+        case open = "待处理"
+        case resolved = "已解决"
+        case all = "全部"
+    }
     @State private var message = ""
     @State private var failure: String?
 
     private var visible: [ReviewThread] {
-        (document.reviewThreads ?? []).filter { showResolved || !$0.resolved }
+        (document.reviewThreads ?? []).filter { thread in
+            let matchesStatus = reviewFilter == .all || thread.resolved == (reviewFilter == .resolved)
+            return matchesStatus && (selectedChapter == nil || chapterID(thread) == selectedChapter)
+        }
     }
 
     var body: some View {
@@ -226,14 +256,21 @@ struct ReviewThreadsView: View {
             HStack {
                 Text("批注").font(.headline)
                 Spacer()
-                Toggle("显示已解决", isOn: $showResolved).toggleStyle(.checkbox)
+                Picker("章节", selection: $selectedChapter) {
+                    Text("全稿").tag(nil as UUID?)
+                    ForEach(document.chapters) { Text($0.title).tag(Optional($0.id)) }
+                }.frame(maxWidth: 220)
+                Picker("状态", selection: $reviewFilter) {
+                    ForEach(ReviewFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented).frame(maxWidth: 190)
                 Button("关闭") { dismiss() }
             }
             HSplitView {
                 List(visible, selection: $selected) { thread in
                     VStack(alignment: .leading) {
                         Text(thread.excerpt.isEmpty ? "原文" : thread.excerpt).lineLimit(2)
-                        Text(thread.resolved ? "已解决" : "\(thread.messages.count) 条消息")
+                        Text((document.chapters.first { $0.id == chapterID(thread) }?.title ?? "位置待确认")
+                             + " · " + (thread.resolved ? "已解决" : "\(thread.messages.count) 条消息"))
                             .font(.caption).foregroundStyle(.secondary)
                     }.tag(thread.id)
                 }.frame(minWidth: 220)
@@ -286,6 +323,15 @@ struct ReviewThreadsView: View {
             }
             if let failure { Text(failure).foregroundStyle(.red) }
         }.padding(14).frame(minWidth: 620, minHeight: 440)
+        .onChange(of: selectedChapter) { _, _ in selected = nil }
+        .onChange(of: reviewFilter) { _, _ in selected = nil }
+    }
+
+    private func chapterID(_ thread: ReviewThread) -> UUID? {
+        if case .paragraph(let chapter) = thread.target { return chapter }
+        guard let (index, _) = try? ParagraphReviews.location(of: thread, in: document),
+              document.chapters.indices.contains(index) else { return nil }
+        return document.chapters[index].id
     }
 
     private func execute(_ action: () throws -> Void) {

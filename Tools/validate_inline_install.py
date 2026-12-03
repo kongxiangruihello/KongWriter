@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from xml.sax.saxutils import quoteattr
 import plistlib
+import socket
 import subprocess
 import sys
 import time
@@ -50,7 +51,17 @@ def main():
         binary = source / "Contents" / "MacOS" / "KongWriter"
         fixture = scratch / "serve"
         fixture.mkdir()
-        server = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=fixture))
+        disconnect = fixture / "disconnect"
+
+        class UpdateHandler(SimpleHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.endswith(".zip") and disconnect.exists():
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    self.close_connection = True
+                else:
+                    super().do_GET()
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), partial(UpdateHandler, directory=fixture))
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         origin = f"http://127.0.0.1:{server.server_port}"
@@ -103,6 +114,15 @@ def main():
         )
         run(signer, "--ed-key-file", secret, feed)
         run(signer, "--verify", "--ed-key-file", secret, feed)
+        home_receipt = scratch / "home-receipt"
+        with subprocess.Popen([binary, "--home-launch-test", home_receipt]) as home:
+            try:
+                wait_until(home_receipt.exists, timeout=30)
+                assert home_receipt.read_text() == "KongWriter home"
+            finally:
+                home.terminate()
+                home.wait(timeout=10)
+        print("The packaged app opened the writing home at launch.", flush=True)
         checkpoints = scratch / "checkpoints"
         with subprocess.Popen([binary, "--write-recovery-test", checkpoints]) as saved:
             wait_until(lambda: (checkpoints / "ready").exists(), timeout=15)
@@ -118,6 +138,16 @@ def main():
         procs = []
         relaunch = None
         try:
+            disconnect.touch()
+            dropped = subprocess.Popen([old_executable])
+            procs.append(dropped)
+            dropped.wait(timeout=60)
+            assert receipt.read_text().startswith("rejected: "), receipt.read_text()
+            assert version() == "5"
+            run("codesign", "--verify", "--deep", "--strict", old)
+            print("Disconnected transfer rejected; alpha.5 still installed.", flush=True)
+            disconnect.unlink()
+            receipt.unlink()
             asset.unlink()
             incomplete = subprocess.Popen([old_executable])
             procs.append(incomplete)

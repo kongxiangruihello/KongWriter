@@ -20,6 +20,7 @@ struct WriterUpdateSheet: View {
     @Environment(\.dismissWindow) private var dismissWindow
     @ObservedObject private var updater = InlineUpdater.shared
     @AppStorage("writerIncludePrereleases") private var includePrereleases = true
+    @AppStorage("writerPrepareUpdates") private var prepareUpdates = false
     @AppStorage("writerCheckUpdatesOnLaunch") private var automaticChecks = false
 
     var body: some View {
@@ -33,6 +34,8 @@ struct WriterUpdateSheet: View {
                 Text("预发行版（含稳定版）").tag(true)
             }.disabled(!updater.ready)
             Toggle("自动检查更新", isOn: $automaticChecks).disabled(!updater.ready)
+            Toggle("后台准备更新并在退出时安装", isOn: $prepareUpdates)
+                .disabled(!updater.ready || !automaticChecks)
             if updater.ready {
                 Text("发现新版本后，可在 KongWriter 中安装并重启。").foregroundStyle(.secondary)
             } else if let failure = updater.startupFailure {
@@ -41,12 +44,17 @@ struct WriterUpdateSheet: View {
                 Text("此构建尚未配置已签名的更新源。").foregroundStyle(.secondary)
             }
             HStack {
-                Button("检查更新…") { updater.check() }.disabled(!updater.canCheck)
+                if updater.canInstallPrepared {
+                    Button("立即安装并重新启动", action: updater.installPrepared)
+                    Button("退出时安装") { dismissWindow(id: Self.windowID) }
+                }
+                Button(updater.canRetry ? "重试" : "检查更新…") { updater.check() }.disabled(!updater.canCheck)
                 Spacer()
                 Button("关闭") { dismissWindow(id: Self.windowID) }
             }
         }
         .padding(18).frame(minWidth: 460)
+        .onChange(of: prepareUpdates) { _, enabled in updater.setAutomaticPreparation(enabled) }
         .onChange(of: automaticChecks) { _, enabled in updater.setAutomaticChecks(enabled) }
     }
 }

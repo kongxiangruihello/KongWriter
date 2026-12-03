@@ -1,0 +1,267 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+final class WriterWorkspace: ObservableObject {
+    struct Entry: Codable, Identifiable, Equatable {
+        var url: URL
+        var opened: Date?
+        var favorite = false
+        var chapter: UUID?
+        var caret = 0
+        var id: URL { url }
+        var name: String { url.deletingPathExtension().lastPathComponent }
+    }
+
+    static let shared = WriterWorkspace()
+    @Published private(set) var entries: [Entry]
+    private var activeFiles = Set<URL>()
+    private var pendingSave: Task<Void, Never>?
+    private var restored = false
+    private let defaults: UserDefaults
+    private static let entriesKey = "writerWorkspaceEntries"
+    private static let relaunchKey = "writerWorkspaceRelaunchFiles"
+    private static let importedRecentsKey = "writerWorkspaceImportedSystemRecents"
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        entries = defaults.data(forKey: Self.entriesKey)
+            .flatMap { try? JSONDecoder().decode([Entry].self, from: $0) } ?? []
+    }
+
+    func entry(for url: URL) -> Entry? {
+        entries.first { $0.url == normalized(url) }
+    }
+
+    func importSystemRecents() {
+        guard !defaults.bool(forKey: Self.importedRecentsKey) else { return }
+        defaults.set(true, forKey: Self.importedRecentsKey)
+        let anchor = (entries.compactMap(\.opened).min() ?? Date()).addingTimeInterval(-1)
+        for (index, item) in NSDocumentController.shared.recentDocumentURLs.prefix(60).enumerated() {
+            let url = normalized(item)
+            guard entry(for: url) == nil else { continue }
+            modify(url) { $0.opened = anchor.addingTimeInterval(-Double(index)) }
+        }
+        persist()
+    }
+
+    func opened(_ url: URL) {
+        let url = normalized(url)
+        guard activeFiles.insert(url).inserted else { return }
+        modify(url) { $0.opened = .now }
+        persist()
+    }
+
+    func closed(_ url: URL) { activeFiles.remove(normalized(url)) }
+
+    func toggleFavorite(_ url: URL) {
+        modify(normalized(url)) { $0.favorite.toggle() }
+        persist()
+    }
+
+    func clearRecent(_ url: URL) {
+        modify(normalized(url)) { $0.opened = nil }
+        persist()
+    }
+
+    func remember(_ url: URL, chapter: UUID, caret: Int) {
+        let url = normalized(url)
+        guard let index = entries.firstIndex(where: { $0.url == url }),
+              entries[index].chapter != chapter || entries[index].caret != caret else { return }
+        entries[index].chapter = chapter
+        entries[index].caret = caret
+        pendingSave?.cancel()
+        pendingSave = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            self?.persist()
+        }
+    }
+
+    func prepareForRelaunch() {
+        persist()
+        defaults.set(activeFiles.map(\.path).sorted(), forKey: Self.relaunchKey)
+    }
+
+    func restoreAfterUpdate() async {
+        guard !restored else { return }
+        restored = true
+        guard let paths = defaults.stringArray(forKey: Self.relaunchKey) else { return }
+        defaults.removeObject(forKey: Self.relaunchKey)
+        for path in paths {
+            let url = URL(fileURLWithPath: path)
+            if FileManager.default.fileExists(atPath: path) {
+                _ = try? await NSDocumentController.shared.openDocument(withContentsOf: url, display: true)
+            }
+        }
+    }
+
+    func persist() {
+        pendingSave?.cancel()
+        pendingSave = nil
+        let recent = entries.filter { $0.opened != nil }.sorted { ($0.opened ?? .distantPast) > ($1.opened ?? .distantPast) }
+        let retained = Set(recent.prefix(60).map(\.id)).union(activeFiles)
+        let saved = entries.filter { $0.favorite || retained.contains($0.id) }
+        if saved != entries { entries = saved }
+        if let data = try? JSONEncoder().encode(entries) { defaults.set(data, forKey: Self.entriesKey) }
+    }
+
+    private func normalized(_ url: URL) -> URL { url.standardizedFileURL.resolvingSymlinksInPath() }
+
+    private func modify(_ url: URL, change: (inout Entry) -> Void) {
+        if let index = entries.firstIndex(where: { $0.url == url }) {
+            change(&entries[index])
+        } else {
+            var entry = Entry(url: url)
+            change(&entry)
+            entries.append(entry)
+        }
+    }
+}
+
+struct WriterHome: View {
+    static let windowID = "writer-home"
+    @ObservedObject private var workspace = WriterWorkspace.shared
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.newDocument) private var newDocument
+    @Environment(\.openDocument) private var openDocument
+    @State private var query = ""
+    @State private var failure = ""
+    @State private var checkpoints: [RecoveryCheckpoint.Entry] = []
+
+    private var filtered: [WriterWorkspace.Entry] {
+        workspace.entries.filter { query.isEmpty || $0.name.localizedStandardContains(query) || $0.url.path.localizedStandardContains(query) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .center, spacing: 14) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 56, height: 56)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("KongWriter").font(.largeTitle.weight(.semibold))
+                    Text("文稿工作台").foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(action: chooseDocument) {
+                    Label("打开文稿…", systemImage: "folder")
+                }
+                Button { newDocument(DraftDocument()) } label: {
+                    Label("新建文稿", systemImage: "plus")
+                }.buttonStyle(.borderedProminent)
+            }
+            TextField("查找收藏或最近文稿", text: $query).textFieldStyle(.roundedBorder)
+            List {
+                Section("收藏") {
+                    let favorites = filtered.filter(\.favorite).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                    if favorites.isEmpty { Text("在文稿右侧点击星标，即可添加收藏。").foregroundStyle(.secondary) }
+                    ForEach(favorites) { entry in row(entry, isRecent: false) }
+                }
+                Section("最近打开") {
+                    let recent = filtered.filter { $0.opened != nil }.sorted { ($0.opened ?? .distantPast) > ($1.opened ?? .distantPast) }
+                    if recent.isEmpty { Text("暂无最近文稿").foregroundStyle(.secondary) }
+                    ForEach(recent) { entry in row(entry, isRecent: true) }
+                }
+                if !checkpoints.isEmpty {
+                    Section("文稿检查点") {
+                        ForEach(checkpoints) { entry in
+                            Button {
+                                do {
+                                    var copy = try RecoveryCheckpoint.load(entry.id)
+                                    copy.manuscriptID = UUID()
+                                    try FootnoteAnchors.migrate(&copy)
+                                    let restored = copy
+                                    newDocument(restored)
+                                } catch { failure = error.localizedDescription }
+                            } label: {
+                                HStack {
+                                    Label(entry.name, systemImage: "clock.arrow.circlepath")
+                                    Spacer()
+                                    Text(entry.recordedAt.formatted(date: .abbreviated, time: .shortened))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }.buttonStyle(.plain).help("以新文稿窗口打开恢复副本")
+                        }
+                    }
+                }
+            }.listStyle(.inset)
+            HStack {
+                if !failure.isEmpty { Text(failure).foregroundStyle(.red).lineLimit(2) }
+                Spacer()
+                Button("收藏文件…", action: chooseFavorite)
+                Button("软件更新…") { openWindow(id: WriterUpdateSheet.windowID) }
+            }
+        }
+        .padding(24).frame(minWidth: 680, minHeight: 470)
+        .task {
+            workspace.importSystemRecents()
+            refreshCheckpoints()
+            let arguments = CommandLine.arguments
+            if arguments.count == 3, arguments[1] == "--home-launch-test" {
+                try? Data("KongWriter home".utf8).write(to: URL(fileURLWithPath: arguments[2]), options: .atomic)
+            }
+        }
+    }
+
+    private func refreshCheckpoints() { checkpoints = (try? RecoveryCheckpoint.entries()) ?? [] }
+
+    private func chooseFavorite() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = DraftDocument.readableContentTypes
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls where workspace.entry(for: url)?.favorite != true {
+            workspace.toggleFavorite(url)
+        }
+    }
+
+    private func chooseDocument() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = DraftDocument.readableContentTypes
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        open(url)
+    }
+
+    private func open(_ url: URL) {
+        failure = ""
+        Task { @MainActor in
+            do { try await openDocument(at: url) }
+            catch { failure = "无法打开《\(url.lastPathComponent)》：\(error.localizedDescription)" }
+        }
+    }
+
+    private func row(_ entry: WriterWorkspace.Entry, isRecent: Bool) -> some View {
+        HStack {
+            Button {
+                open(entry.url)
+            } label: {
+                Label {
+                    VStack(alignment: .leading) {
+                        Text(entry.name)
+                        Text(entry.url.deletingLastPathComponent().path).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                } icon: { Image(systemName: "doc.text").foregroundStyle(Color.accentColor) }
+            }.buttonStyle(.plain)
+            Spacer()
+            if isRecent, let date = entry.opened {
+                Text(date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+            }
+            Button { workspace.toggleFavorite(entry.url) } label: {
+                Image(systemName: entry.favorite ? "star.fill" : "star")
+                    .foregroundStyle(entry.favorite ? Color.orange : Color.secondary)
+            }.buttonStyle(.borderless).help(entry.favorite ? "取消收藏" : "添加收藏")
+        }.contextMenu {
+            Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([entry.url]) }
+            if isRecent { Button("从最近打开移除") { workspace.clearRecent(entry.url) } }
+        }
+    }
+}
+
+struct WriterHomeCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
+    var body: some Commands {
+        CommandGroup(after: .newItem) {
+            Button("文稿首页") { openWindow(id: WriterHome.windowID) }
+                .keyboardShortcut("0", modifiers: [.command, .shift])
+        }
+    }
+}

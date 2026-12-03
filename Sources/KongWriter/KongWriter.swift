@@ -75,6 +75,7 @@ struct KongWriterLauncher {
         try transferSmokeTest()
         try manuscriptSmokeTest()
         try ReviewVerification.run()
+        try WorkspaceVerification.run()
         let composition = WriterTextView(usingTextLayoutManager: true)
         composition.string = "《論語》"
         composition.setSelectedRange(NSRange(location: (composition.string as NSString).length, length: 0))
@@ -85,7 +86,14 @@ struct KongWriterLauncher {
         guard !composition.hasMarkedText(), composition.string == "《論語》中" else {
             throw CocoaError(.fileWriteUnknown)
         }
-        print("AppKit marked-text composition and commit passed.")
+        composition.insertText("，𠮷。e\u{301}", replacementRange: explicit)
+        guard composition.string == "《論語》中，𠮷。e\u{301}" else { throw CocoaError(.fileWriteUnknown) }
+        composition.setSelectedRange(NSRange(location: 0, length: 0))
+        composition.setMarkedText("jing", selectedRange: NSRange(location: 4, length: 0), replacementRange: explicit)
+        guard composition.hasMarkedText() else { throw CocoaError(.fileWriteUnknown) }
+        composition.insertText("經", replacementRange: explicit)
+        guard composition.string == "經《論語》中，𠮷。e\u{301}" else { throw CocoaError(.fileWriteUnknown) }
+        print("AppKit marked text and Unicode composition passed.")
         print("AppKit editor and RTF round trip passed: Chinese, Unicode and bold selection.")
     }
     @MainActor
@@ -233,11 +241,15 @@ struct KongWriterApp: App {
     init() { InlineUpdater.shared.startIfConfigured() }
 
     var body: some Scene {
+        Window("KongWriter", id: WriterHome.windowID) {
+            WriterHome()
+        }.defaultSize(width: 780, height: 530)
         DocumentGroup(newDocument: DraftDocument()) { file in
             DraftWindow(document: file.$document, fileURL: file.fileURL)
         }
         .commands {
             WriterUpdateCommands()
+            WriterHomeCommands()
             CommandMenu("格式") {
                 Button("粗体") {
                     NSApp.sendAction(#selector(WriterTextView.toggleWriterBold(_:)), to: nil, from: nil)

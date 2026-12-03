@@ -23,11 +23,17 @@ struct ManuscriptChange: Identifiable {
         }
     }
 
+    enum Restore {
+        case paragraphs(oldChapter: UUID, old: Range<Int>, chapter: UUID, current: Range<Int>)
+        case note(old: UUID, current: UUID)
+    }
+
     var id = UUID()
     let kind: Kind
     let location: String
     let before: String?
     let after: String?
+    var restore: Restore?
 }
 
 @MainActor
@@ -152,9 +158,11 @@ enum ManuscriptComparison {
                 if !oldBlock.isEmpty || !newBlock.isEmpty {
                     let kind: ManuscriptChange.Kind = oldBlock.isEmpty ? .bodyAdded : (newBlock.isEmpty ? .bodyRemoved : .bodyEdited)
                     let address = kind == .bodyRemoved ? "旧稿第 \(x + 1) 段" : "新稿第 \(y + 1) 段"
-                    result.append(change(kind, at: last.title + " · " + address,
-                                         before: oldBlock.isEmpty ? nil : oldBlock.joined(separator: "\n\n"),
-                                         after: newBlock.isEmpty ? nil : newBlock.joined(separator: "\n\n")))
+                    var row = change(kind, at: last.title + " · " + address,
+                                     before: oldBlock.isEmpty ? nil : oldBlock.joined(separator: "\n\n"),
+                                     after: newBlock.isEmpty ? nil : newBlock.joined(separator: "\n\n"))
+                    row.restore = .paragraphs(oldChapter: first.id, old: x..<left, chapter: last.id, current: y..<right)
+                    result.append(row)
                     if oldBlock.count == newBlock.count {
                         for k in 0..<oldBlock.count { pairs[x + k] = y + k }
                     }
@@ -231,7 +239,9 @@ enum ManuscriptComparison {
             let sameText = note.text == other.text
             let sameAnchor = sameReference(note, other)
             if !sameText {
-                result.append(change(.noteEdited, at: new.label(other), before: note.text, after: other.text))
+                var row = change(.noteEdited, at: new.label(other), before: note.text, after: other.text)
+                row.restore = .note(old: note.id, current: other.id)
+                result.append(row)
             }
             if !sameAnchor {
                 result.append(change(.noteMoved, at: new.label(other), before: old.label(note), after: new.label(other)))
@@ -244,6 +254,68 @@ enum ManuscriptComparison {
             result.append(change(.noteAdded, at: new.label(other), after: other.text))
         }
         return result
+    }
+
+    static func restoring(_ operation: ManuscriptChange.Restore, from previous: DraftDocument,
+                          into current: DraftDocument) throws -> (DraftDocument, UUID?, NSRange?) {
+        var result = current
+        let unavailable = WordTransferError.incompatible("这处差异的原文无法定位，请重新对照。")
+        switch operation {
+        case .paragraphs(let oldID, let oldRange, let chapter, let range):
+            guard let source = previous.chapters.first(where: { $0.id == oldID }),
+                  let index = result.chapters.firstIndex(where: { $0.id == chapter }) else { throw unavailable }
+            let oldText = try source.attributedText()
+            let currentText = NSMutableAttributedString(attributedString: try result.chapters[index].attributedText())
+            guard let sourceSpan = paragraphSpan(oldRange, in: oldText.string),
+                  let affected = paragraphSpan(range, in: currentText.string) else { throw unavailable }
+            let replacement = NSMutableAttributedString(attributedString: oldText.attributedSubstring(from: sourceSpan))
+            if replacement.length > 0 {
+                replacement.removeAttribute(.reviewThreads, range: NSRange(location: 0, length: replacement.length))
+                let anchored = Set(FootnoteAnchors.locations(in: replacement).map { $0.0 })
+                var known = Set(result.notes.map(\.id))
+                var number = (result.notes.map(\.number).max() ?? 0) + 1
+                for var note in previous.notes where anchored.contains(note.id) && known.insert(note.id).inserted {
+                    note.number = number
+                    if !result.sources.contains(where: { $0.id == note.sourceID }) { note.sourceID = nil }
+                    result.notes.append(note)
+                    number += 1
+                }
+                guard anchored.isSubset(of: known) else { throw unavailable }
+                if NSMaxRange(affected) < currentText.length && replacement.string.last?.isNewline != true {
+                    replacement.append(NSAttributedString(string: "\n"))
+                }
+                if affected.length == 0 && affected.location == currentText.length,
+                   currentText.length > 0 && currentText.string.last?.isNewline != true {
+                    replacement.insert(NSAttributedString(string: "\n"), at: 0)
+                }
+            }
+            currentText.replaceCharacters(in: affected, with: replacement)
+            try result.chapters[index].update(from: currentText)
+            return (result, chapter, NSRange(location: affected.location, length: replacement.length))
+        case .note(let previousID, let currentID):
+            guard let oldNote = previous.notes.first(where: { $0.id == previousID }),
+                  let index = result.notes.firstIndex(where: { $0.id == currentID }) else { throw unavailable }
+            result.notes[index].text = oldNote.text
+            result.notes[index].sourceURL = oldNote.sourceURL
+            result.notes[index].sourceLinks = oldNote.sourceLinks
+            result.notes[index].sourceID = result.sources.contains(where: { $0.id == oldNote.sourceID }) ? oldNote.sourceID : nil
+            for chapter in result.chapters {
+                if let location = FootnoteAnchors.locations(in: try chapter.attributedText()).first(where: { $0.0 == currentID }) {
+                    return (result, chapter.id, location.1)
+                }
+            }
+            return (result, nil, nil)
+        }
+    }
+
+    private static func paragraphSpan(_ indices: Range<Int>, in string: String) -> NSRange? {
+        let text = string as NSString
+        var offsets = [0]
+        while let last = offsets.last, last < text.length {
+            offsets.append(NSMaxRange(text.paragraphRange(for: NSRange(location: last, length: 0))))
+        }
+        guard indices.lowerBound >= 0, indices.upperBound < offsets.count else { return nil }
+        return NSRange(location: offsets[indices.lowerBound], length: offsets[indices.upperBound] - offsets[indices.lowerBound])
     }
 
     private static func chapters(from old: [Chapter], to new: [Chapter]) -> [Int: Int] {

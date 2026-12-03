@@ -7,18 +7,25 @@ import SwiftUI
 enum PageComposer {
     private static let paper = CGRect(x: 0, y: 0, width: 595.28, height: 841.89)
 
-    static func pdf(for document: DraftDocument) throws -> Data {
-        let numbers = FootnoteAnchors.numbers(for: document)
-        let printableNotes = document.notes.compactMap { note -> WriterNote? in
-            guard let number = numbers[note.id] else { return nil }
-            var entry = note
-            entry.number = number
-            return entry
+    static func pdf(for source: DraftDocument) throws -> Data {
+        var document = source
+        if document.includeContentsInPDF == true, document.chapters.contains(where: { $0.isGeneratedContents != true }) {
+            document.chapters.removeAll { $0.isGeneratedContents == true }
         }
-        let supportsSections = document.chapters.contains { $0.restartPageNumber != nil }
+        let numbers = FootnoteAnchors.numbers(for: document)
+        func notes(numbered numbers: [UUID: Int]) -> [WriterNote] {
+            document.notes.compactMap { note in
+                guard let number = numbers[note.id] else { return nil }
+                var entry = note
+                entry.number = number
+                return entry
+            }
+        }
+        let restartNotes = document.restartFootnotesByChapter == true
+        let supportsSections = restartNotes || document.chapters.contains { $0.restartPageNumber != nil }
         let includeContents = document.includeContentsInPDF ?? false
         if !supportsSections && !includeContents {
-            return try render(FootnoteAnchors.printable(document.compiledText(), numbers: numbers), notes: printableNotes, margin: CGFloat(document.margin), firstPage: 1).data
+            return try render(FootnoteAnchors.printable(document.compiledText(), numbers: numbers), notes: notes(numbered: numbers), margin: CGFloat(document.margin), firstPage: 1).data
         }
 
         let output = PDFDocument()
@@ -39,9 +46,11 @@ enum PageComposer {
         for chapter in document.chapters {
             let title = chapter.title.trimmingCharacters(in: .whitespacesAndNewlines)
             let text = NSMutableAttributedString(string: title + "\n", attributes: WriterParagraphStyle.heading1.attributes())
-            text.append(try FootnoteAnchors.printable(chapter.attributedText(), numbers: numbers))
+            let contents = try chapter.attributedText()
+            let chapterNumbers = restartNotes ? FootnoteAnchors.numbers(in: contents) : numbers
+            text.append(FootnoteAnchors.printable(contents, numbers: chapterNumbers))
             let startPage = chapter.restartPageNumber ?? nextPage
-            let rendered = try render(text, notes: printableNotes, margin: margin, firstPage: startPage)
+            let rendered = try render(text, notes: notes(numbered: chapterNumbers), margin: margin, firstPage: startPage)
             let value = text.string as NSString
             var location = 0
             while location < text.length {
