@@ -53,3 +53,40 @@ enum SourceVerification {
         print("Source format encoding, safe markup preview and headings passed.")
     }
 }
+
+
+@MainActor
+enum SourceWindowVerification {
+    static func run(in directory: URL) async {
+        let receipt = directory.appendingPathComponent("source-windows.txt")
+        do {
+            try await Task.sleep(for: .milliseconds(350))
+            var results: [String] = []
+            for kind in WriterSourceKind.allCases {
+                log("Creating " + kind.rawValue)
+                let created = KongWriterSourceDocument.create(kind)
+                log("Created native document " + kind.rawValue)
+                try await Task.sleep(for: .milliseconds(300))
+                let createdKind = try created.verifyVisibleEditor()
+                results.append("new-" + createdKind.rawValue)
+                created.close()
+
+                let url = directory.appendingPathComponent("sample." + kind.suffix)
+                log("Opening " + kind.rawValue)
+                let opened = try KongWriterSourceDocument.open(url, as: kind)
+                log("Opened native document " + kind.rawValue)
+                try await Task.sleep(for: .milliseconds(300))
+                let openedKind = try opened.verifyVisibleEditor()
+                results.append("open-" + openedKind.rawValue)
+                opened.close()
+            }
+            try Data(results.joined(separator: "\n").utf8).write(to: receipt, options: .atomic)
+        } catch {
+            try? Data(error.localizedDescription.utf8).write(to: receipt, options: .atomic)
+        }
+    }
+
+    private static func log(_ message: String) {
+        FileHandle.standardError.write(Data((message + "\n").utf8))
+    }
+}

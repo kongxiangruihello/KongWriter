@@ -46,30 +46,6 @@ struct KongWriterLauncher {
             print("Signed-feed configuration accepted and Sparkle updater started from the app bundle.")
             return
         }
-        if arguments.count == 3, arguments.first == "--source-window-test" {
-            let request = arguments[1]
-            let receipt = URL(fileURLWithPath: arguments[2])
-            let application = NSApplication.shared
-            application.setActivationPolicy(.regular)
-            FileHandle.standardError.write(Data("Source window request: \(request)\n".utf8))
-            application.finishLaunching()
-            do {
-                let document: KongWriterSourceDocument
-                if request.hasPrefix("new-"), let kind = WriterSourceKind(rawValue: String(request.dropFirst(4))) {
-                    document = KongWriterSourceDocument.create(kind)
-                } else {
-                    let url = URL(fileURLWithPath: request)
-                    guard let kind = KongWriterSourceDocument.kind(for: url) else { throw CocoaError(.fileReadUnknown) }
-                    document = try KongWriterSourceDocument.open(url, as: kind)
-                }
-                RunLoop.current.run(until: Date().addingTimeInterval(0.5))
-                let kind = try document.verifyVisibleEditor()
-                try Data(kind.rawValue.utf8).write(to: receipt, options: .atomic)
-            } catch {
-                try Data(error.localizedDescription.utf8).write(to: receipt, options: .atomic)
-            }
-            return
-        }
         if arguments.first == "--smoke-test" {
             _ = NSApplication.shared
             try smokeTest()

@@ -49,6 +49,25 @@ def main():
         run("ditto", "-x", "-k", root / "dist" / "KongWriter-development.zip", base)
         source = base / "KongWriter.app"
         binary = source / "Contents" / "MacOS" / "KongWriter"
+        home_receipt = scratch / "home-receipt"
+        source_receipt = scratch / "source-windows.txt"
+        source_windows = {"txt": "plain", "md": "markdown", "html": "html"}
+        expected = []
+        for suffix, kind in source_windows.items():
+            (scratch / f"sample.{suffix}").write_text("KongWriter 《論語》𠮷", encoding="utf-8")
+            expected += [f"new-{kind}", f"open-{kind}"]
+        with subprocess.Popen([binary, "--home-launch-test", home_receipt, scratch]) as home:
+            try:
+                wait_until(home_receipt.exists, timeout=30)
+                assert home_receipt.read_text() == "KongWriter home"
+                print("The packaged app opened the writing home at launch.", flush=True)
+                wait_until(source_receipt.exists, timeout=35)
+                actual = source_receipt.read_text().splitlines()
+                assert actual == expected, f"Source windows: {actual}"
+            finally:
+                home.terminate()
+                home.wait(timeout=10)
+        print("The packaged app created and opened TXT, Markdown, and HTML in their source editor.", flush=True)
         fixture = scratch / "serve"
         fixture.mkdir()
         disconnect = fixture / "disconnect"
@@ -114,26 +133,6 @@ def main():
         )
         run(signer, "--ed-key-file", secret, feed)
         run(signer, "--verify", "--ed-key-file", secret, feed)
-        home_receipt = scratch / "home-receipt"
-        with subprocess.Popen([binary, "--home-launch-test", home_receipt]) as home:
-            try:
-                wait_until(home_receipt.exists, timeout=30)
-                assert home_receipt.read_text() == "KongWriter home"
-            finally:
-                home.terminate()
-                home.wait(timeout=10)
-        print("The packaged app opened the writing home at launch.", flush=True)
-        source_windows = {"txt": "plain", "md": "markdown", "html": "html"}
-        for suffix, kind in source_windows.items():
-            example = scratch / f"sample.{suffix}"
-            example.write_text("KongWriter 《論語》𠮷", encoding="utf-8")
-            for request in [f"new-{kind}", example]:
-                source_receipt = scratch / "source-window"
-                run(binary, "--source-window-test", request, source_receipt, timeout=25)
-                actual = source_receipt.read_text()
-                assert actual == kind, f"Source request {request}: expected {kind}, got {actual}"
-                source_receipt.unlink()
-        print("The packaged app created and opened TXT, Markdown, and HTML in their source editor.", flush=True)
         checkpoints = scratch / "checkpoints"
         with subprocess.Popen([binary, "--write-recovery-test", checkpoints]) as saved:
             wait_until(lambda: (checkpoints / "ready").exists(), timeout=15)
