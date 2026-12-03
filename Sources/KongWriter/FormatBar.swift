@@ -158,7 +158,7 @@ private struct FormatColorMenu: View {
     let title: String
     let symbol: String
     @Binding var selection: Color
-    let apply: (Color) -> Void
+    let apply: @MainActor (Color) -> Void
     @State private var showPicker = false
 
     private let palette: [(String, Color)] = [
@@ -182,8 +182,9 @@ private struct FormatColorMenu: View {
         .help(title)
         .accessibilityLabel(title)
         .popover(isPresented: $showPicker) {
-            ColorPicker(title, selection: Binding(get: { selection }, set: choose), supportsOpacity: false)
+            ColorPicker(title, selection: $selection, supportsOpacity: false)
                 .padding(10)
+                .onChange(of: selection) { apply(selection) }
         }
     }
 
