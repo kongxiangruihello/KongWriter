@@ -263,15 +263,6 @@ struct KongWriterApp: App {
                 .keyboardShortcut("i")
             }
         }
-        DocumentGroup(newDocument: MarkdownSourceDocument()) { file in
-            SourceEditor(document: file.$document.source, kind: .markdown, fileURL: file.fileURL)
-        }
-        DocumentGroup(newDocument: HTMLSourceDocument()) { file in
-            SourceEditor(document: file.$document.source, kind: .html, fileURL: file.fileURL)
-        }
-        DocumentGroup(newDocument: PlainSourceDocument()) { file in
-            SourceEditor(document: file.$document.source, kind: .plain, fileURL: file.fileURL)
-        }
         Window("KongWriter 软件更新", id: WriterUpdateSheet.windowID) {
             WriterUpdateSheet()
         }.defaultPosition(.center)

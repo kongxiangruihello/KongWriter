@@ -51,18 +51,21 @@
         </dict>
         <dict>
             <key>CFBundleTypeName</key><string>Markdown</string>
+            <key>NSDocumentClass</key><string>KongWriterSourceDocument</string>
             <key>CFBundleTypeRole</key><string>Editor</string>
             <key>LSHandlerRank</key><string>Alternate</string>
             <key>LSItemContentTypes</key><array><string>net.daringfireball.markdown</string></array>
         </dict>
         <dict>
             <key>CFBundleTypeName</key><string>HTML</string>
+            <key>NSDocumentClass</key><string>KongWriterSourceDocument</string>
             <key>CFBundleTypeRole</key><string>Editor</string>
             <key>LSHandlerRank</key><string>Alternate</string>
             <key>LSItemContentTypes</key><array><string>public.html</string></array>
         </dict>
         <dict>
             <key>CFBundleTypeName</key><string>Plain Text</string>
+            <key>NSDocumentClass</key><string>KongWriterSourceDocument</string>
             <key>CFBundleTypeRole</key><string>Editor</string>
             <key>LSHandlerRank</key><string>Alternate</string>
             <key>LSItemContentTypes</key><array><string>public.plain-text</string></array>

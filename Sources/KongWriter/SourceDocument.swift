@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
@@ -52,36 +53,102 @@ enum WriterSourceKind: String, CaseIterable, Identifiable, Sendable {
     static let openTypes = DraftDocument.readableContentTypes + [.writerMarkdown, .html, .plainText]
 }
 
-struct PlainSourceDocument: FileDocument, Sendable {
-    static let readableContentTypes: [UTType] = [.plainText]
-    var source = SourceFile(.plain)
+@MainActor
+@objc(KongWriterSourceDocument)
+final class KongWriterSourceDocument: NSDocument {
+    private let model = SourceWindowModel()
 
-    init() {}
-    init(configuration: ReadConfiguration) throws { source = try SourceFile(configuration.file) }
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        try source.write(existing: configuration.existingFile)
+    override class var autosavesInPlace: Bool { true }
+    override class var readableTypes: [String] { WriterSourceKind.allCases.map { $0.type.identifier } }
+    override class var writableTypes: [String] { readableTypes }
+
+    override var fileURL: URL? {
+        didSet { model.url = fileURL }
+    }
+
+    static func kind(for filename: URL) -> WriterSourceKind? {
+        switch filename.pathExtension.lowercased() {
+        case "txt": .plain
+        case "md", "markdown": .markdown
+        case "html", "htm": .html
+        default: nil
+        }
+    }
+
+    static func create(_ kind: WriterSourceKind) {
+        let document = KongWriterSourceDocument()
+        document.model.kind = kind
+        document.model.source = SourceFile(kind)
+        document.fileType = kind.type.identifier
+        document.showInEditor()
+    }
+
+    static func open(_ url: URL, as kind: WriterSourceKind) throws {
+        let canonical = url.standardizedFileURL.resolvingSymlinksInPath()
+        let controller = NSDocumentController.shared
+        if let active = controller.document(for: canonical) {
+            active.showWindows()
+            return
+        }
+        let document = KongWriterSourceDocument()
+        document.fileType = kind.type.identifier
+        try document.read(from: canonical, ofType: kind.type.identifier)
+        document.fileURL = canonical
+        document.showInEditor()
+        controller.noteNewRecentDocumentURL(canonical)
+    }
+
+    private func showInEditor() {
+        NSDocumentController.shared.addDocument(self)
+        makeWindowControllers()
+        showWindows()
+    }
+
+    override func read(from data: Data, ofType typeName: String) throws {
+        let kind = WriterSourceKind.allCases.first { $0.type.identifier == typeName }
+            ?? fileURL.flatMap(Self.kind(for:)) ?? .plain
+        model.source = try SourceFile(FileWrapper(regularFileWithContents: data))
+        model.kind = kind
+    }
+
+    override func data(ofType typeName: String) throws -> Data {
+        let diskFile: FileWrapper?
+        if let fileURL, FileManager.default.fileExists(atPath: fileURL.path) {
+            diskFile = FileWrapper(regularFileWithContents: try ManuscriptVersions.read(fileURL, limit: SourceBytes.limit))
+        } else { diskFile = nil }
+        guard let data = try model.source.write(existing: diskFile).regularFileContents else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        return data
+    }
+
+    override func makeWindowControllers() {
+        let view = SourceDocumentWindow(model: model) { [weak self] source in
+            self?.model.source = source
+            self?.updateChangeCount(.changeDone)
+        }
+        let window = NSWindow(contentViewController: NSHostingController(rootView: view))
+        window.styleMask.insert([.titled, .closable, .miniaturizable, .resizable])
+        window.setContentSize(NSSize(width: 880, height: 580))
+        window.minSize = NSSize(width: 570, height: 420)
+        window.center()
+        addWindowController(NSWindowController(window: window))
     }
 }
 
-struct MarkdownSourceDocument: FileDocument, Sendable {
-    static let readableContentTypes: [UTType] = [.writerMarkdown]
-    var source = SourceFile(.markdown)
-
-    init() {}
-    init(configuration: ReadConfiguration) throws { source = try SourceFile(configuration.file) }
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        try source.write(existing: configuration.existingFile)
-    }
+@MainActor
+private final class SourceWindowModel: ObservableObject {
+    @Published var source = SourceFile(.plain)
+    @Published var kind = WriterSourceKind.plain
+    @Published var url: URL?
 }
 
-struct HTMLSourceDocument: FileDocument, Sendable {
-    static let readableContentTypes: [UTType] = [.html]
-    var source = SourceFile(.html)
+private struct SourceDocumentWindow: View {
+    @ObservedObject var model: SourceWindowModel
+    let edit: (SourceFile) -> Void
 
-    init() {}
-    init(configuration: ReadConfiguration) throws { source = try SourceFile(configuration.file) }
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        try source.write(existing: configuration.existingFile)
+    var body: some View {
+        SourceEditor(document: Binding(get: { model.source }, set: edit), kind: model.kind, fileURL: model.url)
     }
 }
 

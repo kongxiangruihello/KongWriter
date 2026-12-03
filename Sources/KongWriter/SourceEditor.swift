@@ -116,6 +116,7 @@ struct SourceEditor: View {
         guard let fileURL else { originalChanged = false; return }
         let data = try? ManuscriptVersions.read(fileURL, limit: SourceBytes.limit)
         originalChanged = data.map { !document.saveBaseline.accepts($0) } ?? true
+        document.saveBaseline.markExternalChange(originalChanged)
     }
 
     private func saveCopy() {

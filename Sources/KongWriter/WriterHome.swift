@@ -261,12 +261,16 @@ struct WriterHome: View {
                 try? await Task.sleep(for: .milliseconds(550))
                 let output = URL(fileURLWithPath: arguments[3])
                 switch arguments[2] {
-                case "new-plain": newDocument(PlainSourceDocument())
-                case "new-markdown": newDocument(MarkdownSourceDocument())
-                case "new-html": newDocument(HTMLSourceDocument())
+                case "new-plain": KongWriterSourceDocument.create(.plain)
+                case "new-markdown": KongWriterSourceDocument.create(.markdown)
+                case "new-html": KongWriterSourceDocument.create(.html)
                 default:
-                    do { try await openDocument(at: URL(fileURLWithPath: arguments[2])) }
-                    catch { try? Data(error.localizedDescription.utf8).write(to: output, options: .atomic) }
+                    do {
+                        let url = URL(fileURLWithPath: arguments[2])
+                        if let kind = KongWriterSourceDocument.kind(for: url) {
+                            try KongWriterSourceDocument.open(url, as: kind)
+                        } else { try await openDocument(at: url) }
+                    } catch { try? Data(error.localizedDescription.utf8).write(to: output, options: .atomic) }
                 }
             }
         }
@@ -322,8 +326,11 @@ struct WriterHome: View {
     private func open(_ url: URL) {
         failure = ""
         Task { @MainActor in
-            do { try await openDocument(at: url) }
-            catch { failure = "无法打开《\(url.lastPathComponent)》：\(error.localizedDescription)" }
+            do {
+                if let kind = KongWriterSourceDocument.kind(for: url) {
+                    try KongWriterSourceDocument.open(url, as: kind)
+                } else { try await openDocument(at: url) }
+            } catch { failure = "无法打开《\(url.lastPathComponent)》：\(error.localizedDescription)" }
         }
     }
 
@@ -371,11 +378,9 @@ struct WriterHomeCommands: Commands {
 
 
 struct SourceNewButtons: View {
-    @Environment(\.newDocument) private var newDocument
-
     var body: some View {
-        Button("纯文本（.txt）") { newDocument(PlainSourceDocument()) }
-        Button("Markdown（.md）") { newDocument(MarkdownSourceDocument()) }
-        Button("HTML（.html）") { newDocument(HTMLSourceDocument()) }
+        Button("纯文本（.txt）") { KongWriterSourceDocument.create(.plain) }
+        Button("Markdown（.md）") { KongWriterSourceDocument.create(.markdown) }
+        Button("HTML（.html）") { KongWriterSourceDocument.create(.html) }
     }
 }

@@ -16,6 +16,18 @@ enum SourceVerification {
             throw CocoaError(.fileReadCorruptFile)
         } catch let error as CocoaError where error.code == .fileReadInapplicableStringEncoding {}
 
+        let original = FileWrapper(regularFileWithContents: Data(text.utf8))
+        var draft = try SourceFile(original)
+        draft.text += "新内容"
+        guard try draft.write(existing: original).regularFileContents == Data(draft.text.utf8) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        do {
+            let changed = FileWrapper(regularFileWithContents: Data("外部改动".utf8))
+            _ = try draft.write(existing: changed)
+            throw CocoaError(.fileWriteUnknown)
+        } catch WordTransferError.incompatible {}
+
         let markdown = "# 論語\n\n**經學** [出處](https://example.com)\n\n| 甲 | 乙 |\n|---|---|\n| 1 | 2 |"
         let parsed = SourceMarkup.blocks(markdown, kind: .markdown)
         guard parsed.first?.style == .heading(1), parsed.last?.style == .table,
