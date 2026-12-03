@@ -46,8 +46,12 @@ enum RecoveryCheckpoint {
         pending[id] = nil
     }
 
-    static func entries() throws -> [Entry] {
+    static func flushAll() throws {
         for id in Array(pending.keys) { try flush(id) }
+    }
+
+    static func entries() throws -> [Entry] {
+        try flushAll()
         let files = try FileManager.default.contentsOfDirectory(at: directory(), includingPropertiesForKeys: [.fileSizeKey])
         var entries = files.filter { $0.pathExtension == "json" }.compactMap { url -> Entry? in
             guard let record = try? readRecord(url) else { return nil }
