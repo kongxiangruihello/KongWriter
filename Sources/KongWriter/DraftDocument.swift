@@ -23,6 +23,7 @@ struct WriterChapter: Codable, Equatable, Identifiable, Sendable {
     var memo: String?
     var pageLayout: WriterPageLayout?
     var referenceAnchors: [HeadingReferenceAnchor]?
+    var containsCrossReferences: Bool?
     var isGeneratedContents: Bool?
     var reviewAnchors: [ReviewAnchorSpan]?
 
@@ -75,6 +76,11 @@ struct WriterChapter: Codable, Equatable, Identifiable, Sendable {
             }
         }
         referenceAnchors = referenceSpans.isEmpty ? nil : referenceSpans
+        var references = false
+        text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, _, stop in
+            if ManuscriptReferences.id(from: value) != nil { references = true; stop.pointee = true }
+        }
+        containsCrossReferences = references ? true : nil
         rtf = serialized
         styles = semanticSpans
         reviewAnchors = anchors.isEmpty ? nil : anchors
@@ -176,7 +182,7 @@ struct DraftDocument: FileDocument, Codable, Equatable, Sendable {
             guard chapters.count == 1, chapters[0].styles.isEmpty, notes.isEmpty, sources.isEmpty,
                   reviewThreads?.isEmpty != false, restartFootnotesByChapter != true, pageLayout == nil,
                   chapters[0].pageLayout == nil, chapters[0].progress == nil, chapters[0].memo?.isEmpty != false,
-                  chapters[0].referenceAnchors?.isEmpty != false else {
+                  chapters[0].referenceAnchors?.isEmpty != false, chapters[0].containsCrossReferences != true else {
                 throw WordTransferError.incompatible("此稿包含章节、语义样式或学术资料。请保存为 KongWriter 文稿。")
             }
             data = chapters[0].rtf

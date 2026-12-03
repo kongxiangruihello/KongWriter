@@ -126,3 +126,65 @@ struct FormatBar: View {
         }.help(title).accessibilityLabel(title)
     }
 }
+
+struct ParagraphRuler: View {
+    let editor: WriterTextView?
+    let selection: NSRange
+    @State private var previewIndent: CGFloat?
+    private let origin: CGFloat = 30
+    private let step: CGFloat = 36
+
+    private var indent: CGFloat {
+        (editor?.formattingAttributes[.paragraphStyle] as? NSParagraphStyle)?.firstLineHeadIndent ?? 0
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            Canvas { context, size in
+                guard size.width > origin else { return }
+                for index in 0...Int((size.width - origin) / (step / 4)) {
+                    let x = origin + CGFloat(index) * step / 4
+                    let full = index.isMultiple(of: 4)
+                    var tick = Path()
+                    tick.move(to: CGPoint(x: x, y: full ? 10 : 15))
+                    tick.addLine(to: CGPoint(x: x, y: 22))
+                    context.stroke(tick, with: .color(.secondary), lineWidth: 1)
+                    if full {
+                        context.draw(Text("\(index / 4)").font(.system(size: 8)).foregroundStyle(.secondary),
+                                     at: CGPoint(x: x, y: 5))
+                    }
+                }
+                let x = min(size.width - 6, origin + (previewIndent ?? indent))
+                var marker = Path()
+                marker.move(to: CGPoint(x: x - 4, y: 10))
+                marker.addLine(to: CGPoint(x: x + 4, y: 10))
+                marker.addLine(to: CGPoint(x: x, y: 17))
+                marker.closeSubpath()
+                context.fill(marker, with: .color(.accentColor))
+            }
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { if editor != nil { previewIndent = dragValue($0.location.x, width: width) } }
+                .onEnded {
+                    let indent = dragValue($0.location.x, width: width)
+                    editor?.formatParagraph { $0.firstLineHeadIndent = indent }
+                    previewIndent = nil
+                }
+            )
+        }
+        .frame(height: 22)
+        .background(.bar)
+        .accessibilityLabel("段落首行缩进标尺")
+        .accessibilityValue("\(Int(indent)) pt")
+        .accessibilityAdjustableAction { direction in
+            if direction == .increment { editor?.adjustIndent(9) }
+            if direction == .decrement { editor?.adjustIndent(-9) }
+        }
+        .onChange(of: selection) { previewIndent = nil }
+    }
+
+    private func dragValue(_ position: CGFloat, width: CGFloat) -> CGFloat {
+        max(0, min(width - origin - 12, ((position - origin) / 4).rounded() * 4))
+    }
+}

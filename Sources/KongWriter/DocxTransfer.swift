@@ -250,10 +250,11 @@ enum DocxTransfer {
                 layout.alignment = ["left": NSTextAlignment.left, "center": .center, "right": .right, "both": .justified][alignment] ?? .natural
             }
             if let indent = wordChildren(paragraphProperties, named: "ind").first {
-                layout.headIndent = CGFloat(attribute("left", of: indent).flatMap(Double.init).map { $0 / 20 } ?? 0)
-                layout.firstLineHeadIndent = layout.headIndent
-                    + CGFloat(attribute("firstLine", of: indent).flatMap(Double.init).map { $0 / 20 } ?? 0)
-                    - CGFloat(attribute("hanging", of: indent).flatMap(Double.init).map { $0 / 20 } ?? 0)
+                let left = twips("left", in: indent)
+                let first = twips("firstLine", in: indent)
+                let hanging = twips("hanging", in: indent)
+                layout.headIndent = left
+                layout.firstLineHeadIndent = left + first - hanging
             }
             base[.paragraphStyle] = layout
             let runs = try paragraph.nodes(forXPath: ".//*[local-name()='r']").compactMap { $0 as? XMLElement }
@@ -438,8 +439,8 @@ enum DocxTransfer {
             var extra = ""
             if cursor < text.length, let paragraph = text.attribute(.paragraphStyle, at: cursor, effectiveRange: nil) as? NSParagraphStyle {
                 let alignments: [NSTextAlignment: String] = [.left: "left", .center: "center", .right: "right", .justified: "both"]
-                let left = Int(paragraph.headIndent * 20)
-                let first = Int((paragraph.firstLineHeadIndent - paragraph.headIndent) * 20)
+                let left = wordTwips(paragraph.headIndent)
+                let first = wordTwips(paragraph.firstLineHeadIndent - paragraph.headIndent)
                 if left != 0 || first != 0 {
                     extra += "<w:ind w:left=\"\(left)\" w:\(first < 0 ? "hanging" : "firstLine")=\"\(abs(first))\"/>"
                 }
@@ -508,6 +509,16 @@ enum DocxTransfer {
             return "复杂缩进"
         default: return nil
         }
+    }
+
+    private static func wordTwips(_ points: CGFloat) -> Int {
+        guard points.isFinite else { return 0 }
+        return Int(max(-31680, min(31680, points * 20)))
+    }
+
+    private static func twips(_ key: String, in element: XMLElement) -> CGFloat {
+        guard let raw = attribute(key, of: element), let number = Int(raw), (-31680...31680).contains(number) else { return 0 }
+        return CGFloat(number) / 20
     }
 
     private static func rgb(_ hex: String?) -> NSColor? {

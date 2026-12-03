@@ -70,8 +70,8 @@ extension WriterTextView {
     }
 
     func applyList(_ style: ListStyle?) {
-        let list = style.map { NSTextList(markerFormat: $0.marker, options: []) }
-        let sublist = style == .outline ? NSTextList(markerFormat: .decimal, options: []) : nil
+        let list = style.map { NSTextList(markerFormat: $0.marker, options: 0) }
+        let sublist = style == .outline ? NSTextList(markerFormat: .decimal, options: 0) : nil
         formatParagraph { paragraph in
             paragraph.textLists = [list, sublist].compactMap { $0 }
             let indentation: CGFloat = style == nil ? 0.0 : (style == .outline ? 36.0 : 20.0)

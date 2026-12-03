@@ -51,6 +51,7 @@ struct DraftWindow: View {
     @State private var showCitationAudit = false
     @State private var citationFindings: [CitationFinding] = []
     @State private var showReferences = false
+    @State private var referenceRefresh: Task<Void, Never>?
     @State private var referenceTargets: [ManuscriptReferences.Target] = []
     @AppStorage("writerDailySnapshots") private var dailySnapshots = true
     @AppStorage("writerExportSnapshots") private var exportSnapshots = true
@@ -172,6 +173,7 @@ struct DraftWindow: View {
         if let trackedURL { workspace.closed(trackedURL) }
         workspace.persist()
         trackedURL = nil
+        referenceRefresh?.cancel()
         if let id = document.manuscriptID { try? RecoveryCheckpoint.flush(id) }
     }
 
@@ -189,6 +191,27 @@ struct DraftWindow: View {
         let name = fileURL?.deletingPathExtension().lastPathComponent ?? importedName ?? document.chapters[0].title
         RecoveryCheckpoint.schedule(document, name: name)
         if fileURL != nil { captureDailySnapshot() }
+        scheduleReferenceRefresh()
+    }
+
+    private func scheduleReferenceRefresh() {
+        referenceRefresh?.cancel()
+        guard document.chapters.contains(where: { $0.containsCrossReferences == true }) else { return }
+        referenceRefresh = Task { @MainActor in
+            do {
+                try await Task.sleep(for: .milliseconds(900))
+                guard editor?.hasMarkedText() != true else { return }
+                let caret = editor?.selectedRange()
+                let revised = try ManuscriptReferences.refresh(document)
+                if revised != document {
+                    document = revised
+                    if let caret { Task { @MainActor in
+                        guard let editor, caret.location <= (editor.string as NSString).length else { return }
+                        editor.setSelectedRange(NSRange(location: caret.location, length: 0))
+                    } }
+                }
+            } catch is CancellationError {} catch { report(error) }
+        }
     }
 
     private func captureDailySnapshot() {
@@ -226,6 +249,7 @@ struct DraftWindow: View {
                             }
                         }.padding()
                     } else {
+                        if showFormatBar { ParagraphRuler(editor: editor, selection: selection) }
                         EditorView(chapter: chapter, editorView: $editor, didSelect: { trackSelection($0) },
                                    openNote: { id in focusedNote = id; showLibrary = true },
                                    openReference: navigateReference,
@@ -1083,7 +1107,7 @@ struct DraftWindow: View {
             if exportScope == .word {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 5) {
                     GridRow { Text("保留"); Text("标题层级、基本富文本、选中章节引用的脚注") }
-                    GridRow { Text("转换"); Text("A4 页面、Word 脚注和相应分节") }
+                    GridRow { Text("转换"); Text("A4 页面、Word 脚注和相应分节。页眉页脚请使用 PDF。") }
                     GridRow { Text("仅保存在原生稿"); Text("批注、快照、出处跳转和文献库") }
                 }.font(.callout)
                 if !wordLayoutChanges.isEmpty {
