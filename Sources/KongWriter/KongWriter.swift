@@ -77,6 +77,7 @@ struct KongWriterLauncher {
         try ReviewVerification.run()
         try WorkspaceVerification.run()
         try ProductionVerification.run()
+        try SourceVerification.run()
         let composition = WriterTextView(usingTextLayoutManager: true)
         composition.string = "《論語》"
         composition.setSelectedRange(NSRange(location: (composition.string as NSString).length, length: 0))
@@ -261,6 +262,15 @@ struct KongWriterApp: App {
                 }
                 .keyboardShortcut("i")
             }
+        }
+        DocumentGroup(newDocument: SourceDocument<MarkdownSource>()) { file in
+            SourceEditor(document: file.$document, fileURL: file.fileURL)
+        }
+        DocumentGroup(newDocument: SourceDocument<HTMLSource>()) { file in
+            SourceEditor(document: file.$document, fileURL: file.fileURL)
+        }
+        DocumentGroup(newDocument: SourceDocument<PlainSource>()) { file in
+            SourceEditor(document: file.$document, fileURL: file.fileURL)
         }
         Window("KongWriter 软件更新", id: WriterUpdateSheet.windowID) {
             WriterUpdateSheet()
