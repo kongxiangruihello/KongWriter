@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
+import os
 
 extension UTType {
     static let writerMarkdown = UTType(importedAs: "net.daringfireball.markdown", conformingTo: .plainText)
@@ -56,6 +57,12 @@ enum WriterSourceKind: String, CaseIterable, Identifiable, Sendable {
 @MainActor
 @objc(KongWriterSourceDocument)
 final class KongWriterSourceDocument: NSDocument {
+    private struct State: Sendable {
+        var source = SourceFile(.plain)
+        var kind = WriterSourceKind.plain
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
     private let model = SourceWindowModel()
 
     override class var autosavesInPlace: Bool { true }
@@ -63,10 +70,14 @@ final class KongWriterSourceDocument: NSDocument {
     override class var writableTypes: [String] { readableTypes }
 
     override var fileURL: URL? {
-        didSet { model.url = fileURL }
+        didSet {
+            Task { @MainActor [weak self] in
+                if let self { self.model.url = self.fileURL }
+            }
+        }
     }
 
-    static func kind(for filename: URL) -> WriterSourceKind? {
+    nonisolated static func kind(for filename: URL) -> WriterSourceKind? {
         switch filename.pathExtension.lowercased() {
         case "txt": .plain
         case "md", "markdown": .markdown
@@ -77,8 +88,7 @@ final class KongWriterSourceDocument: NSDocument {
 
     static func create(_ kind: WriterSourceKind) {
         let document = KongWriterSourceDocument()
-        document.model.kind = kind
-        document.model.source = SourceFile(kind)
+        document.state.withLock { $0 = State(source: SourceFile(kind), kind: kind) }
         document.fileType = kind.type.identifier
         document.showInEditor()
     }
@@ -107,8 +117,9 @@ final class KongWriterSourceDocument: NSDocument {
     override func read(from data: Data, ofType typeName: String) throws {
         let kind = WriterSourceKind.allCases.first { $0.type.identifier == typeName }
             ?? fileURL.flatMap(Self.kind(for:)) ?? .plain
-        model.source = try SourceFile(FileWrapper(regularFileWithContents: data))
-        model.kind = kind
+        let source = try SourceFile(FileWrapper(regularFileWithContents: data))
+        state.withLock { $0 = State(source: source, kind: kind) }
+        Task { @MainActor [weak self] in self?.refreshWindowModel() }
     }
 
     override func data(ofType typeName: String) throws -> Data {
@@ -116,16 +127,27 @@ final class KongWriterSourceDocument: NSDocument {
         if let fileURL, FileManager.default.fileExists(atPath: fileURL.path) {
             diskFile = FileWrapper(regularFileWithContents: try ManuscriptVersions.read(fileURL, limit: SourceBytes.limit))
         } else { diskFile = nil }
-        guard let data = try model.source.write(existing: diskFile).regularFileContents else {
+        let source = state.withLock { $0.source }
+        guard let data = try source.write(existing: diskFile).regularFileContents else {
             throw CocoaError(.fileWriteUnknown)
         }
         return data
     }
 
+    private func refreshWindowModel() {
+        let value = state.withLock { $0 }
+        model.source = value.source
+        model.kind = value.kind
+        model.url = fileURL
+    }
+
     override func makeWindowControllers() {
+        refreshWindowModel()
         let view = SourceDocumentWindow(model: model) { [weak self] source in
-            self?.model.source = source
-            self?.updateChangeCount(.changeDone)
+            guard let self else { return }
+            self.state.withLock { $0.source = source }
+            self.model.source = source
+            self.updateChangeCount(.changeDone)
         }
         let window = NSWindow(contentViewController: NSHostingController(rootView: view))
         window.styleMask.insert([.titled, .closable, .miniaturizable, .resizable])
