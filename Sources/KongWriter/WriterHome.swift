@@ -255,9 +255,9 @@ struct WriterHome: View {
             workspace.importSystemRecents()
             refreshCheckpoints()
             let arguments = CommandLine.arguments
-            if arguments.count == 4, arguments[1] == "--home-launch-test" {
+            if arguments.count == 3, arguments[1] == "--home-launch-test" {
                 let home = URL(fileURLWithPath: arguments[2])
-                let fixtures = URL(fileURLWithPath: arguments[3], isDirectory: true)
+                let fixtures = home.deletingLastPathComponent()
                 try? Data("KongWriter home".utf8).write(to: home, options: .atomic)
                 await SourceWindowVerification.run(in: fixtures)
             }

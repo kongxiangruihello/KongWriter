@@ -56,7 +56,7 @@ def main():
         for suffix, kind in source_windows.items():
             (scratch / f"sample.{suffix}").write_text("KongWriter 《論語》𠮷", encoding="utf-8")
             expected += [f"new-{kind}", f"open-{kind}"]
-        with subprocess.Popen([binary, "--home-launch-test", home_receipt, scratch]) as home:
+        with subprocess.Popen([binary, "--home-launch-test", home_receipt]) as home:
             try:
                 wait_until(home_receipt.exists, timeout=30)
                 assert home_receipt.read_text() == "KongWriter home"
