@@ -23,6 +23,7 @@ struct DraftWindow: View {
     @State private var activeChapter = 0
     @State private var editor: WriterTextView?
     @State private var selection = NSRange(location: 0, length: 0)
+    @AppStorage("writerShowFormatBar") private var showFormatBar = true
     @State private var showOutline = true
     @State private var showInspector = false
     @State private var showSearch = false
@@ -175,6 +176,10 @@ struct DraftWindow: View {
 
     private var writingArea: some View {
         VStack(spacing: 0) {
+            if showFormatBar {
+                FormatBar(editor: imported?.readOnly == true ? nil : editor, selection: selection)
+                Divider()
+            }
             HSplitView {
                 if showOutline { outline.frame(minWidth: 160, idealWidth: 210, maxWidth: 340) }
                 VStack(spacing: 0) {
@@ -241,10 +246,8 @@ struct DraftWindow: View {
                 Button("清除格式") { editor?.resetFormatting() }
                 Button("粘贴纯文本") { editor?.pasteAsPlainText(nil) }
             } label: { Label("段落样式", systemImage: "textformat") }
-            Button { editor?.toggleWriterBold(nil) } label: { Label("粗体", systemImage: "bold") }
-                .foregroundStyle(fontTrait(.boldFontMask) ? Color.accentColor : Color.primary)
-            Button { editor?.toggleWriterItalic(nil) } label: { Label("斜体", systemImage: "italic") }
-                .foregroundStyle(fontTrait(.italicFontMask) ? Color.accentColor : Color.primary)
+            Button { showFormatBar.toggle() } label: { Label("格式工具栏", systemImage: "textformat") }
+                .foregroundStyle(showFormatBar ? Color.accentColor : Color.primary)
             Button { showSearch.toggle() } label: { Label("查找与替换", systemImage: "magnifyingglass") }
             Button { presentPages() } label: { Label("分页预览", systemImage: "doc.richtext") }
             Button { showLibrary = true } label: { Label("脚注与文献", systemImage: "books.vertical") }
