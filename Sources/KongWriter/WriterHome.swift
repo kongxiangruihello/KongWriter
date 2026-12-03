@@ -168,7 +168,8 @@ struct WriterHome: View {
                                     var copy = try RecoveryCheckpoint.load(entry.id)
                                     copy.manuscriptID = UUID()
                                     try FootnoteAnchors.migrate(&copy)
-                                    newDocument(copy)
+                                    let restored = copy
+                                    newDocument(restored)
                                 } catch { failure = error.localizedDescription }
                             } label: {
                                 HStack {

@@ -75,96 +75,8 @@ struct DraftWindow: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HSplitView {
-                if showOutline { outline.frame(minWidth: 160, idealWidth: 210, maxWidth: 340) }
-                VStack(spacing: 0) {
-                    if showSearch { searchBar }
-                    if let externalChange {
-                        HStack {
-                            Text(externalChange).font(.callout)
-                            Spacer()
-                            Button("另存副本", action: exportNative)
-                        }.padding(8).background(.yellow.opacity(0.12))
-                    }
-                    if let imported, imported.readOnly {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("DOCX 兼容预览 · 只读").font(.headline)
-                            Text(imported.unsupported.joined(separator: "、")).font(.callout)
-                            Button("关闭预览") { self.imported = nil }
-                            ScrollView(.vertical) {
-                                Text(imported.text.string).frame(maxWidth: .infinity, alignment: .leading)
-                                    .textSelection(.enabled)
-                            }
-                        }.padding()
-                    } else {
-                        EditorView(chapter: chapter, editorView: $editor, didSelect: { trackSelection($0) },
-                                   openNote: { id in focusedNote = id; showLibrary = true },
-                                   notesForCopy: notesForClipboard, restorePastedNotes: mergeNotes) {
-                            error in report(error)
-                        }
-                    }
-                }.frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
-                if showInspector { inspector.frame(minWidth: 200, idealWidth: 245, maxWidth: 350) }
-            }
-            Divider()
-            HStack {
-                Text("第 \(currentIndex + 1) / \(document.chapters.count) 章")
-                Spacer()
-                Text(statistics).monospacedDigit()
-            }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 14).padding(.vertical, 6)
-        }
-        .frame(minWidth: 600, minHeight: 430)
-        .toolbar {
-            ToolbarItemGroup {
-                Button { showOutline.toggle() } label: { Label("大纲", systemImage: "sidebar.left") }
-                    .foregroundStyle(showOutline ? Color.accentColor : Color.primary)
-                Menu {
-                    Button("导入 DOCX 或 TXT…", action: openTransfer)
-                    Button("粘贴 KongFolio 原文与出处") { pasteFolioExcerpt(asNote: false) }
-                    Button("粘贴原文，出处入脚注") { pasteFolioExcerpt(asNote: true) }
-                    Button("导入结构化摘录 JSON…", action: importExcerpt)
-                } label: { Label("导入", systemImage: "square.and.arrow.down") }
-                Menu {
-                    Button("导出 Word 副本…") { prepareExport(.word) }
-                    Button("导出 TXT…", action: exportText)
-                    Button("导出 PDF…") { prepareExport(.pdf) }
-                    Button("保存 KongWriter 副本…", action: exportNative)
-                } label: { Label("导出", systemImage: "square.and.arrow.up") }
-                Menu {
-                    ForEach(WriterParagraphStyle.allCases) { style in
-                        Button(style.title) { editor?.useStyle(style) }
-                    }
-                    Divider()
-                    Button("清除格式") { editor?.resetFormatting() }
-                    Button("粘贴纯文本") { editor?.pasteAsPlainText(nil) }
-                } label: { Label("段落样式", systemImage: "textformat") }
-                Button { editor?.toggleWriterBold(nil) } label: { Label("粗体", systemImage: "bold") }
-                    .foregroundStyle(fontTrait(.boldFontMask) ? Color.accentColor : Color.primary)
-                Button { editor?.toggleWriterItalic(nil) } label: { Label("斜体", systemImage: "italic") }
-                    .foregroundStyle(fontTrait(.italicFontMask) ? Color.accentColor : Color.primary)
-                Button { showSearch.toggle() } label: { Label("查找与替换", systemImage: "magnifyingglass") }
-                Button { presentPages() } label: { Label("分页预览", systemImage: "doc.richtext") }
-                Button { showLibrary = true } label: { Label("脚注与文献", systemImage: "books.vertical") }
-                Menu {
-                    Button("版本快照与两稿对照…") { showVersions = true }
-                    Button("查看批注…") { openReviews(for: nil) }
-                    Button("批注当前段落…") { openParagraphReview() }
-                } label: { Label("审阅", systemImage: "text.bubble") }
-                Button { showInspector.toggle() } label: { Label("检查器", systemImage: "sidebar.right") }
-                    .foregroundStyle(showInspector ? Color.accentColor : Color.primary)
-                Menu {
-                    Button("文稿首页") { openWindow(id: WriterHome.windowID) }
-                    if let url = fileURL {
-                        Button(workspace.entry(for: url)?.favorite == true ? "取消收藏本文稿" : "收藏本文稿") {
-                            workspace.toggleFavorite(url)
-                        }
-                    }
-                    Button("软件更新…") { openWindow(id: WriterUpdateSheet.windowID) }
-                    Button("恢复文稿检查点…", action: openRecovery)
-                } label: { Label("更多", systemImage: "ellipsis.circle") }
-            }
-        }
+        writingArea
+            .toolbar { editorToolbar }
         .sheet(isPresented: $showPreview) {
             if let preview {
                 VStack {
@@ -246,6 +158,101 @@ struct DraftWindow: View {
         }
         .onDisappear {
             if let id = document.manuscriptID { try? RecoveryCheckpoint.flush(id) }
+        }
+    }
+
+    private var writingArea: some View {
+        VStack(spacing: 0) {
+            HSplitView {
+                if showOutline { outline.frame(minWidth: 160, idealWidth: 210, maxWidth: 340) }
+                VStack(spacing: 0) {
+                    if showSearch { searchBar }
+                    if let externalChange {
+                        HStack {
+                            Text(externalChange).font(.callout)
+                            Spacer()
+                            Button("另存副本", action: exportNative)
+                        }.padding(8).background(.yellow.opacity(0.12))
+                    }
+                    if let imported, imported.readOnly {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("DOCX 兼容预览 · 只读").font(.headline)
+                            Text(imported.unsupported.joined(separator: "、")).font(.callout)
+                            Button("关闭预览") { self.imported = nil }
+                            ScrollView(.vertical) {
+                                Text(imported.text.string).frame(maxWidth: .infinity, alignment: .leading)
+                                    .textSelection(.enabled)
+                            }
+                        }.padding()
+                    } else {
+                        EditorView(chapter: chapter, editorView: $editor, didSelect: { trackSelection($0) },
+                                   openNote: { id in focusedNote = id; showLibrary = true },
+                                   notesForCopy: notesForClipboard, restorePastedNotes: mergeNotes) {
+                            error in report(error)
+                        }
+                    }
+                }.frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
+                if showInspector { inspector.frame(minWidth: 200, idealWidth: 245, maxWidth: 350) }
+            }
+            Divider()
+            HStack {
+                Text("第 \(currentIndex + 1) / \(document.chapters.count) 章")
+                Spacer()
+                Text(statistics).monospacedDigit()
+            }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 14).padding(.vertical, 6)
+        }
+        .frame(minWidth: 600, minHeight: 430)
+    }
+
+    @ToolbarContentBuilder
+    private var editorToolbar: some ToolbarContent {
+        ToolbarItemGroup {
+            Button { showOutline.toggle() } label: { Label("大纲", systemImage: "sidebar.left") }
+                .foregroundStyle(showOutline ? Color.accentColor : Color.primary)
+            Menu {
+                Button("导入 DOCX 或 TXT…", action: openTransfer)
+                Button("粘贴 KongFolio 原文与出处") { pasteFolioExcerpt(asNote: false) }
+                Button("粘贴原文，出处入脚注") { pasteFolioExcerpt(asNote: true) }
+                Button("导入结构化摘录 JSON…", action: importExcerpt)
+            } label: { Label("导入", systemImage: "square.and.arrow.down") }
+            Menu {
+                Button("导出 Word 副本…") { prepareExport(.word) }
+                Button("导出 TXT…", action: exportText)
+                Button("导出 PDF…") { prepareExport(.pdf) }
+                Button("保存 KongWriter 副本…", action: exportNative)
+            } label: { Label("导出", systemImage: "square.and.arrow.up") }
+            Menu {
+                ForEach(WriterParagraphStyle.allCases) { style in
+                    Button(style.title) { editor?.useStyle(style) }
+                }
+                Divider()
+                Button("清除格式") { editor?.resetFormatting() }
+                Button("粘贴纯文本") { editor?.pasteAsPlainText(nil) }
+            } label: { Label("段落样式", systemImage: "textformat") }
+            Button { editor?.toggleWriterBold(nil) } label: { Label("粗体", systemImage: "bold") }
+                .foregroundStyle(fontTrait(.boldFontMask) ? Color.accentColor : Color.primary)
+            Button { editor?.toggleWriterItalic(nil) } label: { Label("斜体", systemImage: "italic") }
+                .foregroundStyle(fontTrait(.italicFontMask) ? Color.accentColor : Color.primary)
+            Button { showSearch.toggle() } label: { Label("查找与替换", systemImage: "magnifyingglass") }
+            Button { presentPages() } label: { Label("分页预览", systemImage: "doc.richtext") }
+            Button { showLibrary = true } label: { Label("脚注与文献", systemImage: "books.vertical") }
+            Menu {
+                Button("版本快照与两稿对照…") { showVersions = true }
+                Button("查看批注…") { openReviews(for: nil) }
+                Button("批注当前段落…") { openParagraphReview() }
+            } label: { Label("审阅", systemImage: "text.bubble") }
+            Button { showInspector.toggle() } label: { Label("检查器", systemImage: "sidebar.right") }
+                .foregroundStyle(showInspector ? Color.accentColor : Color.primary)
+            Menu {
+                Button("文稿首页") { openWindow(id: WriterHome.windowID) }
+                if let url = fileURL {
+                    Button(workspace.entry(for: url)?.favorite == true ? "取消收藏本文稿" : "收藏本文稿") {
+                        workspace.toggleFavorite(url)
+                    }
+                }
+                Button("软件更新…") { openWindow(id: WriterUpdateSheet.windowID) }
+                Button("恢复文稿检查点…", action: openRecovery)
+            } label: { Label("更多", systemImage: "ellipsis.circle") }
         }
     }
 
