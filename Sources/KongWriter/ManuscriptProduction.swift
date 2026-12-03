@@ -53,6 +53,7 @@ struct WriterExportPreset: Codable, Equatable, Identifiable {
     var includeContents: Bool
     var numberChapters: Bool
     var anonymous: Bool
+    var chapterIDs: Set<UUID>?
 
     static let defaults = [
         Self(name: "期刊匿名稿", currentChapter: true, includeBibliography: true, includeContents: false, numberChapters: false, anonymous: true),
@@ -74,7 +75,9 @@ enum CitationAudit {
         let sources = Dictionary(draft.sources.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var warnings: [CitationFinding] = []
         for group in sourceGroups.values where group.count > 1 && !group[0].title.isEmpty {
-            warnings.append(.init(id: "duplicate-" + group[0].id.uuidString, note: nil,
+            let ids = Set(group.map(\.id))
+            let linked = draft.notes.first { $0.sourceID.map(ids.contains) == true }
+            warnings.append(.init(id: "duplicate-" + group[0].id.uuidString, note: linked?.id,
                                   text: "可能重复的文献《\(group[0].title)》（\(group.count) 条）"))
         }
         for note in draft.notes {

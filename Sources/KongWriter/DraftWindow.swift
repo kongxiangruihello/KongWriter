@@ -30,6 +30,7 @@ struct DraftWindow: View {
     @State private var query = ""
     @State private var replacement = ""
     @State private var searchWholeManuscript = false
+    @State private var searchRefresh: Task<Void, Never>?
     @State private var searchHits: [ManuscriptHit] = []
     @State private var confirmReplacement = false
     @State private var navigateOnChapterChange: NSRange?
@@ -95,8 +96,8 @@ struct DraftWindow: View {
             .onDisappear(perform: closeDocumentWindow)
             .onChange(of: fileURL) { trackDocument(fileURL) }
             .onChange(of: editor) { restoreWorkspacePosition() }
-            .onChange(of: query) { refreshSearch() }
-            .onChange(of: searchWholeManuscript) { refreshSearch() }
+            .onChange(of: query) { scheduleSearch() }
+            .onChange(of: searchWholeManuscript) { scheduleSearch() }
             .onChange(of: activeChapter) { chapterDidChange() }
             .onChange(of: document) { documentDidChange() }
             .onChange(of: scenePhase) { if scenePhase == .active { inspectDiskVersion() } }
@@ -174,6 +175,7 @@ struct DraftWindow: View {
         workspace.persist()
         trackedURL = nil
         referenceRefresh?.cancel()
+        searchRefresh?.cancel()
         if let id = document.manuscriptID { try? RecoveryCheckpoint.flush(id) }
     }
 
@@ -187,7 +189,7 @@ struct DraftWindow: View {
     }
 
     private func documentDidChange() {
-        refreshSearch()
+        scheduleSearch()
         let name = fileURL?.deletingPathExtension().lastPathComponent ?? importedName ?? document.chapters[0].title
         RecoveryCheckpoint.schedule(document, name: name)
         if fileURL != nil { captureDailySnapshot() }
@@ -217,8 +219,13 @@ struct DraftWindow: View {
     private func captureDailySnapshot() {
         guard dailySnapshots, lastDailySnapshot.map({ !Calendar.current.isDateInToday($0) }) ?? true else { return }
         lastDailySnapshot = .now
-        do { try ManuscriptVersions().capture(document, kind: "每日", retainDays: snapshotRetention) }
-        catch { report(error) }
+        let draft = document
+        let days = snapshotRetention
+        Task { @MainActor in
+            do { try await Task.detached(priority: .utility) {
+                try ManuscriptVersions().capture(draft, kind: "每日", retainDays: days)
+            }.value } catch { report(error) }
+        }
     }
 
     private var writingArea: some View {
@@ -499,6 +506,7 @@ struct DraftWindow: View {
                 Spacer()
                 Button("关闭") { showLibrary = false }
             }
+            let captions = noteCaptions()
             HSplitView {
                 VStack(alignment: .leading) {
                     TextField("脚注内容", text: $note, axis: .vertical)
@@ -508,7 +516,7 @@ struct DraftWindow: View {
                     List {
                         ForEach($document.notes) { $item in
                             HStack {
-                                Button(noteCaption(item)) { navigateNote(item.id) }
+                                Button(captions[item.id] ?? "未引用") { navigateNote(item.id) }
                                     .buttonStyle(.plain)
                                     .foregroundStyle(focusedNote == item.id ? Color.accentColor : Color.primary)
                                 TextField("注释", text: $item.text, axis: .vertical)
@@ -610,6 +618,16 @@ struct DraftWindow: View {
             guard document.chapters.indices.contains(index) else { return nil }
             return "\(document.chapters[index].title)：\(groups[index]?.count ?? 0) 处"
         }.joined(separator: "\n")
+    }
+
+    private func scheduleSearch() {
+        searchRefresh?.cancel()
+        if query.isEmpty { searchHits = []; return }
+        searchRefresh = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
+            guard editor?.hasMarkedText() != true else { return }
+            refreshSearch()
+        }
     }
 
     private func refreshSearch() {
@@ -855,16 +873,18 @@ struct DraftWindow: View {
         }
     }
 
-    private func noteCaption(_ item: WriterNote) -> String {
-        if document.restartFootnotesByChapter == true {
-            for (index, chapter) in document.chapters.enumerated() {
-                if let text = try? chapter.attributedText(), let number = FootnoteAnchors.numbers(in: text)[item.id] {
-                    return "第 \(index + 1) 章 · 注 \(number)"
-                }
-            }
-            return "未引用"
+    private func noteCaptions() -> [UUID: String] {
+        if document.restartFootnotesByChapter != true {
+            return FootnoteAnchors.numbers(for: document).mapValues { "注 \($0)" }
         }
-        return FootnoteAnchors.numbers(for: document)[item.id].map { "注 \($0)" } ?? "未引用"
+        var captions: [UUID: String] = [:]
+        for (index, chapter) in document.chapters.enumerated() {
+            guard let text = try? chapter.attributedText() else { continue }
+            for (id, number) in FootnoteAnchors.numbers(in: text) where captions[id] == nil {
+                captions[id] = "第 \(index + 1) 章 · 注 \(number)"
+            }
+        }
+        return captions
     }
 
     private func addNote() {
@@ -1140,7 +1160,7 @@ struct DraftWindow: View {
             }
             TextField("自订预设名称", text: $presetName)
             Button("保存预设") { saveExportPreset() }
-                .disabled(presetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(exportChapters.isEmpty || presetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
 
@@ -1152,14 +1172,19 @@ struct DraftWindow: View {
         let name = String(presetName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
         guard !name.isEmpty else { return }
         var presets = customPresets.filter { $0.name != name }
-        presets.append(.init(name: name, currentChapter: exportChapters == [document.chapters[currentIndex].id],
+        let isCurrent = exportChapters == [document.chapters[currentIndex].id]
+        let explicit = !isCurrent && exportChapters.count != document.chapters.count ? exportChapters : nil
+        presets.append(.init(name: name, currentChapter: isCurrent,
                              includeBibliography: exportIncludeBibliography, includeContents: exportContents,
-                             numberChapters: exportNumbered, anonymous: exportAnonymous))
+                             numberChapters: exportNumbered, anonymous: exportAnonymous, chapterIDs: explicit))
         if let bytes = try? JSONEncoder().encode(Array(presets.suffix(30))) { savedExportPresets = bytes; presetName = "" }
     }
 
     private func applyExportPreset(_ preset: WriterExportPreset) {
-        exportChapters = preset.currentChapter ? [document.chapters[currentIndex].id] : Set(document.chapters.map(\.id))
+        let available = Set(document.chapters.map(\.id))
+        let saved = preset.chapterIDs?.intersection(available) ?? []
+        if preset.currentChapter { exportChapters = [document.chapters[currentIndex].id] }
+        else { exportChapters = saved.isEmpty ? available : saved }
         exportIncludeBibliography = preset.includeBibliography
         exportContents = preset.includeContents
         exportNumbered = preset.numberChapters
@@ -1220,6 +1245,10 @@ struct DraftWindow: View {
                         return text as NSAttributedString
                     }
                     try DocxTransfer.writeSections(sections, notes: revised.notes, to: $0)
+                } else if exportNumbered, revised.chapters.count == 1, let item = revised.chapters.first {
+                    let text = NSMutableAttributedString(string: item.title + "\n", attributes: WriterParagraphStyle.heading1.attributes())
+                    text.append(try item.attributedText())
+                    try DocxTransfer.write(text, notes: revised.notes, to: $0)
                 } else {
                     try DocxTransfer.write(revised.compiledText(), notes: revised.notes, to: $0)
                 }

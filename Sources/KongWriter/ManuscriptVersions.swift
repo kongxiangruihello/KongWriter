@@ -73,7 +73,7 @@ struct ManuscriptVersions {
         guard let cutoff = calendar.date(byAdding: .day, value: -max(1, retainDays), to: now) else { return }
         for entry in existing where entry.automaticKind != nil && entry.date < cutoff {
             let folder = root.appendingPathComponent(id.uuidString).appendingPathComponent(entry.id.uuidString)
-            guard try metadata(at: folder).id == entry.id else { continue }
+            guard (try? metadata(at: folder))?.id == entry.id else { continue }
             _ = try? FileManager.default.trashItem(at: folder, resultingItemURL: nil)
         }
     }
