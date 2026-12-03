@@ -257,21 +257,6 @@ struct WriterHome: View {
             let arguments = CommandLine.arguments
             if arguments.count == 3, arguments[1] == "--home-launch-test" {
                 try? Data("KongWriter home".utf8).write(to: URL(fileURLWithPath: arguments[2]), options: .atomic)
-            } else if arguments.count == 4, arguments[1] == "--source-window-test" {
-                try? await Task.sleep(for: .milliseconds(550))
-                let output = URL(fileURLWithPath: arguments[3])
-                switch arguments[2] {
-                case "new-plain": KongWriterSourceDocument.create(.plain)
-                case "new-markdown": KongWriterSourceDocument.create(.markdown)
-                case "new-html": KongWriterSourceDocument.create(.html)
-                default:
-                    do {
-                        let url = URL(fileURLWithPath: arguments[2])
-                        if let kind = KongWriterSourceDocument.kind(for: url) {
-                            try KongWriterSourceDocument.open(url, as: kind)
-                        } else { try await openDocument(at: url) }
-                    } catch { try? Data(error.localizedDescription.utf8).write(to: output, options: .atomic) }
-                }
             }
         }
     }

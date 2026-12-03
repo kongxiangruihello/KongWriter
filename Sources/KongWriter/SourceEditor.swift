@@ -38,10 +38,6 @@ struct SourceEditor: View {
         .onAppear {
             track(fileURL)
             showPreview = kind != .plain
-            let args = CommandLine.arguments
-            if args.count == 4, args[1] == "--source-window-test" {
-                try? Data(kind.rawValue.utf8).write(to: URL(fileURLWithPath: args[3]), options: .atomic)
-            }
         }
         .onChange(of: fileURL) { track(fileURL) }
         .onChange(of: phase) { if phase == .active { inspectOriginal() } }

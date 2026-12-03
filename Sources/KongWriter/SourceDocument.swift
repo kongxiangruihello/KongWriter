@@ -86,19 +86,22 @@ final class KongWriterSourceDocument: NSDocument {
         }
     }
 
-    static func create(_ kind: WriterSourceKind) {
+    @discardableResult
+    static func create(_ kind: WriterSourceKind) -> KongWriterSourceDocument {
         let document = KongWriterSourceDocument()
         document.state.withLock { $0 = State(source: SourceFile(kind), kind: kind) }
         document.fileType = kind.type.identifier
         document.showInEditor()
+        return document
     }
 
-    static func open(_ url: URL, as kind: WriterSourceKind) throws {
+    @discardableResult
+    static func open(_ url: URL, as kind: WriterSourceKind) throws -> KongWriterSourceDocument {
         let canonical = url.standardizedFileURL.resolvingSymlinksInPath()
         let controller = NSDocumentController.shared
-        if let active = controller.document(for: canonical) {
+        if let active = controller.document(for: canonical) as? KongWriterSourceDocument {
             active.showWindows()
-            return
+            return active
         }
         let document = KongWriterSourceDocument()
         document.fileType = kind.type.identifier
@@ -106,6 +109,20 @@ final class KongWriterSourceDocument: NSDocument {
         document.fileURL = canonical
         document.showInEditor()
         controller.noteNewRecentDocumentURL(canonical)
+        return document
+    }
+
+    func verifyVisibleEditor() throws -> WriterSourceKind {
+        guard let window = windowControllers.first?.window, window.isVisible,
+              let content = window.contentView, containsSourceEditor(content) else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        return state.withLock { $0.kind }
+    }
+
+    private func containsSourceEditor(_ view: NSView) -> Bool {
+        if let editor = view as? NSTextView { return editor.isEditable && !editor.isRichText }
+        return view.subviews.contains { containsSourceEditor($0) }
     }
 
     private func showInEditor() {
