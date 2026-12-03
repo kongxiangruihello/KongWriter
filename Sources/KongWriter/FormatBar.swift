@@ -39,6 +39,7 @@ struct FormatBar: View {
         .disabled(editor == nil)
         .onAppear(perform: readSelection)
         .onChange(of: selection) { readSelection() }
+        .onChange(of: editor.map { ObjectIdentifier($0) }) { readSelection() }
     }
 
     private var fontControls: some View {
@@ -79,10 +80,12 @@ struct FormatBar: View {
             icon("删除线", "strikethrough", active: attribute(.strikethroughStyle) != 0) { editor?.toggleCharacterAttribute(.strikethroughStyle) }
             icon("下标", "textformat.subscript", active: attribute(.superscript) < 0) { editor?.toggleCharacterAttribute(.superscript, value: -1) }
             icon("上标", "textformat.superscript", active: attribute(.superscript) > 0) { editor?.toggleCharacterAttribute(.superscript) }
-            FormatColorMenu(title: "文字颜色", symbol: "textformat", selection: $foreground)
-                .onChange(of: foreground) { editor?.applyColor(NSColor(foreground), key: .foregroundColor) }
-            FormatColorMenu(title: "突出显示", symbol: "highlighter", selection: $highlight)
-                .onChange(of: highlight) { editor?.applyColor(NSColor(highlight), key: .backgroundColor) }
+            FormatColorMenu(title: "文字颜色", symbol: "textformat", selection: $foreground) {
+                editor?.applyColor(NSColor($0), key: .foregroundColor)
+            }
+            FormatColorMenu(title: "突出显示", symbol: "highlighter", selection: $highlight) {
+                editor?.applyColor(NSColor($0), key: .backgroundColor)
+            }
             icon("清除突出显示", "highlighter") { editor?.applyColor(nil, key: .backgroundColor) }
         }.frame(height: Self.rowHeight)
     }
@@ -155,6 +158,7 @@ private struct FormatColorMenu: View {
     let title: String
     let symbol: String
     @Binding var selection: Color
+    let apply: (Color) -> Void
     @State private var showPicker = false
 
     private let palette: [(String, Color)] = [
@@ -165,7 +169,7 @@ private struct FormatColorMenu: View {
     var body: some View {
         Menu {
             ForEach(palette, id: \.0) { name, color in
-                Button(name) { selection = color }
+                Button(name) { choose(color) }
             }
             Divider()
             Button("其他颜色…") { showPicker = true }
@@ -178,8 +182,14 @@ private struct FormatColorMenu: View {
         .help(title)
         .accessibilityLabel(title)
         .popover(isPresented: $showPicker) {
-            ColorPicker(title, selection: $selection, supportsOpacity: false).padding(10)
+            ColorPicker(title, selection: Binding(get: { selection }, set: choose), supportsOpacity: false)
+                .padding(10)
         }
+    }
+
+    private func choose(_ color: Color) {
+        selection = color
+        apply(color)
     }
 }
 
