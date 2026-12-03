@@ -1,7 +1,7 @@
 name: Verify KongWriter probes
 on:
   push:
-    branches: [main, alpha-5-inline-update]
+    branches: [main, inline-update-verification]
   pull_request:
   workflow_dispatch:
 
@@ -37,6 +37,9 @@ jobs:
       - name: Verify signed inline updater
         if: matrix.os == 'macos-15'
         run: bash Tools/verify-inline-updater.sh
+      - name: Verify Sparkle replacement, relaunch and recovery
+        if: matrix.os == 'macos-15'
+        run: python -m Tools.validate_inline_install
       - uses: actions/upload-artifact@v4
         if: matrix.os == 'macos-15'
         with:
