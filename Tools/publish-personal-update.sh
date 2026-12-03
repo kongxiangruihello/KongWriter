@@ -5,7 +5,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 export GH_REPO="kongxiangruihello/KongWriter"
 tag="${1:?Usage: bash Tools/publish-personal-update.sh v0.1.0-alpha.5}"
-[[ "$tag" =~ ^v0\.1\.0-alpha\.([56])$ ]]
+[[ "$tag" =~ ^v0\.1\.0-alpha\.([567])$ ]]
 build="${BASH_REMATCH[1]}"
 commit="$(git rev-parse HEAD)"
 feed_branch="kongwriter-updates"
@@ -33,8 +33,8 @@ if gh release view "$tag" >/dev/null 2>&1; then
     exit 1
 fi
 
-if [[ "$build" == 6 ]]; then
-    gh release view v0.1.0-alpha.5 --json isDraft,isPrerelease | jq -e '.isDraft == false and .isPrerelease'
+if [[ "$build" -gt 5 ]]; then
+    gh release view "v0.1.0-alpha.$((build - 1))" --json isDraft,isPrerelease | jq -e '.isDraft == false and .isPrerelease'
 fi
 
 export KONGWRITER_RELEASE_TAG="$tag"
@@ -66,7 +66,7 @@ assert items and all(item.findtext(ns + "channel") == "prerelease" for item in i
 assert all(int(item.findtext(ns + "version")) < int(sys.argv[2]) for item in items)
 PY
 elif [[ "$build" != 5 ]]; then
-    echo "The signed alpha.5 appcast must be online before publishing alpha.6." >&2
+    echo "The signed previous appcast must be online before publishing this update." >&2
     exit 1
 fi
 

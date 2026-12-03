@@ -1,0 +1,106 @@
+import AppKit
+import PDFKit
+
+@MainActor
+enum ProductionVerification {
+    static func run() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try verifyFormatting(in: root)
+        try verifyReferencesAndSnapshots(in: root)
+        try verifyLongManuscript()
+    }
+
+    private static func verifyFormatting(in root: URL) throws {
+        let editor = WriterTextView(usingTextLayoutManager: true)
+        editor.string = "KongWriter 史料"
+        let range = NSRange(location: 0, length: (editor.string as NSString).length)
+        editor.setSelectedRange(range)
+        editor.applyFont(size: 16)
+        editor.toggleCharacterAttribute(.underlineStyle)
+        editor.applyColor(.systemRed, key: .foregroundColor)
+        editor.formatParagraph { $0.alignment = .center }
+        guard let styled = editor.textStorage else { throw CocoaError(.fileReadCorruptFile) }
+        let file = root.appendingPathComponent("formatting.docx")
+        try DocxTransfer.write(styled, to: file)
+        let read = try DocxTransfer.read(file)
+        let style = read.text.attributes(at: 0, effectiveRange: nil)
+        guard !read.readOnly, read.text.string == editor.string,
+              (style[.font] as? NSFont)?.pointSize == 16,
+              style[.foregroundColor] is NSColor,
+              style[.underlineStyle] as? Int == 1,
+              (style[.paragraphStyle] as? NSParagraphStyle)?.alignment == .center else {
+            throw WordTransferError.incompatible("工具栏格式未完整往返：\(read.unsupported)")
+        }
+        print("Toolbar font size, underline, color, alignment and DOCX round trip passed.")
+    }
+
+    private static func verifyReferencesAndSnapshots(in root: URL) throws {
+        var draft = DraftDocument()
+        let noteSource = WriterSource(title: "古籍测试", kind: .classic)
+        draft.sources = [noteSource, WriterSource(title: "古籍测试", kind: .classic)]
+        draft.notes = [WriterNote(number: 1, text: "待核对来源", sourceID: noteSource.id)]
+        let anchor = UUID()
+        let heading = NSMutableAttributedString(string: "改名标题", attributes: WriterParagraphStyle.heading2.attributes())
+        heading.addAttribute(.writerHeadingReference, value: anchor.uuidString, range: NSRange(location: 0, length: heading.length))
+        try draft.chapters[0].update(from: heading)
+        var second = WriterChapter(title: "结论", progress: .drafting, memo: "补查出处")
+        try second.update(from: NSAttributedString(string: "旧的引用", attributes: [.link: ManuscriptReferences.url(for: anchor)]))
+        draft.chapters.insert(second, at: 0)
+        let updated = try ManuscriptReferences.refresh(draft)
+        guard try updated.chapters[0].attributedText().string.contains("第2章 第1节《改名标题》"),
+              CitationAudit.findings(in: updated).count == 3 else { throw CocoaError(.fileReadCorruptFile) }
+        let store = try ManuscriptVersions(root: root)
+        try store.capture(updated, kind: "每日", retainDays: 30)
+        try store.capture(updated, kind: "每日", retainDays: 30)
+        try store.capture(updated, kind: "导出前", retainDays: 30)
+        try store.capture(updated, kind: "导出前", retainDays: 30)
+        guard let id = updated.manuscriptID, try store.list(for: id).count == 2 else { throw CocoaError(.fileReadCorruptFile) }
+        guard try DraftDocument.readNative(JSONEncoder().encode(updated)).chapters[0].memo == second.memo else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        var removed = updated
+        removed.chapters.removeLast()
+        guard try ManuscriptReferences.missing(in: removed) == ["结论"] else { throw CocoaError(.fileReadCorruptFile) }
+        print("Stable heading references, citation checks, chapter metadata and snapshot deduplication passed.")
+    }
+
+    private static func verifyLongManuscript() throws {
+        let started = ContinuousClock.now
+        var draft = DraftDocument()
+        draft.pageLayout = WriterPageLayout(header: "書稿驗收", footer: "交稿版", numbering: .roman, hideFirstNumber: true)
+        draft.chapters = []
+        let body = String(repeating: "晚清思想史。中文與English 𠮷，經學史料引證。", count: 13)
+        for chapterIndex in 0..<20 {
+            var chapter = WriterChapter(title: "第\(chapterIndex + 1)章")
+            let text = NSMutableAttributedString(string: "")
+            for paragraph in 0..<21 {
+                text.append(NSAttributedString(string: body, attributes: WriterParagraphStyle.body.attributes()))
+                if paragraph < 12 {
+                    let note = WriterNote(number: draft.notes.count + 1, text: "史料出处，附两段注释。\n第二段注释。")
+                    draft.notes.append(note)
+                    text.append(FootnoteAnchors.symbol(note.id))
+                }
+                text.append(NSAttributedString(string: "\n"))
+            }
+            try chapter.update(from: text)
+            draft.chapters.append(chapter)
+        }
+        let file = try JSONEncoder().encode(draft)
+        let decoded = try DraftDocument.readNative(file)
+        let openedAt = ContinuousClock.now
+        let hits = ManuscriptSearch.find("晚清思想史", in: decoded, only: nil)
+        let searchedAt = ContinuousClock.now
+        let data = try PageComposer.pdf(for: decoded)
+        let rendered = PDFDocument(data: data)
+        guard (try decoded.compiledText()).length >= 100_000,
+              decoded.notes.count == 240, hits.count >= 400, let rendered, rendered.pageCount > 20,
+              rendered.page(at: 0)?.string?.contains("書稿驗收") == true,
+              rendered.page(at: 1)?.string?.contains("ii") == true else {
+            throw WordTransferError.incompatible("二十章长稿验证未达到预期。")
+        }
+        print("Long manuscript: \(decoded.chapters.count) chapters, \(decoded.notes.count) notes, \(rendered.pageCount) pages")
+        print("Fixture/open \(started.duration(to: openedAt)); search \(openedAt.duration(to: searchedAt)); pagination \(searchedAt.duration(to: .now))")
+    }
+}

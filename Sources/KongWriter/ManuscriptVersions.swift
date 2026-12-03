@@ -5,6 +5,7 @@ struct ManuscriptVersion: Codable, Identifiable, Equatable, Sendable {
     let title: String
     var date = Date()
     let chapters: Int
+    var automaticKind: String?
 }
 
 struct ManuscriptVersions {
@@ -32,12 +33,12 @@ struct ManuscriptVersions {
     }
 
     @discardableResult
-    func save(_ draft: DraftDocument, titled name: String) throws -> ManuscriptVersion {
+    func save(_ draft: DraftDocument, titled name: String, automaticKind: String? = nil) throws -> ManuscriptVersion {
         let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, title.count <= 120, let id = draft.manuscriptID else {
             throw WordTransferError.incompatible("请输入 1–120 字的版本名。")
         }
-        let information = ManuscriptVersion(title: title, chapters: draft.chapters.count)
+        let information = ManuscriptVersion(title: title, chapters: draft.chapters.count, automaticKind: automaticKind)
         let folder = root.appendingPathComponent(id.uuidString, isDirectory: true)
         let temporary = folder.appendingPathComponent("." + UUID().uuidString, isDirectory: true)
         let destination = folder.appendingPathComponent(information.id.uuidString, isDirectory: true)
@@ -52,6 +53,29 @@ struct ManuscriptVersions {
                                                     options: .withoutOverwriting)
         try fm.moveItem(at: temporary, to: destination)
         return information
+    }
+
+    func capture(_ draft: DraftDocument, kind: String, retainDays: Int, now: Date = .now) throws {
+        guard let id = draft.manuscriptID else { return }
+        let existing = try list(for: id)
+        let calendar = Calendar.current
+        let today = existing.first { $0.automaticKind == kind && calendar.isDate($0.date, inSameDayAs: now) }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let unchanged: Bool
+        if kind == "导出前", let today {
+            unchanged = try encoder.encode(load(today.id, manuscript: id)) == encoder.encode(draft)
+        } else { unchanged = false }
+        if kind == "每日" ? today == nil : !unchanged {
+            let date = now.formatted(date: .numeric, time: .shortened)
+            try save(draft, titled: kind + "快照 · " + date, automaticKind: kind)
+        }
+        guard let cutoff = calendar.date(byAdding: .day, value: -max(1, retainDays), to: now) else { return }
+        for entry in existing where entry.automaticKind != nil && entry.date < cutoff {
+            let folder = root.appendingPathComponent(id.uuidString).appendingPathComponent(entry.id.uuidString)
+            guard (try? metadata(at: folder))?.id == entry.id else { continue }
+            _ = try? FileManager.default.trashItem(at: folder, resultingItemURL: nil)
+        }
     }
 
     func load(_ id: UUID, manuscript: UUID) throws -> DraftDocument {

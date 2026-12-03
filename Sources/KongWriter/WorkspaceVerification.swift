@@ -22,8 +22,15 @@ enum WorkspaceVerification {
         let reopened = WriterWorkspace(defaults: defaults)
         guard let saved = reopened.entry(for: url), saved.favorite, saved.opened != nil,
               saved.chapter == chapter, saved.caret == 8 else { throw CocoaError(.fileReadCorruptFile) }
-        reopened.clearRecent(url)
-        guard reopened.entry(for: url)?.favorite == true, reopened.entry(for: url)?.opened == nil else {
+        reopened.organize([saved.id], group: "书稿")
+        let moved = root.appendingPathComponent("移動後.kongwriter")
+        try Data().write(to: moved)
+        reopened.replaceMissing(saved.id, with: moved)
+        guard reopened.entry(for: moved)?.group == "书稿", reopened.entry(for: moved)?.favorite == true else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        reopened.clearRecent(moved)
+        guard reopened.entry(for: moved)?.favorite == true, reopened.entry(for: moved)?.opened == nil else {
             throw CocoaError(.fileReadCorruptFile)
         }
         let app = root.appendingPathComponent("KongWriter.app", isDirectory: true)
