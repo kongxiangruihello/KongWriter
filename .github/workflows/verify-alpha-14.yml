@@ -1,0 +1,79 @@
+name: Verify alpha.14 candidate
+on:
+  push:
+    branches: ['verify/alpha.14']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kongwriter-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  textkit:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '49adf48beae04fedc01d64681d1cd305e5c51dc8'
+          persist-credentials: false
+      - name: Verify the exact candidate tree
+        run: test "$(git rev-parse 'HEAD^{tree}')" = 'a46440b06b124d932ac0f0ebb402955249d7a20a'
+      - run: sw_vers && swift --version
+      - run: swift build
+      - run: swift run KongWriterProbe
+      - run: swift run KongWriter --smoke-test
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install python-docx==1.2.0
+      - run: python -m Tools.validate_swift_word "$(swift build --show-bin-path)/KongWriter"
+      - run: python -m Tools.validate_recovery "$(swift build --show-bin-path)/KongWriter"
+      - name: Package development build
+        if: matrix.os == 'macos-15'
+        run: bash Tools/package-macos.sh
+      - name: Verify signed inline updater
+        if: matrix.os == 'macos-15'
+        run: bash Tools/verify-inline-updater.sh
+      - name: Verify Sparkle replacement, relaunch and recovery
+        if: matrix.os == 'macos-15'
+        run: python -m Tools.validate_inline_install
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'macos-15'
+        with:
+          name: KongWriter-development
+          path: dist/
+          if-no-files-found: error
+  signing-readiness:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report whether the release signing key is configured
+        env:
+          KONGWRITER_SPARKLE_PRIVATE_KEY: ${{ secrets.KONGWRITER_SPARKLE_PRIVATE_KEY }}
+        run: |
+          if [[ -n "$KONGWRITER_SPARKLE_PRIVATE_KEY" ]]; then
+            echo "Personal update signing key is configured."
+          else
+            echo "Personal update signing key is not configured."
+          fi
+  docx:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '49adf48beae04fedc01d64681d1cd305e5c51dc8'
+          persist-credentials: false
+      - name: Verify the exact candidate tree
+        run: test "$(git rev-parse 'HEAD^{tree}')" = 'a46440b06b124d932ac0f0ebb402955249d7a20a'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install python-docx==1.2.0
+      - run: command -v pandoc || (sudo apt-get update && sudo apt-get install -y pandoc)
+      - run: python -m unittest discover -s Tests -v
