@@ -78,14 +78,23 @@ struct SourceEditor: View {
         let enabled: Bool
     }
 
-    var sourceToolbar: some View {
-        ViewThatFits(in: .horizontal) {
-            toolbarRow(expanded: true).frame(minWidth: 650, alignment: .leading)
-            toolbarRow(expanded: false)
+    enum ToolbarDensity: Equatable {
+        case compact, standard, expanded
+
+        init(width: CGFloat) {
+            if width >= 920 { self = .expanded }
+            else if width >= 720 { self = .standard }
+            else { self = .compact }
         }
-        .padding(.horizontal, 12)
+    }
+
+    var sourceToolbar: some View {
+        GeometryReader { geometry in
+            toolbarRow(density: ToolbarDensity(width: geometry.size.width))
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        }
         .frame(height: Self.toolbarHeight)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .buttonStyle(.borderless)
         .menuStyle(.borderlessButton)
         .background(.bar)
@@ -94,39 +103,49 @@ struct SourceEditor: View {
         .popover(isPresented: $showOutline, arrowEdge: .bottom) { outline }
     }
 
-    private func toolbarRow(expanded: Bool) -> some View {
+    private func toolbarRow(density: ToolbarDensity) -> some View {
         HStack(spacing: 6) {
             tool("保存（⌘S）", symbol: "square.and.arrow.down", action: save)
-            if expanded { fontSizeMenu(iconOnly: true) }
+            if density == .expanded { fontSizeMenu(iconOnly: true) }
             tool("查找（⌘F）", symbol: "magnifyingglass") { find(.showFindInterface) }
-            if expanded { tool("查找并替换", symbol: "arrow.left.arrow.right") { find(.showReplaceInterface) } }
+            if density == .expanded { tool("查找并替换", symbol: "arrow.left.arrow.right") { find(.showReplaceInterface) } }
             tool("撤销（⌘Z）", symbol: "arrow.uturn.backward") { replayUndo() }
-            if expanded { tool("重做（⇧⌘Z）", symbol: "arrow.uturn.forward") { replayUndo(redo: true) } }
-            Divider().frame(height: 18).padding(.horizontal, 3)
-            if kind == .plain {
-                paragraphMenu
-                if expanded {
-                    tool("整理粘贴…", symbol: "doc.on.clipboard", action: preparePaste)
-                    tool("导出 PDF…", symbol: "doc.richtext") { exportSource(.pdf) }
-                    tool("导出 Word…", symbol: "doc.text") { exportSource(.word) }
+            if density == .expanded { tool("重做（⇧⌘Z）", symbol: "arrow.uturn.forward") { replayUndo(redo: true) } }
+
+            if density != .compact {
+                Divider().frame(height: 18).padding(.horizontal, 3)
+                if kind == .plain {
+                    paragraphMenu
+                    if density == .expanded {
+                        tool("整理粘贴…", symbol: "doc.on.clipboard", action: preparePaste)
+                        tool("导出 PDF…", symbol: "doc.richtext") { exportSource(.pdf) }
+                        tool("导出 Word…", symbol: "doc.text") { exportSource(.word) }
+                    }
+                } else {
+                    headingMenu
+                    if density == .expanded {
+                        tool("粗体", symbol: "bold") { insertMarkup(.bold) }
+                        tool("斜体", symbol: "italic") { insertMarkup(.italic) }
+                    }
+                    insertionMenu
                 }
-            } else {
-                headingMenu
-                if expanded {
-                    tool("粗体", symbol: "bold") { insertMarkup(.bold) }
-                    tool("斜体", symbol: "italic") { insertMarkup(.italic) }
-                }
-                insertionMenu
-                previewButton
             }
-            moreMenu(expanded: expanded)
+            if kind != .plain { previewButton }
+            moreMenu(density: density)
         }
         .fixedSize(horizontal: true, vertical: false)
     }
 
-    private func moreMenu(expanded: Bool) -> some View {
+    private func moreMenu(density: ToolbarDensity) -> some View {
         Menu {
-            if !expanded {
+            if density == .compact {
+                if kind == .plain { paragraphMenu }
+                else {
+                    headingMenu
+                    insertionMenu
+                }
+            }
+            if density != .expanded {
                 fontSizeMenu(iconOnly: false)
                 Button("查找并替换") { find(.showReplaceInterface) }
                 Button("重做（⇧⌘Z）") { replayUndo(redo: true) }
@@ -140,7 +159,7 @@ struct SourceEditor: View {
                 Button("文章大纲…") { showOutline = true }
                 paragraphMenu
             }
-            if !expanded || kind != .plain {
+            if density != .expanded || kind != .plain {
                 Button("整理粘贴…", action: preparePaste)
                 Button("导出 PDF…") { exportSource(.pdf) }
                 Button("导出 Word…") { exportSource(.word) }

@@ -34,9 +34,16 @@ enum ProductionVerification {
     }
 
     private static func verifySourceToolbarLayout() throws {
+        let widths: [(CGFloat, SourceEditor.ToolbarDensity)] = [
+            (570, .compact), (719, .compact), (720, .standard),
+            (880, .standard), (919, .standard), (920, .expanded), (1100, .expanded),
+        ]
+        guard widths.allSatisfy({ width, expected in SourceEditor.ToolbarDensity(width: width) == expected }) else {
+            throw WordTransferError.incompatible("源码工具栏在默认宽度或切换边界使用了错误的显示档位。")
+        }
         for kind in WriterSourceKind.allCases {
             let source = SourceEditor(document: .constant(SourceFile(kind)), kind: kind, fileURL: nil, save: {})
-            for width in [540.0, 1000.0] {
+            for (width, _) in widths {
                 let view = NSHostingView(rootView: TallFormatBarProposal(width: width) { source.sourceToolbar })
                 let fitted = view.fittingSize
                 guard fitted.width <= width + 1, abs(fitted.height - SourceEditor.toolbarHeight) < 1 else {
@@ -44,7 +51,7 @@ enum ProductionVerification {
                 }
             }
         }
-        print("TXT, Markdown and HTML toolbars fit both narrow and wide window proposals.")
+        print("TXT, Markdown and HTML toolbars fit compact, standard and expanded window proposals, including the default width.")
     }
 
     private static func verifyFormatting(in root: URL) throws {

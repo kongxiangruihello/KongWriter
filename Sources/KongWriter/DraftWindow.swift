@@ -24,6 +24,7 @@ struct DraftWindow: View {
     @State private var editor: WriterTextView?
     @State private var selection = NSRange(location: 0, length: 0)
     @AppStorage("writerShowFormatBar") private var showFormatBar = true
+    nonisolated private static let expandedEditorToolbarWidth: CGFloat = 1040
     @State private var expandedEditorToolbar = false
     @State private var showOutline = true
     @State private var showInspector = false
@@ -106,7 +107,7 @@ struct DraftWindow: View {
 
     private var editorSheets: some View {
         writingArea
-            .onGeometryChange(for: Bool.self) { $0.size.width >= 900 } action: {
+            .onGeometryChange(for: Bool.self) { $0.size.width >= Self.expandedEditorToolbarWidth } action: {
                 expandedEditorToolbar = $0
             }
             .toolbar { editorToolbar }
