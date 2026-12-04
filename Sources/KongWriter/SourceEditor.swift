@@ -8,6 +8,7 @@ struct SourceEditor: View {
     let kind: WriterSourceKind
     let fileURL: URL?
     let save: () -> Void
+    @State private var sessionID = UUID()
     @ObservedObject private var workspace = WriterWorkspace.shared
     @Environment(\.scenePhase) private var phase
     @State private var editor: NSTextView?
@@ -32,7 +33,10 @@ struct SourceEditor: View {
             if originalChanged { conflictNotice }
             HSplitView {
                 SourceTextView(text: $document.text, view: $editor, pointSize: CGFloat(pointSize.wrappedValue),
-                               initialCaret: fileURL == nil && kind == .html ? MarkupTools.bodyStart(in: document.text) : nil)
+                               initialCaret: fileURL.flatMap { workspace.entry(for: $0)?.caret } ?? (fileURL == nil && kind == .html ? MarkupTools.bodyStart(in: document.text) : nil),
+                               selectionChanged: { caret in
+                                   if let fileURL { workspace.remember(fileURL, chapter: nil, caret: caret) }
+                               })
                     .frame(minWidth: 220, maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityLabel("\(kind.title) 源码")
                 if showPreview && kind != .plain {
@@ -40,6 +44,7 @@ struct SourceEditor: View {
                 }
             }
             Divider()
+            WritingSaveStatus(editor: editor, url: fileURL, copy: saveCopy)
             HStack {
                 Text("\(kind.title) · .\(kind.suffix)")
                 Spacer()
@@ -51,9 +56,22 @@ struct SourceEditor: View {
             track(fileURL)
             showPreview = kind != .plain
         }
+        .onChange(of: document.text) { old, _ in
+            if let fileURL { workspace.edited(fileURL, chapterName: kind.title, historyID: sessionID) }
+            if historyTask == nil {
+                var before = document
+                before.text = old
+                record(before)
+            }
+            historyTask?.cancel()
+            historyTask = Task {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                record(document)
+            }
+        }
         .onChange(of: fileURL) { track(fileURL) }
         .onChange(of: phase) { if phase == .active { inspectOriginal() } }
-        .onDisappear { if let trackedURL { workspace.closed(trackedURL) } }
+        .onDisappear { if historyTask != nil { historyTask?.cancel(); record(document) }; workspace.persist(); if let trackedURL { workspace.closed(trackedURL) } }
         .task(id: PreviewRequest(text: document.text, enabled: showPreview)) {
             guard showPreview, kind != .plain else { return }
             do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
@@ -341,11 +359,27 @@ struct SourceEditor: View {
         }.font(.callout).padding(10).background(.yellow.opacity(0.17))
     }
 
+    @State private var historyTask: Task<Void, Never>?
+
+    private func record(_ source: SourceFile) {
+        let id = sessionID
+        let name = fileURL?.deletingPathExtension().lastPathComponent ?? "未命名"
+        let suffix = kind.suffix
+        Task {
+            do { try await WritingHistory.shared.record(id: id, name: name, suffix: suffix, bytes: source.copyData()) }
+            catch { failure = error.localizedDescription }
+        }
+    }
+
     private func track(_ url: URL?) {
         guard trackedURL != url else { return }
         if let trackedURL { workspace.closed(trackedURL) }
         trackedURL = url
-        if let url { workspace.opened(url) }
+        if let url {
+            workspace.opened(url)
+            if let previous = workspace.entry(for: url)?.historyID { sessionID = previous }
+            if historyTask != nil { workspace.edited(url, chapterName: kind.title, historyID: sessionID) }
+        }
         inspectOriginal()
     }
 
@@ -430,6 +464,7 @@ private struct SourceTextView: NSViewRepresentable {
     @Binding var view: NSTextView?
     let pointSize: CGFloat
     let initialCaret: Int?
+    let selectionChanged: (Int) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator($text) }
 
@@ -453,7 +488,11 @@ private struct SourceTextView: NSViewRepresentable {
         editor.textContainer?.widthTracksTextView = true
         editor.frame = NSRect(origin: .zero, size: scroll.contentSize)
         editor.string = text
-        if let initialCaret { editor.setSelectedRange(NSRange(location: initialCaret, length: 0)) }
+        if let initialCaret {
+            let range = NSRange(location: min(max(0, initialCaret), text.utf16.count), length: 0)
+            editor.setSelectedRange(range)
+            editor.scrollRangeToVisible(range)
+        }
         editor.delegate = context.coordinator
         scroll.documentView = editor
         let output = $view
@@ -463,6 +502,7 @@ private struct SourceTextView: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.text = $text
+        context.coordinator.selectionChanged = selectionChanged
         guard let editor = scroll.documentView as? NSTextView, !editor.hasMarkedText() else { return }
         if editor.font?.pointSize != pointSize {
             editor.font = .monospacedSystemFont(ofSize: pointSize, weight: .regular)
@@ -474,6 +514,11 @@ private struct SourceTextView: NSViewRepresentable {
     }
 
     @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
+        var selectionChanged: ((Int) -> Void)?
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let editor = notification.object as? NSTextView, editor.selectedRange().location != NSNotFound else { return }
+            selectionChanged?(editor.selectedRange().location)
+        }
         var text: Binding<String>
         init(_ text: Binding<String>) { self.text = text }
 

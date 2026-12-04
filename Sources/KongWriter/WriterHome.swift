@@ -5,6 +5,9 @@ import SwiftUI
 final class WriterWorkspace: ObservableObject {
     struct Entry: Codable, Identifiable, Equatable {
         var url: URL
+        var edited: Date?
+        var chapterName: String?
+        var historyID: UUID?
         var opened: Date?
         var favorite = false
         var group: String?
@@ -85,6 +88,9 @@ final class WriterWorkspace: ObservableObject {
                 $0.opened = previous.opened
                 $0.chapter = previous.chapter
                 $0.caret = previous.caret
+                $0.edited = previous.edited
+                $0.chapterName = previous.chapterName
+                $0.historyID = previous.historyID
             }
         }
         persist()
@@ -95,7 +101,7 @@ final class WriterWorkspace: ObservableObject {
         persist()
     }
 
-    func remember(_ url: URL, chapter: UUID, caret: Int) {
+    func remember(_ url: URL, chapter: UUID?, caret: Int) {
         let url = normalized(url)
         guard let index = entries.firstIndex(where: { $0.url == url }),
               entries[index].chapter != chapter || entries[index].caret != caret else { return }
@@ -105,6 +111,19 @@ final class WriterWorkspace: ObservableObject {
         pendingSave = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
             self?.persist()
+        }
+    }
+
+    func edited(_ url: URL, chapterName: String?, historyID: UUID?) {
+        modify(normalized(url)) {
+            $0.edited = .now
+            $0.chapterName = chapterName
+            if let historyID { $0.historyID = historyID }
+        }
+        pendingSave?.cancel()
+        pendingSave = Task {
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            persist()
         }
     }
 
@@ -205,6 +224,7 @@ struct WriterHome: View {
     @State private var groupName = ""
     @State private var failure = ""
     @State private var checkpoints: [RecoveryCheckpoint.Entry] = []
+    @State private var historyVisible = false
     private let accent = Color(nsColor: .systemBlue)
 
     private var groups: [String] {
@@ -217,6 +237,19 @@ struct WriterHome: View {
         VStack(spacing: 0) {
             header
             Divider()
+            if let entry = workspace.entries.filter({ $0.edited != nil && $0.opened != nil })
+                .max(by: { ($0.edited ?? .distantPast) < ($1.edited ?? .distantPast) }), let edited = entry.edited {
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(entry.name).font(.headline).lineLimit(1)
+                        Text([entry.chapterName, edited.formatted()].compactMap { $0 }.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("继续写作") { open(entry.url) }
+                }.padding(.horizontal, 20).padding(.vertical, 8)
+                Divider()
+            }
             if gettingStarted {
                 welcome
             } else {
@@ -246,6 +279,7 @@ struct WriterHome: View {
         }
         .frame(minWidth: 510, minHeight: 370)
         .background(Color(nsColor: .windowBackgroundColor))
+        .sheet(isPresented: $historyVisible) { WritingHistorySheet() }
         .sheet(isPresented: $showOrganizer) { organizer }
         .dropDestination(for: URL.self) { urls, _ in
             let supported = urls.filter { $0.isFileURL && ["kongwriter", "rtf", "txt", "md", "markdown", "html", "htm"].contains($0.pathExtension.lowercased()) }
@@ -275,6 +309,7 @@ struct WriterHome: View {
                 .accessibilityHidden(true)
             Text("KongWriter").font(.system(size: 22, weight: .semibold))
             Spacer()
+            Button("恢复历史") { historyVisible = true }
             if !gettingStarted { actionButtons }
         }
         .padding(.horizontal, 20).padding(.vertical, 12)

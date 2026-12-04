@@ -101,6 +101,23 @@ struct KongWriterLauncher {
     @MainActor
     private static func writeRecoveryTest(in directory: URL) async throws {
         RecoveryCheckpoint.useTestDirectory(directory)
+        let history = WritingHistory(root: directory.appending(path: "history"))
+        for suffix in ["txt", "md", "html", "kongwriter"] {
+            let id = UUID()
+            for text in ["删除前𠮷", "删除后", "删除后"] {
+                let data: Data
+                if suffix == "kongwriter" {
+                    var draft = DraftDocument()
+                    draft.manuscriptID = id
+                    try draft.chapters[0].update(from: NSAttributedString(string: text))
+                    data = try JSONEncoder().encode(draft)
+                } else { data = Data(text.utf8) }
+                try await history.record(id: id, name: "讲稿", suffix: suffix, bytes: data)
+            }
+        }
+        let points = try await history.all()
+        guard points.filter({ $0.url.pathExtension == "txt" }).count == 2,
+              Set(points.map { $0.url.pathExtension }).count == 4 else { throw CocoaError(.fileReadCorruptFile) }
         for name in ["论语讲稿", "学术书稿"] {
             var manuscript = DraftDocument()
             let text = NSAttributedString(string: name + "尚未保存的正文")
