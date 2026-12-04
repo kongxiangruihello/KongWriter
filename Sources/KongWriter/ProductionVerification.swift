@@ -8,11 +8,49 @@ enum ProductionVerification {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
+        try verifyHomeBackground()
         try verifyFormatBarLayout()
         try verifySourceToolbarLayout()
         try verifyFormatting(in: root)
         try verifyReferencesAndSnapshots(in: root)
         try verifyLongManuscript()
+    }
+
+    private static func verifyHomeBackground() throws {
+        for scheme in [ColorScheme.light, .dark] {
+            let root = WriterHome().frame(width: 780, height: 530).environment(\.colorScheme, scheme)
+            let host = NSHostingView(rootView: root)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 530),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.orderFrontRegardless()
+            defer { window.close() }
+            host.layoutSubtreeIfNeeded()
+            host.displayIfNeeded()
+            guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            for x in [0.05, 0.85] {
+                let column = Int(Double(bitmap.pixelsWide) * x)
+                let whites = (0..<bitmap.pixelsHigh).filter { y in
+                    guard let color = bitmap.colorAt(x: column, y: y)?.usingColorSpace(.sRGB) else { return false }
+                    return min(color.redComponent, color.greenComponent, color.blueComponent, color.alphaComponent) > 0.98
+                }
+                guard whites.count > bitmap.pixelsHigh / 2 else {
+                    throw WordTransferError.incompatible("首页背景未显示为白色。")
+                }
+            }
+            if let output = ProcessInfo.processInfo.environment["KONGWRITER_TOOLBAR_SCREENSHOTS"] {
+                let directory = URL(fileURLWithPath: output, isDirectory: true)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let name = scheme == .dark ? "home-dark.png" : "home-light.png"
+                guard let png = bitmap.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+                try png.write(to: directory.appendingPathComponent(name))
+            }
+        }
     }
 
     private static func verifyFormatBarLayout() throws {
