@@ -26,6 +26,13 @@ jobs:
       - run: swift build
       - run: swift run KongWriterProbe
       - run: swift run KongWriter --smoke-test
+        env:
+          KONGWRITER_TOOLBAR_SCREENSHOTS: ${{ runner.temp }}/kongwriter-toolbars
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KongWriter-toolbars-${{ matrix.os }}
+          path: ${{ runner.temp }}/kongwriter-toolbars/
+          if-no-files-found: error
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

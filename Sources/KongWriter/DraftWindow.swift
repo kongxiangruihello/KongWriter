@@ -24,8 +24,6 @@ struct DraftWindow: View {
     @State private var editor: WriterTextView?
     @State private var selection = NSRange(location: 0, length: 0)
     @AppStorage("writerShowFormatBar") private var showFormatBar = true
-    nonisolated private static let expandedEditorToolbarWidth: CGFloat = 1040
-    @State private var expandedEditorToolbar = false
     @State private var showOutline = true
     @State private var showInspector = false
     @State private var showSearch = false
@@ -107,10 +105,6 @@ struct DraftWindow: View {
 
     private var editorSheets: some View {
         writingArea
-            .onGeometryChange(for: Bool.self) { $0.size.width >= Self.expandedEditorToolbarWidth } action: {
-                expandedEditorToolbar = $0
-            }
-            .toolbar { editorToolbar }
         .sheet(isPresented: $showPreview) {
             if let preview {
                 VStack {
@@ -235,6 +229,8 @@ struct DraftWindow: View {
 
     private var writingArea: some View {
         VStack(spacing: 0) {
+            editorToolbar
+            Divider()
             if showFormatBar {
                 FormatBar(editor: imported?.readOnly == true ? nil : editor, selection: selection)
                 Divider()
@@ -282,15 +278,31 @@ struct DraftWindow: View {
         .frame(minWidth: 600, minHeight: 430)
     }
 
-    @ToolbarContentBuilder
-    private var editorToolbar: some ToolbarContent {
-        ToolbarItemGroup {
+    private enum ToolbarCommand: CaseIterable, Hashable {
+        case export, imported, formatBar, preview, library, review, inspector
+    }
+
+    var editorToolbar: some View {
+        ViewThatFits(in: .horizontal) {
+            ForEach((0...ToolbarCommand.allCases.count).reversed(), id: \.self) { count in
+                editorToolbarRow(visibleCount: count)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: SourceEditor.toolbarHeight)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .buttonStyle(.borderless)
+        .menuStyle(.borderlessButton)
+        .background(.bar)
+    }
+
+    private func editorToolbarRow(visibleCount: Int) -> some View {
+        let visible = Set(ToolbarCommand.allCases.prefix(visibleCount))
+        return HStack(spacing: 8) {
             Button { showOutline.toggle() } label: { Label("大纲", systemImage: "sidebar.left") }
                 .foregroundStyle(showOutline ? Color.accentColor : Color.primary)
-            if expandedEditorToolbar {
-                importMenu(icon: true)
-                exportMenu(icon: true)
-            }
+            if visible.contains(.imported) { editorToolbarCommand(.imported, inMenu: false) }
+            if visible.contains(.export) { editorToolbarCommand(.export, inMenu: false) }
             Menu {
                 ForEach(WriterParagraphStyle.allCases) { style in
                     Button(style.title) { editor?.useStyle(style) }
@@ -299,27 +311,15 @@ struct DraftWindow: View {
                 Button("清除格式") { editor?.resetFormatting() }
                 Button("粘贴纯文本") { editor?.pasteAsPlainText(nil) }
             } label: { Label("段落样式", systemImage: "textformat") }
-            if expandedEditorToolbar {
-                Button { showFormatBar.toggle() } label: { Label("格式工具栏", systemImage: "textformat") }
-                    .foregroundStyle(showFormatBar ? Color.accentColor : Color.primary)
-            }
+            if visible.contains(.formatBar) { editorToolbarCommand(.formatBar, inMenu: false) }
             Button { showSearch.toggle() } label: { Label("查找与替换", systemImage: "magnifyingglass") }
-            if expandedEditorToolbar {
-                Button { presentPages() } label: { Label("分页预览", systemImage: "doc.richtext") }
-                Button { showLibrary = true } label: { Label("脚注与文献", systemImage: "books.vertical") }
-                reviewMenu(icon: true)
-                Button { showInspector.toggle() } label: { Label("检查器", systemImage: "sidebar.right") }
-                    .foregroundStyle(showInspector ? Color.accentColor : Color.primary)
+            ForEach([ToolbarCommand.preview, .library, .review, .inspector].filter(visible.contains), id: \.self) { command in
+                editorToolbarCommand(command, inMenu: false)
             }
             Menu {
-                if !expandedEditorToolbar {
-                    importMenu(icon: false)
-                    exportMenu(icon: false)
-                    Toggle("格式工具栏", isOn: $showFormatBar)
-                    Button("分页预览", action: presentPages)
-                    Button("脚注与文献") { showLibrary = true }
-                    reviewMenu(icon: false)
-                    Toggle("检查器", isOn: $showInspector)
+                let hidden = ToolbarCommand.allCases.dropFirst(visibleCount)
+                if !hidden.isEmpty {
+                    ForEach(hidden, id: \.self) { command in editorToolbarCommand(command, inMenu: true) }
                     Divider()
                 }
                 Button("文稿首页") { openWindow(id: WriterHome.windowID) }
@@ -332,6 +332,33 @@ struct DraftWindow: View {
                 Button("恢复文稿检查点…", action: openRecovery)
             } label: { Label("更多", systemImage: "ellipsis.circle") }
             .help("更多文稿操作")
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    @ViewBuilder private func editorToolbarCommand(_ command: ToolbarCommand, inMenu: Bool) -> some View {
+        switch command {
+        case .imported: importMenu(icon: !inMenu)
+        case .export: exportMenu(icon: !inMenu)
+        case .review: reviewMenu(icon: !inMenu)
+        case .formatBar:
+            if inMenu { Toggle("格式工具栏", isOn: $showFormatBar) }
+            else {
+                Button { showFormatBar.toggle() } label: { Label("格式工具栏", systemImage: "textformat") }
+                    .foregroundStyle(showFormatBar ? Color.accentColor : Color.primary)
+            }
+        case .preview:
+            if inMenu { Button("分页预览", action: presentPages) }
+            else { Button(action: presentPages) { Label("分页预览", systemImage: "doc.richtext") } }
+        case .library:
+            if inMenu { Button("脚注与文献") { showLibrary = true } }
+            else { Button { showLibrary = true } label: { Label("脚注与文献", systemImage: "books.vertical") } }
+        case .inspector:
+            if inMenu { Toggle("检查器", isOn: $showInspector) }
+            else {
+                Button { showInspector.toggle() } label: { Label("检查器", systemImage: "sidebar.right") }
+                    .foregroundStyle(showInspector ? Color.accentColor : Color.primary)
+            }
         }
     }
 

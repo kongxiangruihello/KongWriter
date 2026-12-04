@@ -5,7 +5,6 @@ struct FormatBar: View {
     private static let rowHeight: CGFloat = 26
     private static let rowSpacing: CGFloat = 5
     private static let verticalPadding: CGFloat = 7
-    static let expandedWidth: CGFloat = 820
     static var height: CGFloat { 2 * rowHeight + rowSpacing + 2 * verticalPadding }
 
     let editor: WriterTextView?
@@ -19,15 +18,13 @@ struct FormatBar: View {
     @State private var customColor: ColorRole?
 
     var body: some View {
-        GeometryReader { geometry in
-            Group {
-                if geometry.size.width >= Self.expandedWidth { expandedToolbar }
-                else { compactToolbar }
-            }
-            .padding(.horizontal, 14)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        ViewThatFits(in: .horizontal) {
+            expandedToolbar
+            compactToolbar
         }
+        .padding(.horizontal, 14)
         .frame(height: Self.height)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(nsColor: .controlBackgroundColor))
         .buttonStyle(.borderless)
         .disabled(editor == nil)

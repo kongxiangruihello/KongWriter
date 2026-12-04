@@ -169,7 +169,7 @@ final class KongWriterSourceDocument: NSDocument {
         let window = NSWindow(contentViewController: NSHostingController(rootView: view))
         window.styleMask.insert([.titled, .closable, .miniaturizable, .resizable])
         window.setContentSize(NSSize(width: 880, height: 580))
-        window.minSize = NSSize(width: 570, height: 420)
+        window.minSize = NSSize(width: 420, height: 420)
         window.center()
         addWindowController(NSWindowController(window: window))
     }
