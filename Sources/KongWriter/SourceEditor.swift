@@ -3,6 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SourceEditor: View {
+    static let toolbarHeight: CGFloat = 40
     @Binding var document: SourceFile
     let kind: WriterSourceKind
     let fileURL: URL?
@@ -77,73 +78,94 @@ struct SourceEditor: View {
         let enabled: Bool
     }
 
-    private var sourceToolbar: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 6) {
-                tool("保存（⌘S）", symbol: "square.and.arrow.down", action: save)
-                Menu {
-                    Picker("显示字号", selection: pointSize) {
-                        ForEach([11, 12, 14, 16, 18, 20, 24], id: \.self) { Text("\($0) 点").tag($0) }
-                    }
-                } label: { Label("字号", systemImage: "textformat.size").labelStyle(.iconOnly) }
-                .help("调整屏幕显示字号")
-                Divider().frame(height: 18).padding(.horizontal, 3)
-                tool("查找（⌘F）", symbol: "magnifyingglass") { find(.showFindInterface) }
-                tool("查找并替换", symbol: "arrow.left.arrow.right") { find(.showReplaceInterface) }
-                tool("撤销（⌘Z）", symbol: "arrow.uturn.backward") { replayUndo() }
-                tool("重做（⇧⌘Z）", symbol: "arrow.uturn.forward") { replayUndo(redo: true) }
-                if kind == .plain {
-                    paragraphMenu
-                    tool("整理粘贴…", symbol: "doc.on.clipboard", action: preparePaste)
-                    Divider().frame(height: 18).padding(.horizontal, 3)
-                    tool("导出 PDF…", symbol: "doc.richtext") { exportSource(.pdf) }
-                    tool("导出 Word…", symbol: "doc.text") { exportSource(.word) }
-                } else {
-                    Divider().frame(height: 18).padding(.horizontal, 3)
-                    markupMenus
-                    Button { showPreview.toggle() } label: {
-                        Label("预览", systemImage: "rectangle.split.2x1")
-                            .labelStyle(.iconOnly).frame(width: 24, height: 24)
-                            .foregroundStyle(showPreview ? Color.accentColor : Color.primary)
-                    }
-                    .help(showPreview ? "隐藏格式预览" : "显示格式预览")
-                    .accessibilityAddTraits(showPreview ? .isSelected : [])
-                }
-                Menu {
-                    if kind != .plain {
-                        if kind == .markdown {
-                            Button("文章大纲…") { showOutline = true }
-                            paragraphMenu
-                        }
-                        Button("整理粘贴…", action: preparePaste)
-                        Button("导出 PDF…") { exportSource(.pdf) }
-                        Button("导出 Word…") { exportSource(.word) }
-                        Button("语法参考…") { showSyntax = true }
-                        Divider()
-                    }
-                    Button("另存副本…", action: saveCopy)
-                    if let fileURL {
-                        Button(workspace.entry(for: fileURL)?.favorite == true ? "取消收藏" : "收藏文件") {
-                            workspace.toggleFavorite(fileURL)
-                        }
-                    }
-                } label: { Label("更多操作", systemImage: "ellipsis.circle").labelStyle(.iconOnly) }
-                .help("更多操作")
-            }
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 12).padding(.vertical, 6)
+    var sourceToolbar: some View {
+        ViewThatFits(in: .horizontal) {
+            toolbarRow(expanded: true).frame(minWidth: 650, alignment: .leading)
+            toolbarRow(expanded: false)
         }
-        .scrollIndicators(.hidden)
-        .frame(height: 40)
+        .padding(.horizontal, 12)
+        .frame(height: Self.toolbarHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
         .buttonStyle(.borderless)
         .menuStyle(.borderlessButton)
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
         .accessibilityIdentifier(kind == .plain ? "writer-plain-text-toolbar" : "writer-markup-toolbar")
-        .popover(isPresented: $showOutline, arrowEdge: .bottom) {
-            outline
+        .popover(isPresented: $showOutline, arrowEdge: .bottom) { outline }
+    }
+
+    private func toolbarRow(expanded: Bool) -> some View {
+        HStack(spacing: 6) {
+            tool("保存（⌘S）", symbol: "square.and.arrow.down", action: save)
+            if expanded { fontSizeMenu(iconOnly: true) }
+            tool("查找（⌘F）", symbol: "magnifyingglass") { find(.showFindInterface) }
+            if expanded { tool("查找并替换", symbol: "arrow.left.arrow.right") { find(.showReplaceInterface) } }
+            tool("撤销（⌘Z）", symbol: "arrow.uturn.backward") { replayUndo() }
+            if expanded { tool("重做（⇧⌘Z）", symbol: "arrow.uturn.forward") { replayUndo(redo: true) } }
+            Divider().frame(height: 18).padding(.horizontal, 3)
+            if kind == .plain {
+                paragraphMenu
+                if expanded {
+                    tool("整理粘贴…", symbol: "doc.on.clipboard", action: preparePaste)
+                    tool("导出 PDF…", symbol: "doc.richtext") { exportSource(.pdf) }
+                    tool("导出 Word…", symbol: "doc.text") { exportSource(.word) }
+                }
+            } else {
+                headingMenu
+                if expanded {
+                    tool("粗体", symbol: "bold") { insertMarkup(.bold) }
+                    tool("斜体", symbol: "italic") { insertMarkup(.italic) }
+                }
+                insertionMenu
+                previewButton
+            }
+            moreMenu(expanded: expanded)
         }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func moreMenu(expanded: Bool) -> some View {
+        Menu {
+            if !expanded {
+                fontSizeMenu(iconOnly: false)
+                Button("查找并替换") { find(.showReplaceInterface) }
+                Button("重做（⇧⌘Z）") { replayUndo(redo: true) }
+                if kind != .plain {
+                    Button("粗体") { insertMarkup(.bold) }
+                    Button("斜体") { insertMarkup(.italic) }
+                }
+                Divider()
+            }
+            if kind == .markdown {
+                Button("文章大纲…") { showOutline = true }
+                paragraphMenu
+            }
+            if !expanded || kind != .plain {
+                Button("整理粘贴…", action: preparePaste)
+                Button("导出 PDF…") { exportSource(.pdf) }
+                Button("导出 Word…") { exportSource(.word) }
+            }
+            if kind != .plain { Button("语法参考…") { showSyntax = true } }
+            Divider()
+            Button("另存副本…", action: saveCopy)
+            if let fileURL {
+                Button(workspace.entry(for: fileURL)?.favorite == true ? "取消收藏" : "收藏文件") {
+                    workspace.toggleFavorite(fileURL)
+                }
+            }
+        } label: { Label("更多", systemImage: "ellipsis.circle") }
+        .help("更多编辑操作")
+    }
+
+    private func fontSizeMenu(iconOnly: Bool) -> some View {
+        Menu {
+            Picker("显示字号", selection: pointSize) {
+                ForEach([11, 12, 14, 16, 18, 20, 24], id: \.self) { Text("\($0) 点").tag($0) }
+            }
+        } label: {
+            if iconOnly { Label("显示字号", systemImage: "textformat.size").labelStyle(.iconOnly) }
+            else { Text("显示字号") }
+        }.help("调整屏幕显示字号")
     }
 
     private var paragraphMenu: some View {
@@ -154,21 +176,30 @@ struct SourceEditor: View {
         }
     }
 
-    private var markupMenus: some View {
-        Group {
-            Menu("标题") {
-                ForEach(1...6, id: \.self) { level in
-                    Button("标题 \(level)") { insertMarkup(.heading(level)) }
-                }
-            }
-            tool("粗体", symbol: "bold") { insertMarkup(.bold) }
-            tool("斜体", symbol: "italic") { insertMarkup(.italic) }
-            Menu("插入") {
-                ForEach(MarkupTools.Command.insertionItems(for: kind), id: \.self) { command in
-                    Button(command.title) { insertMarkup(command) }
-                }
+    private var headingMenu: some View {
+        Menu("标题") {
+            ForEach(1...6, id: \.self) { level in
+                Button("标题 \(level)") { insertMarkup(.heading(level)) }
             }
         }
+    }
+
+    private var insertionMenu: some View {
+        Menu("插入") {
+            ForEach(MarkupTools.Command.insertionItems(for: kind), id: \.self) { command in
+                Button(command.title) { insertMarkup(command) }
+            }
+        }
+    }
+
+    private var previewButton: some View {
+        Button { showPreview.toggle() } label: {
+            Label("预览", systemImage: "rectangle.split.2x1")
+                .labelStyle(.iconOnly).frame(width: 24, height: 24)
+                .foregroundStyle(showPreview ? Color.accentColor : Color.primary)
+        }
+        .help(showPreview ? "隐藏格式预览" : "显示格式预览")
+        .accessibilityAddTraits(showPreview ? .isSelected : [])
     }
 
     private var outline: some View {

@@ -24,6 +24,7 @@ struct DraftWindow: View {
     @State private var editor: WriterTextView?
     @State private var selection = NSRange(location: 0, length: 0)
     @AppStorage("writerShowFormatBar") private var showFormatBar = true
+    @State private var expandedEditorToolbar = false
     @State private var showOutline = true
     @State private var showInspector = false
     @State private var showSearch = false
@@ -105,6 +106,9 @@ struct DraftWindow: View {
 
     private var editorSheets: some View {
         writingArea
+            .onGeometryChange(for: Bool.self) { $0.size.width >= 900 } action: {
+                expandedEditorToolbar = $0
+            }
             .toolbar { editorToolbar }
         .sheet(isPresented: $showPreview) {
             if let preview {
@@ -282,18 +286,10 @@ struct DraftWindow: View {
         ToolbarItemGroup {
             Button { showOutline.toggle() } label: { Label("大纲", systemImage: "sidebar.left") }
                 .foregroundStyle(showOutline ? Color.accentColor : Color.primary)
-            Menu {
-                Button("导入 DOCX 或 TXT…", action: openTransfer)
-                Button("粘贴 KongFolio 原文与出处") { pasteFolioExcerpt(asNote: false) }
-                Button("粘贴原文，出处入脚注") { pasteFolioExcerpt(asNote: true) }
-                Button("导入结构化摘录 JSON…", action: importExcerpt)
-            } label: { Label("导入", systemImage: "square.and.arrow.down") }
-            Menu {
-                Button("导出 Word 副本…") { prepareExport(.word) }
-                Button("导出 TXT…", action: exportText)
-                Button("导出 PDF…") { prepareExport(.pdf) }
-                Button("保存 KongWriter 副本…", action: exportNative)
-            } label: { Label("导出", systemImage: "square.and.arrow.up") }
+            if expandedEditorToolbar {
+                importMenu(icon: true)
+                exportMenu(icon: true)
+            }
             Menu {
                 ForEach(WriterParagraphStyle.allCases) { style in
                     Button(style.title) { editor?.useStyle(style) }
@@ -302,19 +298,29 @@ struct DraftWindow: View {
                 Button("清除格式") { editor?.resetFormatting() }
                 Button("粘贴纯文本") { editor?.pasteAsPlainText(nil) }
             } label: { Label("段落样式", systemImage: "textformat") }
-            Button { showFormatBar.toggle() } label: { Label("格式工具栏", systemImage: "textformat") }
-                .foregroundStyle(showFormatBar ? Color.accentColor : Color.primary)
+            if expandedEditorToolbar {
+                Button { showFormatBar.toggle() } label: { Label("格式工具栏", systemImage: "textformat") }
+                    .foregroundStyle(showFormatBar ? Color.accentColor : Color.primary)
+            }
             Button { showSearch.toggle() } label: { Label("查找与替换", systemImage: "magnifyingglass") }
-            Button { presentPages() } label: { Label("分页预览", systemImage: "doc.richtext") }
-            Button { showLibrary = true } label: { Label("脚注与文献", systemImage: "books.vertical") }
+            if expandedEditorToolbar {
+                Button { presentPages() } label: { Label("分页预览", systemImage: "doc.richtext") }
+                Button { showLibrary = true } label: { Label("脚注与文献", systemImage: "books.vertical") }
+                reviewMenu(icon: true)
+                Button { showInspector.toggle() } label: { Label("检查器", systemImage: "sidebar.right") }
+                    .foregroundStyle(showInspector ? Color.accentColor : Color.primary)
+            }
             Menu {
-                Button("版本快照与两稿对照…") { showVersions = true }
-                Button("查看批注…") { openReviews(for: nil) }
-                Button("批注当前段落…") { openParagraphReview() }
-            } label: { Label("审阅", systemImage: "text.bubble") }
-            Button { showInspector.toggle() } label: { Label("检查器", systemImage: "sidebar.right") }
-                .foregroundStyle(showInspector ? Color.accentColor : Color.primary)
-            Menu {
+                if !expandedEditorToolbar {
+                    importMenu(icon: false)
+                    exportMenu(icon: false)
+                    Toggle("格式工具栏", isOn: $showFormatBar)
+                    Button("分页预览", action: presentPages)
+                    Button("脚注与文献") { showLibrary = true }
+                    reviewMenu(icon: false)
+                    Toggle("检查器", isOn: $showInspector)
+                    Divider()
+                }
                 Button("文稿首页") { openWindow(id: WriterHome.windowID) }
                 if let url = fileURL {
                     Button(workspace.entry(for: url)?.favorite == true ? "取消收藏本文稿" : "收藏本文稿") {
@@ -324,6 +330,42 @@ struct DraftWindow: View {
                 Button("软件更新…") { openWindow(id: WriterUpdateSheet.windowID) }
                 Button("恢复文稿检查点…", action: openRecovery)
             } label: { Label("更多", systemImage: "ellipsis.circle") }
+            .help("更多文稿操作")
+        }
+    }
+
+    private func importMenu(icon: Bool) -> some View {
+        Menu {
+            Button("导入 DOCX 或 TXT…", action: openTransfer)
+            Button("粘贴 KongFolio 原文与出处") { pasteFolioExcerpt(asNote: false) }
+            Button("粘贴原文，出处入脚注") { pasteFolioExcerpt(asNote: true) }
+            Button("导入结构化摘录 JSON…", action: importExcerpt)
+        } label: {
+            if icon { Label("导入", systemImage: "square.and.arrow.down") }
+            else { Text("导入") }
+        }
+    }
+
+    private func exportMenu(icon: Bool) -> some View {
+        Menu {
+            Button("导出 Word 副本…") { prepareExport(.word) }
+            Button("导出 TXT…", action: exportText)
+            Button("导出 PDF…") { prepareExport(.pdf) }
+            Button("保存 KongWriter 副本…", action: exportNative)
+        } label: {
+            if icon { Label("导出", systemImage: "square.and.arrow.up") }
+            else { Text("导出") }
+        }
+    }
+
+    private func reviewMenu(icon: Bool) -> some View {
+        Menu {
+            Button("版本快照与两稿对照…") { showVersions = true }
+            Button("查看批注…") { openReviews(for: nil) }
+            Button("批注当前段落…") { openParagraphReview() }
+        } label: {
+            if icon { Label("审阅", systemImage: "text.bubble") }
+            else { Text("审阅") }
         }
     }
 
