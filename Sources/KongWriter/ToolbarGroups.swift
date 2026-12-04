@@ -18,7 +18,7 @@ struct ToolbarGroups: Layout {
         let gap = sizes.count > 1 ? max(minimumSpacing, (bounds.width - contentWidth) / CGFloat(sizes.count - 1)) : 0
         var leading = bounds.minX
         for (view, size) in zip(subviews, sizes) {
-            view.place(at: CGPoint(x: leading, y: bounds.midY), anchor: .leading, proposal: ProposedViewSize(size))
+            view.place(at: CGPoint(x: leading, y: bounds.midY), anchor: .leading, proposal: .unspecified)
             leading += size.width + gap
         }
     }

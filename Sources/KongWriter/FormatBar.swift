@@ -45,7 +45,7 @@ struct FormatBar: View {
                 fontControls
                 characterControls
             }
-            Divider().frame(height: Self.rowHeight * 2 - 2)
+            Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 1, height: Self.rowHeight * 2 - 2)
             VStack(alignment: .leading, spacing: Self.rowSpacing) {
                 listControls
                 paragraphControls
