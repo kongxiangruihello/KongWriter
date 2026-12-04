@@ -15,107 +15,199 @@ struct FormatBar: View {
     @State private var fontLabel = "系统字体"
     private let fonts = NSFontManager.shared.availableFontFamilies.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
 
+    @State private var customColor: ColorRole?
+
     var body: some View {
-        ScrollView(.horizontal) {
-            HStack(alignment: .center, spacing: 13) {
-                VStack(alignment: .leading, spacing: Self.rowSpacing) {
-                    fontControls
-                    characterControls
-                }
-                Divider().frame(height: Self.rowHeight * 2 - 2)
-                VStack(alignment: .leading, spacing: Self.rowSpacing) {
-                    listControls
-                    paragraphControls
-                }
-            }
-            .fixedSize(horizontal: true, vertical: true)
-            .padding(.horizontal, 14)
-            .padding(.vertical, Self.verticalPadding)
+        ViewThatFits(in: .horizontal) {
+            expandedToolbar.frame(minWidth: 680, alignment: .leading)
+            compactToolbar
         }
+        .padding(.horizontal, 14)
         .frame(height: Self.height)
-        .scrollIndicators(.hidden)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(nsColor: .controlBackgroundColor))
         .buttonStyle(.borderless)
         .disabled(editor == nil)
+        .popover(item: $customColor, arrowEdge: .bottom) { role in
+            let selection = colorSelection(role)
+            ColorPicker(role.title, selection: selection, supportsOpacity: false)
+                .padding(10)
+                .onChange(of: selection.wrappedValue) { _, color in applyColor(color, role: role) }
+        }
         .onAppear(perform: readSelection)
         .onChange(of: selection) { readSelection() }
         .onChange(of: editor.map { ObjectIdentifier($0) }) { readSelection() }
     }
 
+    private var expandedToolbar: some View {
+        HStack(spacing: 13) {
+            VStack(alignment: .leading, spacing: Self.rowSpacing) {
+                fontControls
+                characterControls
+            }
+            Divider().frame(height: Self.rowHeight * 2 - 2)
+            VStack(alignment: .leading, spacing: Self.rowSpacing) {
+                listControls
+                paragraphControls
+            }
+        }.fixedSize()
+    }
+
+    private var compactToolbar: some View {
+        VStack(alignment: .leading, spacing: Self.rowSpacing) {
+            HStack(spacing: 7) {
+                fontMenu
+                sizeMenu
+                Menu {
+                    caseMenu(iconOnly: false)
+                    Button("增大字号") { setSize(pointSize + 1) }
+                    Button("缩小字号") { setSize(pointSize - 1) }
+                    Button("清除格式") { editor?.resetFormatting() }
+                    Divider()
+                    characterExtras(inMenu: true)
+                    colorMenu(.foreground, iconOnly: false)
+                    colorMenu(.highlight, iconOnly: false)
+                    clearHighlight(inMenu: true)
+                    Divider()
+                    Button("减少缩进") { editor?.adjustIndent(-16) }
+                    Button("增加缩进") { editor?.adjustIndent(16) }
+                    lineSpacingMenu(iconOnly: false)
+                    alignment("右对齐", "text.alignright", .right, inMenu: true)
+                    alignment("两端对齐", "text.justify", .justified, inMenu: true)
+                } label: { Label("更多", systemImage: "ellipsis.circle") }
+                .help("更多格式操作")
+            }.frame(height: Self.rowHeight)
+            HStack(spacing: 5) {
+                characterBasics
+                Divider().frame(height: 19)
+                listButtons
+                listMenu
+                Divider().frame(height: 19)
+                alignment("左对齐", "text.alignleft", .left)
+                alignment("居中", "text.aligncenter", .center)
+            }.frame(height: Self.rowHeight)
+        }.fixedSize()
+    }
+
     private var fontControls: some View {
         HStack(spacing: 7) {
-            Menu {
-                ForEach(fonts, id: \.self) { family in
-                    Button(family) {
-                        editor?.applyFont(family: family)
-                        readSelection()
-                    }
-                }
-            } label: {
-                Text(fontLabel).lineLimit(1).frame(width: 116, alignment: .leading)
-            }
-            Menu {
-                ForEach([8, 9, 10, 11, 12, 14, 15, 16, 18, 20, 24, 28, 32, 36, 48, 72], id: \.self) { size in
-                    Button("\(size) pt") { setSize(Double(size)) }
-                }
-            } label: {
-                Text(pointSize.formatted(.number.precision(.fractionLength(0...1)))).monospacedDigit().frame(width: 27)
-            }
+            fontMenu
+            sizeMenu
             icon("增大字号", "textformat.size.larger") { setSize(pointSize + 1) }
             icon("缩小字号", "textformat.size.smaller") { setSize(pointSize - 1) }
-            Menu {
-                Button("全部大写") { editor?.changeCase(.uppercase) }
-                Button("全部小写") { editor?.changeCase(.lowercase) }
-                Button("词首大写") { editor?.changeCase(.capitalized) }
-            } label: { Label("转换大小写", systemImage: "textformat") }.labelStyle(.iconOnly)
+            caseMenu(iconOnly: true)
             icon("清除格式", "eraser") { editor?.resetFormatting() }
         }.frame(height: Self.rowHeight)
     }
 
+    private var fontMenu: some View {
+        Menu {
+            ForEach(fonts, id: \.self) { family in
+                Button(family) {
+                    editor?.applyFont(family: family)
+                    readSelection()
+                }
+            }
+        } label: {
+            Text(fontLabel).lineLimit(1).frame(width: 116, alignment: .leading)
+        }.help("字体")
+    }
+
+    private var sizeMenu: some View {
+        Menu {
+            ForEach([8, 9, 10, 11, 12, 14, 15, 16, 18, 20, 24, 28, 32, 36, 48, 72], id: \.self) { size in
+                Button("\(size) pt") { setSize(Double(size)) }
+            }
+        } label: {
+            Text(pointSize.formatted(.number.precision(.fractionLength(0...1)))).monospacedDigit().frame(width: 27)
+        }.help("字号")
+    }
+
+    private func caseMenu(iconOnly: Bool) -> some View {
+        Menu {
+            Button("全部大写") { editor?.changeCase(.uppercase) }
+            Button("全部小写") { editor?.changeCase(.lowercase) }
+            Button("词首大写") { editor?.changeCase(.capitalized) }
+        } label: {
+            if iconOnly { Label("转换大小写", systemImage: "textformat").labelStyle(.iconOnly) }
+            else { Text("转换大小写") }
+        }
+    }
+
+    @ViewBuilder private var characterBasics: some View {
+        icon("粗体", "bold", active: fontHas(.boldFontMask)) { editor?.toggleWriterBold(nil) }
+        icon("斜体", "italic", active: fontHas(.italicFontMask)) { editor?.toggleWriterItalic(nil) }
+        icon("下划线", "underline", active: attribute(.underlineStyle) != 0) { editor?.toggleCharacterAttribute(.underlineStyle) }
+    }
+
+    @ViewBuilder private func characterExtras(inMenu: Bool) -> some View {
+        formatAction("删除线", "strikethrough", active: attribute(.strikethroughStyle) != 0, inMenu: inMenu) {
+            editor?.toggleCharacterAttribute(.strikethroughStyle)
+        }
+        formatAction("下标", "textformat.subscript", active: attribute(.superscript) < 0, inMenu: inMenu) {
+            editor?.toggleCharacterAttribute(.superscript, value: -1)
+        }
+        formatAction("上标", "textformat.superscript", active: attribute(.superscript) > 0, inMenu: inMenu) {
+            editor?.toggleCharacterAttribute(.superscript)
+        }
+    }
+
+    private func clearHighlight(inMenu: Bool) -> some View {
+        formatAction("清除突出显示", "highlighter", inMenu: inMenu) { editor?.applyColor(nil, key: .backgroundColor) }
+    }
+
     private var characterControls: some View {
         HStack(spacing: 5) {
-            icon("粗体", "bold", active: fontHas(.boldFontMask)) { editor?.toggleWriterBold(nil) }
-            icon("斜体", "italic", active: fontHas(.italicFontMask)) { editor?.toggleWriterItalic(nil) }
-            icon("下划线", "underline", active: attribute(.underlineStyle) != 0) { editor?.toggleCharacterAttribute(.underlineStyle) }
-            icon("删除线", "strikethrough", active: attribute(.strikethroughStyle) != 0) { editor?.toggleCharacterAttribute(.strikethroughStyle) }
-            icon("下标", "textformat.subscript", active: attribute(.superscript) < 0) { editor?.toggleCharacterAttribute(.superscript, value: -1) }
-            icon("上标", "textformat.superscript", active: attribute(.superscript) > 0) { editor?.toggleCharacterAttribute(.superscript) }
-            FormatColorMenu(title: "文字颜色", symbol: "textformat", selection: $foreground) {
-                editor?.applyColor(NSColor($0), key: .foregroundColor)
-            }
-            FormatColorMenu(title: "突出显示", symbol: "highlighter", selection: $highlight) {
-                editor?.applyColor(NSColor($0), key: .backgroundColor)
-            }
-            icon("清除突出显示", "highlighter") { editor?.applyColor(nil, key: .backgroundColor) }
+            characterBasics
+            characterExtras(inMenu: false)
+            colorMenu(.foreground, iconOnly: true)
+            colorMenu(.highlight, iconOnly: true)
+            clearHighlight(inMenu: false)
         }.frame(height: Self.rowHeight)
+    }
+
+    @ViewBuilder private var listButtons: some View {
+        icon("项目符号", "list.bullet") { editor?.applyList(.bullet) }
+        icon("编号列表", "list.number") { editor?.applyList(.decimal) }
+    }
+
+    private var listMenu: some View {
+        Menu {
+            Button("一级编号 1.") { editor?.applyList(.decimal) }
+            Button("多级编号 1.1.") { editor?.applyList(.outline) }
+            Button("清除列表") { editor?.applyList(nil) }
+        } label: { Label("列表样式", systemImage: "list.bullet.indent").labelStyle(.iconOnly) }
+        .help("列表样式")
+    }
+
+    private func lineSpacingMenu(iconOnly: Bool) -> some View {
+        Menu {
+            ForEach([1.0, 1.15, 1.5, 2.0], id: \.self) { spacing in
+                Button("\(spacing.formatted()) 倍行距") { editor?.formatParagraph { $0.lineHeightMultiple = CGFloat(spacing) } }
+            }
+        } label: {
+            if iconOnly { Label("行距", systemImage: "arrow.up.and.down.text.horizontal").labelStyle(.iconOnly) }
+            else { Text("行距") }
+        }.help("行距")
     }
 
     private var listControls: some View {
         HStack(spacing: 5) {
-            icon("项目符号", "list.bullet") { editor?.applyList(.bullet) }
-            icon("编号列表", "list.number") { editor?.applyList(.decimal) }
-            Menu {
-                Button("一级编号 1.") { editor?.applyList(.decimal) }
-                Button("多级编号 1.1.") { editor?.applyList(.outline) }
-                Button("清除列表") { editor?.applyList(nil) }
-            } label: { Label("列表样式", systemImage: "list.bullet.indent") }.labelStyle(.iconOnly)
+            listButtons
+            listMenu
             Divider().frame(height: 19)
             icon("减少缩进", "decrease.indent") { editor?.adjustIndent(-16) }
             icon("增加缩进", "increase.indent") { editor?.adjustIndent(16) }
-            Menu {
-                ForEach([1.0, 1.15, 1.5, 2.0], id: \.self) { spacing in
-                    Button("\(spacing.formatted()) 倍行距") { editor?.formatParagraph { $0.lineHeightMultiple = CGFloat(spacing) } }
-                }
-            } label: { Label("行距", systemImage: "arrow.up.and.down.text.horizontal") }.labelStyle(.iconOnly)
+            lineSpacingMenu(iconOnly: true)
         }.frame(height: Self.rowHeight)
     }
 
     private var paragraphControls: some View {
         HStack(spacing: 5) {
-            align("左对齐", "text.alignleft", .left)
-            align("居中", "text.aligncenter", .center)
-            align("右对齐", "text.alignright", .right)
-            align("两端对齐", "text.justify", .justified)
+            alignment("左对齐", "text.alignleft", .left)
+            alignment("居中", "text.aligncenter", .center)
+            alignment("右对齐", "text.alignright", .right)
+            alignment("两端对齐", "text.justify", .justified)
         }.frame(height: Self.rowHeight)
     }
 
@@ -138,10 +230,22 @@ struct FormatBar: View {
         pointSize = min(144, max(6, size))
         editor?.applyFont(size: pointSize)
     }
-    private func align(_ title: String, _ symbol: String, _ value: NSTextAlignment) -> some View {
+    private func alignment(_ title: String, _ symbol: String, _ value: NSTextAlignment, inMenu: Bool = false) -> some View {
         let current = (editor?.formattingAttributes[.paragraphStyle] as? NSParagraphStyle)?.alignment ?? .natural
-        return icon(title, symbol, active: current == value) { editor?.formatParagraph { $0.alignment = value } }
+        return formatAction(title, symbol, active: current == value, inMenu: inMenu) { editor?.formatParagraph { $0.alignment = value } }
     }
+    @ViewBuilder private func formatAction(_ title: String, _ symbol: String, active: Bool = false,
+                                           inMenu: Bool, action: @escaping () -> Void) -> some View {
+        if inMenu {
+            Button(title) {
+                action()
+                readSelection()
+            }
+        } else {
+            icon(title, symbol, active: active, action: action)
+        }
+    }
+
     private func icon(_ title: String, _ symbol: String, active: Bool = false, action: @escaping () -> Void) -> some View {
         Button {
             action()
@@ -152,45 +256,50 @@ struct FormatBar: View {
                 .background(active ? Color.accentColor.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 5))
         }.help(title).accessibilityLabel(title)
     }
-}
 
-private struct FormatColorMenu: View {
-    let title: String
-    let symbol: String
-    @Binding var selection: Color
-    let apply: @MainActor (Color) -> Void
-    @State private var showPicker = false
+    private enum ColorRole: String, Identifiable {
+        case foreground, highlight
 
-    private let palette: [(String, Color)] = [
+        var id: Self { self }
+        var title: String { self == .foreground ? "文字颜色" : "突出显示" }
+        var icon: String { self == .foreground ? "textformat" : "highlighter" }
+        var key: NSAttributedString.Key { self == .foreground ? .foregroundColor : .backgroundColor }
+    }
+
+    private static let palette: [(String, Color)] = [
         ("黑色", .black), ("红色", .red), ("橙色", .orange), ("黄色", .yellow),
         ("绿色", .green), ("青色", .cyan), ("蓝色", .blue), ("紫色", .purple)
     ]
 
-    var body: some View {
-        Menu {
-            ForEach(palette, id: \.0) { name, color in
-                Button(name) { choose(color) }
-            }
-            Divider()
-            Button("其他颜色…") { showPicker = true }
-        } label: {
-            VStack(spacing: 2) {
-                Image(systemName: symbol).imageScale(.small)
-                RoundedRectangle(cornerRadius: 1).fill(selection).frame(width: 13, height: 3)
-            }.frame(width: 18, height: 22)
-        }
-        .help(title)
-        .accessibilityLabel(title)
-        .popover(isPresented: $showPicker) {
-            ColorPicker(title, selection: $selection, supportsOpacity: false)
-                .padding(10)
-                .onChange(of: selection) { apply(selection) }
-        }
+    private func colorSelection(_ role: ColorRole) -> Binding<Color> {
+        role == .foreground ? $foreground : $highlight
     }
 
-    private func choose(_ color: Color) {
-        selection = color
-        apply(color)
+    private func applyColor(_ color: Color, role: ColorRole) {
+        editor?.applyColor(NSColor(color), key: role.key)
+    }
+
+    private func colorMenu(_ role: ColorRole, iconOnly: Bool) -> some View {
+        let selection = colorSelection(role)
+        return Menu {
+            ForEach(Self.palette, id: \.0) { name, color in
+                Button(name) {
+                    selection.wrappedValue = color
+                    applyColor(color, role: role)
+                }
+            }
+            Divider()
+            Button("其他颜色…") { customColor = role }
+        } label: {
+            if iconOnly {
+                VStack(spacing: 2) {
+                    Image(systemName: role.icon).imageScale(.small)
+                    RoundedRectangle(cornerRadius: 1).fill(selection.wrappedValue).frame(width: 13, height: 3)
+                }.frame(width: 18, height: 22)
+            } else {
+                Text(role.title)
+            }
+        }.help(role.title).accessibilityLabel(role.title)
     }
 }
 

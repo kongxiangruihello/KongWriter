@@ -9,6 +9,7 @@ enum ProductionVerification {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         try verifyFormatBarLayout()
+        try verifySourceToolbarLayout()
         try verifyFormatting(in: root)
         try verifyReferencesAndSnapshots(in: root)
         try verifyLongManuscript()
@@ -20,9 +21,9 @@ enum ProductionVerification {
             let view = NSHostingView(rootView: TallFormatBarProposal(width: width) {
                 FormatBar(editor: editor, selection: NSRange(location: 0, length: 0))
             })
-            let height = view.fittingSize.height
-            guard abs(height - FormatBar.height) < 1 else {
-                throw WordTransferError.incompatible("格式工具栏拟合高度为 \(height) pt，预期 \(FormatBar.height) pt。")
+            let fitted = view.fittingSize
+            guard fitted.width <= width + 1, abs(fitted.height - FormatBar.height) < 1 else {
+                throw WordTransferError.incompatible("格式工具栏超出 \(width) pt 宽度或改变了双排高度。")
             }
         }
         guard FormatBar.displayName(of: .systemFont(ofSize: 15)) == "系统字体",
@@ -30,6 +31,20 @@ enum ProductionVerification {
             throw WordTransferError.incompatible("工具栏显示了系统字体的内部名称。")
         }
         print("Format bar stays at \(FormatBar.height) pt under tall narrow and wide proposals.")
+    }
+
+    private static func verifySourceToolbarLayout() throws {
+        for kind in WriterSourceKind.allCases {
+            let source = SourceEditor(document: .constant(SourceFile(kind)), kind: kind, fileURL: nil, save: {})
+            for width in [540.0, 1000.0] {
+                let view = NSHostingView(rootView: TallFormatBarProposal(width: width) { source.sourceToolbar })
+                let fitted = view.fittingSize
+                guard fitted.width <= width + 1, abs(fitted.height - SourceEditor.toolbarHeight) < 1 else {
+                    throw WordTransferError.incompatible("\(kind.title) 工具栏超出 \(width) pt 宽度或改变了单排高度。")
+                }
+            }
+        }
+        print("TXT, Markdown and HTML toolbars fit both narrow and wide window proposals.")
     }
 
     private static func verifyFormatting(in root: URL) throws {
