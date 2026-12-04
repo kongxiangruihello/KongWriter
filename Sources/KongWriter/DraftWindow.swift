@@ -1526,6 +1526,10 @@ struct DraftWindow: View {
         guard let url else { return }
         let previous = workspace.entry(for: url)
         workspace.opened(url)
+        if writingHistoryTask != nil && previous == nil {
+            workspace.edited(url, chapterName: document.chapters[currentIndex].title, historyID: nil)
+            workspace.remember(url, chapter: document.chapters[currentIndex].id, caret: selection.location == NSNotFound ? 0 : selection.location)
+        }
         guard let previous, let index = document.chapters.firstIndex(where: { $0.id == previous.chapter }) else { return }
         workspacePosition = previous
         if index == currentIndex { restoreWorkspacePosition() }

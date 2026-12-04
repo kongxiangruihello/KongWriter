@@ -120,6 +120,17 @@ final class KongWriterSourceDocument: NSDocument {
         return state.withLock { $0.kind }
     }
 
+    func verificationEditor() throws -> NSTextView {
+        func find(_ view: NSView) -> NSTextView? {
+            if let editor = view as? NSTextView, editor.isEditable, !editor.isRichText { return editor }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        guard let content = windowControllers.first?.window?.contentView, let editor = find(content) else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        return editor
+    }
+
     private func containsSourceEditor(_ view: NSView) -> Bool {
         if let editor = view as? NSTextView { return editor.isEditable && !editor.isRichText }
         return view.subviews.contains { containsSourceEditor($0) }
