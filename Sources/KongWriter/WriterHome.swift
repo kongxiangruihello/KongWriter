@@ -278,7 +278,8 @@ struct WriterHome: View {
             }
         }
         .frame(minWidth: 510, minHeight: 370)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Color.white)
+        .environment(\.colorScheme, .light)
         .sheet(isPresented: $historyVisible) { WritingHistorySheet() }
         .sheet(isPresented: $showOrganizer) { organizer }
         .dropDestination(for: URL.self) { urls, _ in
@@ -366,7 +367,7 @@ struct WriterHome: View {
                 }
             }.padding(10)
         }
-        .background(.thinMaterial)
+        .background(Color.white)
     }
 
     private func sidebarItem(_ item: HomeLocation) -> some View {
@@ -504,6 +505,7 @@ struct WriterHome: View {
                 }
             }.buttonStyle(.plain).help("以新文稿窗口打开恢复副本")
         }.listStyle(.inset)
+        .scrollContentBackground(.hidden)
     }
 
     private func select(_ item: HomeLocation) {
