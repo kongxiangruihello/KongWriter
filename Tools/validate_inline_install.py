@@ -112,13 +112,13 @@ def main():
         new = scratch / "next" / "KongWriter.app"
         prepare(source, old, {
             **shared,
-            "CFBundleVersion": "11",
-            "KongWriterReleaseTag": "v0.1.0-alpha.11",
+            "CFBundleVersion": "12",
+            "KongWriterReleaseTag": "v0.1.0-alpha.12",
             # The temporary Objective-C installer driver has no Swift document classes.
             "CFBundleDocumentTypes": [],
             "UTImportedTypeDeclarations": [],
         })
-        prepare(source, new, {**shared, "CFBundleVersion": "12", "KongWriterReleaseTag": "v0.1.0-alpha.12"})
+        prepare(source, new, {**shared, "CFBundleVersion": "13", "KongWriterReleaseTag": "v0.1.0-alpha.13"})
         framework = source / "Contents" / "Frameworks"
         old_executable = old / "Contents" / "MacOS" / "KongWriter"
         run("clang", "-fobjc-arc", "-F", framework, "-framework", "Cocoa", "-framework", "Sparkle",
@@ -127,7 +127,7 @@ def main():
         for app in (old, new):
             run("codesign", "--force", "--sign", "-", app)
             run("codesign", "--verify", "--deep", "--strict", app)
-        asset = fixture / "KongWriter-12.zip"
+        asset = fixture / "KongWriter-13.zip"
         run("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", new, asset)
         archive = asset.read_bytes()
         signature = run(signer, "-p", "--ed-key-file", secret, asset, capture_output=True, text=True).stdout.strip()
@@ -135,8 +135,8 @@ def main():
         feed.write_text(
             '<?xml version="1.0" encoding="UTF-8"?>\n'
             '<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">'
-            '<channel><title>KongWriter disposable update test</title><item><title>alpha.12</title>'
-            '<sparkle:version>12</sparkle:version><sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>'
+            '<channel><title>KongWriter disposable update test</title><item><title>alpha.13</title>'
+            '<sparkle:version>13</sparkle:version><sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>'
             f'<enclosure url={quoteattr(origin + "/" + asset.name)} length="{len(archive)}" '
             f'type="application/octet-stream" sparkle:edSignature={quoteattr(signature)} /></item></channel></rss>',
             encoding="utf-8",
@@ -163,9 +163,9 @@ def main():
             procs.append(dropped)
             dropped.wait(timeout=60)
             assert receipt.read_text().startswith("rejected: "), receipt.read_text()
-            assert version() == "11"
+            assert version() == "12"
             run("codesign", "--verify", "--deep", "--strict", old)
-            print("Disconnected transfer rejected; alpha.11 still installed.", flush=True)
+            print("Disconnected transfer rejected; alpha.12 still installed.", flush=True)
             disconnect.unlink()
             receipt.unlink()
             asset.unlink()
@@ -173,9 +173,9 @@ def main():
             procs.append(incomplete)
             incomplete.wait(timeout=60)
             assert receipt.read_text().startswith("rejected: "), receipt.read_text()
-            assert version() == "11"
+            assert version() == "12"
             run("codesign", "--verify", "--deep", "--strict", old)
-            print("Missing network asset rejected; alpha.11 still installed.", flush=True)
+            print("Missing network asset rejected; alpha.12 still installed.", flush=True)
             receipt.unlink()
 
             # Change the archive without changing the advertised signature or length.
@@ -184,15 +184,15 @@ def main():
             procs.append(rejected)
             rejected.wait(timeout=60)
             assert receipt.read_text().startswith("rejected: "), receipt.read_text()
-            assert version() == "11"
+            assert version() == "12"
             run("codesign", "--verify", "--deep", "--strict", old)
-            print("Changed archive rejected; alpha.11 still installed.", flush=True)
+            print("Changed archive rejected; alpha.12 still installed.", flush=True)
 
             asset.write_bytes(archive)
             receipt.unlink()
             installed = subprocess.Popen([old_executable])
             procs.append(installed)
-            wait_until(lambda: version() == "12", timeout=70)
+            wait_until(lambda: version() == "13", timeout=70)
             installed.wait(timeout=20)
             run("codesign", "--verify", "--deep", "--strict", old)
 
@@ -206,7 +206,7 @@ def main():
 
             relaunch = wait_until(new_pid, timeout=30)
             run(old_executable, "--read-recovery-test", checkpoints, timeout=18)
-            print("Sparkle replaced alpha.11 with alpha.12, relaunched it and both draft checkpoints reopened.", flush=True)
+            print("Sparkle replaced alpha.12 with alpha.13, relaunched it and both draft checkpoints reopened.", flush=True)
         finally:
             if relaunch:
                 import os
