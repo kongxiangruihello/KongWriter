@@ -84,7 +84,7 @@ struct SourceEditor: View {
 
     private var optionalCommands: [ToolbarCommand] {
         if kind == .plain { [.paragraph, .fontSize, .replace, .redo, .paste, .pdf, .word] }
-        else { [.heading, .insert, .bold, .italic, .fontSize, .replace, .redo] }
+        else { [.heading, .insert, .bold, .italic, .replace, .redo, .fontSize] }
     }
 
     var sourceToolbar: some View {
