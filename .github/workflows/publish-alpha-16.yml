@@ -1,0 +1,54 @@
+name: Publish verified KongWriter alpha.16 online update
+on:
+  push:
+    branches: ['release/v0.1.0-alpha.16']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kongwriter-personal-production-feed
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.event.created && github.ref == 'refs/heads/release/v0.1.0-alpha.16'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TESTED: '2358b1a9d89f902c11d51c2135e4a6a48eeb2902'
+      MERGED: '19e89e7cd5508a2e87e5f58cf618e8ff49d80c73'
+      EXPECTED_TREE: '069f27cb6658501b40e5139c0a2ed0fdf467aa94'
+      VERIFY_RUN: '47250287044'
+    steps:
+      - name: Verify the source tree and passing macOS and DOCX tests
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$GH_REPO/git/commits/$TESTED" --jq '.tree.sha')" == "$EXPECTED_TREE" ]]
+          [[ "$(gh api "repos/$GH_REPO/git/commits/$MERGED" --jq '.tree.sha')" == "$EXPECTED_TREE" ]]
+          gh api "repos/$GH_REPO/actions/runs/$VERIFY_RUN" |
+            jq -e --arg tested "$TESTED" '.head_sha == $tested and .status == "completed" and .conclusion == "success"'
+          gh api "repos/$GH_REPO/actions/runs/$VERIFY_RUN/jobs" |
+            jq -e '.jobs | map(select(.conclusion == "success").name) | contains(["textkit (macos-15)", "textkit (macos-26)", "docx"])'
+  release:
+    needs: verify
+    runs-on: macos-26
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '19e89e7cd5508a2e87e5f58cf618e8ff49d80c73'
+          persist-credentials: false
+      - name: Package and publish the signed in-app update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KONGWRITER_SPARKLE_PRIVATE_KEY: ${{ secrets.KONGWRITER_SPARKLE_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '19e89e7cd5508a2e87e5f58cf618e8ff49d80c73'
+          bash Tools/publish-personal-update.sh v0.1.0-alpha.16
