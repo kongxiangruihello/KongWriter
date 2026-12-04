@@ -319,31 +319,24 @@ struct DraftWindow: View {
 
     private func editorToolbarRow(visibleCount: Int) -> some View {
         let visible = Set(ToolbarCommand.allCases.prefix(visibleCount))
-        return ToolbarGroups {
-            HStack(spacing: 8) {
-                Button { showOutline.toggle() } label: { Label("大纲", systemImage: "sidebar.left") }
-                    .foregroundStyle(showOutline ? Color.accentColor : Color.primary)
-                if visible.contains(.imported) { editorToolbarCommand(.imported, inMenu: false) }
-                if visible.contains(.export) { editorToolbarCommand(.export, inMenu: false) }
-                Menu {
-                    ForEach(WriterParagraphStyle.allCases) { style in
-                        Button(style.title) { editor?.useStyle(style) }
-                    }
-                    Divider()
-                    Button("清除格式") { editor?.resetFormatting() }
-                    Button("粘贴纯文本") { editor?.pasteAsPlainText(nil) }
-                } label: { Label("段落样式", systemImage: "textformat") }
-                if visible.contains(.formatBar) { editorToolbarCommand(.formatBar, inMenu: false) }
-                Button { showSearch.toggle() } label: { Label("查找与替换", systemImage: "magnifyingglass") }
-            }
-
-            let documentCommands = [ToolbarCommand.preview, .library, .review, .inspector].filter(visible.contains)
-            if !documentCommands.isEmpty {
-                HStack(spacing: 8) {
-                    ForEach(documentCommands, id: \.self) { command in
-                        editorToolbarCommand(command, inMenu: false)
-                    }
+        return ToolbarItems {
+            Button { showOutline.toggle() } label: { Label("大纲", systemImage: "sidebar.left") }
+                .foregroundStyle(showOutline ? Color.accentColor : Color.primary)
+            if visible.contains(.imported) { editorToolbarCommand(.imported, inMenu: false) }
+            if visible.contains(.export) { editorToolbarCommand(.export, inMenu: false) }
+            Menu {
+                ForEach(WriterParagraphStyle.allCases) { style in
+                    Button(style.title) { editor?.useStyle(style) }
                 }
+                Divider()
+                Button("清除格式") { editor?.resetFormatting() }
+                Button("粘贴纯文本") { editor?.pasteAsPlainText(nil) }
+            } label: { Label("段落样式", systemImage: "textformat") }
+            if visible.contains(.formatBar) { editorToolbarCommand(.formatBar, inMenu: false) }
+            Button { showSearch.toggle() } label: { Label("查找与替换", systemImage: "magnifyingglass") }
+
+            ForEach([ToolbarCommand.preview, .library, .review, .inspector].filter(visible.contains), id: \.self) { command in
+                editorToolbarCommand(command, inMenu: false)
             }
 
             Menu {
