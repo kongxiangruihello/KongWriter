@@ -40,7 +40,7 @@ struct FormatBar: View {
     }
 
     private var expandedToolbar: some View {
-        HStack(spacing: 13) {
+        ToolbarGroups(minimumSpacing: 13) {
             VStack(alignment: .leading, spacing: Self.rowSpacing) {
                 fontControls
                 characterControls
@@ -50,14 +50,16 @@ struct FormatBar: View {
                 listControls
                 paragraphControls
             }
-        }.fixedSize()
+        }
     }
 
     private var compactToolbar: some View {
         VStack(alignment: .leading, spacing: Self.rowSpacing) {
-            HStack(spacing: 7) {
-                fontMenu
-                sizeMenu
+            ToolbarGroups {
+                HStack(spacing: 7) {
+                    fontMenu
+                    sizeMenu
+                }
                 Menu {
                     caseMenu(iconOnly: false)
                     Button("增大字号") { setSize(pointSize + 1) }
@@ -77,16 +79,18 @@ struct FormatBar: View {
                 } label: { Label("更多", systemImage: "ellipsis.circle") }
                 .help("更多格式操作")
             }.frame(height: Self.rowHeight)
-            HStack(spacing: 5) {
-                characterBasics
-                Divider().frame(height: 19)
-                listButtons
-                listMenu
-                Divider().frame(height: 19)
-                alignment("左对齐", "text.alignleft", .left)
-                alignment("居中", "text.aligncenter", .center)
+            ToolbarGroups {
+                HStack(spacing: 5) { characterBasics }
+                HStack(spacing: 5) {
+                    listButtons
+                    listMenu
+                }
+                HStack(spacing: 5) {
+                    alignment("左对齐", "text.alignleft", .left)
+                    alignment("居中", "text.aligncenter", .center)
+                }
             }.frame(height: Self.rowHeight)
-        }.fixedSize()
+        }
     }
 
     private var fontControls: some View {
