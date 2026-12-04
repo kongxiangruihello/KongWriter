@@ -3,6 +3,7 @@ import Foundation
 struct ManuscriptHit: Identifiable, Equatable {
     let chapter: Int
     let range: NSRange
+    let context: String
     var id: String { "\(chapter):\(range.location):\(range.length)" }
 }
 
@@ -15,18 +16,27 @@ enum ManuscriptSearch {
             guard draft.chapters.indices.contains(index), let text = try? draft.chapters[index].attributedText() else {
                 return []
             }
-            let value = text.string as NSString
-            var results: [ManuscriptHit] = []
-            var offset = 0
-            while offset < value.length {
-                let remaining = NSRange(location: offset, length: value.length - offset)
-                let match = value.range(of: query, options: .caseInsensitive, range: remaining)
-                guard match.location != NSNotFound, match.length > 0 else { break }
-                results.append(ManuscriptHit(chapter: index, range: match))
-                offset = NSMaxRange(match)
-            }
-            return results
+            return matches(query, text: text.string, chapter: index)
         }
+    }
+
+    static func matches(_ query: String, text: String, chapter: Int = 0) -> [ManuscriptHit] {
+        guard !query.isEmpty else { return [] }
+        let value = text as NSString
+        var results: [ManuscriptHit] = []
+        var offset = 0
+        while offset < value.length {
+            let remaining = NSRange(location: offset, length: value.length - offset)
+            let range = value.range(of: query, options: .caseInsensitive, range: remaining)
+            guard range.location != NSNotFound, range.length > 0 else { break }
+            let start = max(0, range.location - 24)
+            let end = min(value.length, NSMaxRange(range) + 32)
+            let span = value.rangeOfComposedCharacterSequences(for: NSRange(location: start, length: end - start))
+            let context = value.substring(with: span).components(separatedBy: .newlines).joined(separator: " ")
+            results.append(ManuscriptHit(chapter: chapter, range: range, context: context))
+            offset = NSMaxRange(range)
+        }
+        return results
     }
 
     static func replacing(_ hits: [ManuscriptHit], with replacement: String, in draft: DraftDocument) throws -> DraftDocument {

@@ -29,7 +29,8 @@ struct DraftWindow: View {
     @State private var showSearch = false
     @State private var query = ""
     @State private var replacement = ""
-    @State private var searchWholeManuscript = false
+    @State private var searchWholeManuscript = true
+    @State private var outlinePosition = 0
     @State private var searchRefresh: Task<Void, Never>?
     @State private var searchHits: [ManuscriptHit] = []
     @State private var confirmReplacement = false
@@ -93,6 +94,9 @@ struct DraftWindow: View {
     var body: some View {
         editorDialogs
             .onAppear(perform: prepareDocumentWindow)
+            .onReceive(NotificationCenter.default.publisher(for: NSView.boundsDidChangeNotification)) { notification in
+                if showOutline, let offset = outlineScrollOffset(notification, editor: editor) { outlinePosition = offset }
+            }
             .onDisappear(perform: closeDocumentWindow)
             .onChange(of: fileURL) { trackDocument(fileURL) }
             .onChange(of: editor) { restoreWorkspacePosition() }
@@ -464,7 +468,7 @@ struct DraftWindow: View {
                         Text("二级").tag(2)
                         Text("三级").tag(3)
                     }.pickerStyle(.segmented)
-                    let currentHeading = headingItems.last { $0.offset <= selection.location }?.offset
+                    let currentHeading = headingItems.last { $0.level <= headingDepth && $0.offset <= outlinePosition }?.offset
                     ForEach(headingItems.filter { $0.level <= headingDepth }, id: \.offset) { item in
                         Button(item.title) { editor?.navigate(NSRange(location: item.offset, length: 0)) }
                             .buttonStyle(.plain).padding(.leading, CGFloat(max(0, item.level - 1)) * 8)
@@ -582,19 +586,23 @@ struct DraftWindow: View {
                 Button("全部替换") { confirmReplacement = true }.disabled(searchHits.isEmpty)
                 Button { showSearch = false } label: { Image(systemName: "xmark") }.accessibilityLabel("关闭查找")
             }
-            if searchWholeManuscript && !searchHits.isEmpty {
-                let grouped = Dictionary(grouping: searchHits, by: \.chapter)
-                ScrollView(.horizontal) {
-                    HStack {
-                        ForEach(grouped.keys.sorted(), id: \.self) { index in
-                            if let first = grouped[index]?.first, document.chapters.indices.contains(index) {
-                                Button("\(document.chapters[index].title)（\(grouped[index]?.count ?? 0)）") {
-                                    navigate(first)
-                                }.buttonStyle(.bordered)
+            if !searchHits.isEmpty {
+                ScrollView {
+                    LazyVStack(alignment: .leading) {
+                        ForEach(searchHits) { hit in
+                            if document.chapters.indices.contains(hit.chapter) {
+                                Button {
+                                    navigate(hit)
+                                } label: {
+                                    HStack {
+                                        Text(document.chapters[hit.chapter].title).foregroundStyle(.secondary)
+                                        Text(verbatim: hit.context).lineLimit(1)
+                                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                                }.buttonStyle(.plain)
                             }
                         }
                     }
-                }
+                }.frame(maxHeight: 110)
             }
         }.padding(7)
     }
@@ -1547,6 +1555,7 @@ struct DraftWindow: View {
     }
 
     private func trackSelection(_ range: NSRange) {
+        outlinePosition = range.location
         selection = range
         if workspacePosition == nil, let url = fileURL, range.location != NSNotFound {
             workspace.remember(url, chapter: document.chapters[currentIndex].id, caret: range.location)

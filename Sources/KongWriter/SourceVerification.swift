@@ -52,6 +52,11 @@ enum SourceVerification {
               rendered.allSatisfy({ $0.text.runs.allSatisfy { $0.link == nil } }) else {
             throw CocoaError(.fileReadCorruptFile)
         }
+        let matches = ManuscriptSearch.matches("论语", text: "𠮷《论语》卷一。\n《论语》卷二。")
+        guard matches.map(\.range.location) == [3, 11],
+              matches.allSatisfy({ $0.context.contains("卷一") && $0.context.contains("卷二") }) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
         try verifyPlainTextTools()
         try verifyMarkupTools()
         print("Source format encoding, safe markup preview and headings passed.")
