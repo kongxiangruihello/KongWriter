@@ -125,28 +125,18 @@ struct SourceEditor: View {
     private func toolbarRow(visibleCount: Int) -> some View {
         let visible = Set(optionalCommands.prefix(visibleCount))
         let formatCommands: [ToolbarCommand] = kind == .plain ? [.paragraph, .paste, .pdf, .word] : [.heading, .bold, .italic, .insert]
-        return ToolbarGroups {
-            HStack(spacing: 6) {
-                tool("保存（⌘S）", symbol: "square.and.arrow.down", action: save)
-                if visible.contains(.fontSize) { toolbarCommand(.fontSize, inMenu: false) }
-                tool("查找（⌘F）", symbol: "magnifyingglass") { find(.showFindInterface) }
-                if visible.contains(.replace) { toolbarCommand(.replace, inMenu: false) }
-                tool("撤销（⌘Z）", symbol: "arrow.uturn.backward") { replayUndo() }
-                if visible.contains(.redo) { toolbarCommand(.redo, inMenu: false) }
+        return ToolbarItems {
+            tool("保存（⌘S）", symbol: "square.and.arrow.down", action: save)
+            if visible.contains(.fontSize) { toolbarCommand(.fontSize, inMenu: false) }
+            tool("查找（⌘F）", symbol: "magnifyingglass") { find(.showFindInterface) }
+            if visible.contains(.replace) { toolbarCommand(.replace, inMenu: false) }
+            tool("撤销（⌘Z）", symbol: "arrow.uturn.backward") { replayUndo() }
+            if visible.contains(.redo) { toolbarCommand(.redo, inMenu: false) }
+            ForEach(formatCommands.filter(visible.contains), id: \.self) { command in
+                toolbarCommand(command, inMenu: false)
             }
-
-            if formatCommands.contains(where: visible.contains) {
-                HStack(spacing: 6) {
-                    ForEach(formatCommands.filter(visible.contains), id: \.self) { command in
-                        toolbarCommand(command, inMenu: false)
-                    }
-                }
-            }
-
-            HStack(spacing: 6) {
-                if kind != .plain { previewButton }
-                moreMenu(hidden: optionalCommands.dropFirst(visibleCount))
-            }
+            if kind != .plain { previewButton }
+            moreMenu(hidden: optionalCommands.dropFirst(visibleCount))
         }
     }
 

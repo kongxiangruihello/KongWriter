@@ -54,7 +54,7 @@ enum ProductionVerification {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         for kind in WriterSourceKind.allCases {
             let source = SourceEditor(document: .constant(SourceFile(kind)), kind: kind, fileURL: nil, save: {})
-            for width in [420, 868] {
+            for width in [420, 868, 1100] {
                 try capture(source.sourceToolbar, width: width, height: SourceEditor.toolbarHeight,
                             at: directory.appendingPathComponent("\(kind.rawValue)-\(width).png"))
             }
@@ -95,6 +95,21 @@ enum ProductionVerification {
         }
         guard hasTrailingControls else {
             throw WordTransferError.incompatible("\(url.lastPathComponent) 的右侧没有显示工具。")
+        }
+        // A right-aligned More button alone used to pass the edge check
+        // even with a large empty gap in the middle of the source toolbar.
+        if height == SourceEditor.toolbarHeight && width >= 868 {
+            var emptyColumns = 0
+            for x in 0..<bitmap.pixelsWide {
+                let hasInk = (inset..<(bitmap.pixelsHigh - inset)).contains { y in
+                    guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+                    return color.alphaComponent > 0.5 && min(color.redComponent, color.greenComponent, color.blueComponent) < 0.7
+                }
+                emptyColumns = hasInk ? 0 : emptyColumns + 1
+                if CGFloat(emptyColumns) > bounds.width * scale / 7 {
+                    throw WordTransferError.incompatible("工具栏中有过大的连续空白：\(url.lastPathComponent)")
+                }
+            }
         }
         guard let png = bitmap.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
         try png.write(to: url)
