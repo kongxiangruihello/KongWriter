@@ -21,6 +21,8 @@ struct SourceEditor: View {
     @State private var pasteReview: PasteReview?
     @State private var showSyntax = false
     @State private var showOutline = false
+    @State private var outlinePosition = 0
+    @State private var showSearch = false
     @AppStorage("writerMarkupPointSize") private var markupPointSize = 14
 
     private var pointSize: Binding<Int> {
@@ -31,15 +33,18 @@ struct SourceEditor: View {
         VStack(spacing: 0) {
             sourceToolbar
             if originalChanged { conflictNotice }
+            if showSearch { SourceSearchPanel(text: document.text, editor: editor, kind: kind) { showSearch = false } }
             HSplitView {
+                if showOutline && kind == .markdown { outline.frame(minWidth: 140, idealWidth: 180, maxWidth: 240) }
                 SourceTextView(text: $document.text, view: $editor, pointSize: CGFloat(pointSize.wrappedValue),
                                initialCaret: fileURL.flatMap { workspace.entry(for: $0)?.caret } ?? (fileURL == nil && kind == .html ? MarkupTools.bodyStart(in: document.text) : nil),
                                selectionChanged: { caret in
+                                   outlinePosition = caret
                                    if let fileURL { workspace.remember(fileURL, chapter: nil, caret: caret) }
                                })
                     .frame(minWidth: 220, maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityLabel("\(kind.title) 源码")
-                if showPreview && kind != .plain {
+                if showPreview && kind != .plain && !showOutline {
                     SourcePreviewPane(blocks: preview).frame(minWidth: 162, maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
@@ -68,6 +73,9 @@ struct SourceEditor: View {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 record(document)
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .sourceSearchRequested)) { event in
+            if let target = event.object as? NSTextView, target === editor { showSearch = true }
         }
         .onChange(of: fileURL) { track(fileURL) }
         .onChange(of: phase) { if phase == .active { inspectOriginal() } }
@@ -119,7 +127,9 @@ struct SourceEditor: View {
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
         .accessibilityIdentifier(kind == .plain ? "writer-plain-text-toolbar" : "writer-markup-toolbar")
-        .popover(isPresented: $showOutline, arrowEdge: .bottom) { outline }
+        .onReceive(NotificationCenter.default.publisher(for: NSView.boundsDidChangeNotification)) { notification in
+            if showOutline, let offset = outlineScrollOffset(notification, editor: editor) { outlinePosition = offset }
+        }
     }
 
     private func toolbarRow(visibleCount: Int) -> some View {
@@ -179,7 +189,7 @@ struct SourceEditor: View {
                 Divider()
             }
             if kind == .markdown {
-                Button("文章大纲…") { showOutline = true }
+                Button(showOutline ? "隐藏文章大纲" : "显示文章大纲") { showOutline.toggle() }
                 paragraphMenu
             }
             if kind != .plain {
@@ -246,22 +256,29 @@ struct SourceEditor: View {
 
     private var outline: some View {
         let headings = MarkupTools.markdownHeadings(in: document.text)
-        return ScrollView {
+        let current = headings.last { $0.id <= outlinePosition }?.id
+        return VStack(alignment: .leading) {
+            HStack {
+                Text("文章大纲").font(.headline)
+                Spacer()
+                Button { showOutline = false } label: { Image(systemName: "xmark") }.accessibilityLabel("关闭大纲")
+            }.padding(8)
+            ScrollView {
             VStack(alignment: .leading, spacing: 6) {
                 if headings.isEmpty { Text("添加标题后，可从这里跳转。").foregroundStyle(.secondary) }
                 ForEach(headings) { heading in
                     Button {
-                        showOutline = false
                         guard let editor, !editor.hasMarkedText(), editor.string == document.text else { return }
                         editor.setSelectedRange(NSRange(location: heading.id, length: 0))
                         editor.scrollRangeToVisible(editor.selectedRange())
                         editor.window?.makeFirstResponder(editor)
                     } label: {
-                        Text(heading.title).lineLimit(1).padding(.leading, CGFloat(heading.level - 1) * 8)
+                        Text(heading.title).foregroundStyle(current == heading.id ? Color.accentColor : Color.primary).lineLimit(1).padding(.leading, CGFloat(heading.level - 1) * 8)
                     }.buttonStyle(.plain)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
-        }.frame(width: 280, height: 190)
+            }
+        }
         .accessibilityLabel("Markdown 文章大纲")
     }
 
@@ -285,11 +302,7 @@ struct SourceEditor: View {
     }
 
     private func find(_ action: NSTextFinder.Action) {
-        guard let editor else { return }
-        let item = NSMenuItem()
-        item.tag = action.rawValue
-        editor.window?.makeFirstResponder(editor)
-        editor.performTextFinderAction(item)
+        showSearch = true
     }
 
     private func replayUndo(redo: Bool = false) {
@@ -472,11 +485,12 @@ private struct SourceTextView: NSViewRepresentable {
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
-        let editor = NSTextView(usingTextLayoutManager: true)
+        let editor = SourceFindTextView(usingTextLayoutManager: true)
         editor.isRichText = false
         editor.importsGraphics = false
         editor.allowsUndo = true
         editor.usesFindBar = true
+        scroll.contentView.postsBoundsChangedNotifications = true
         editor.isAutomaticQuoteSubstitutionEnabled = false
         editor.isAutomaticDashSubstitutionEnabled = false
         editor.isAutomaticTextReplacementEnabled = false
