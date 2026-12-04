@@ -34,16 +34,9 @@ enum ProductionVerification {
     }
 
     private static func verifySourceToolbarLayout() throws {
-        let widths: [(CGFloat, SourceEditor.ToolbarDensity)] = [
-            (570, .compact), (719, .compact), (720, .standard),
-            (880, .standard), (919, .standard), (920, .expanded), (1100, .expanded),
-        ]
-        guard widths.allSatisfy({ width, expected in SourceEditor.ToolbarDensity(width: width) == expected }) else {
-            throw WordTransferError.incompatible("源码工具栏在默认宽度或切换边界使用了错误的显示档位。")
-        }
         for kind in WriterSourceKind.allCases {
             let source = SourceEditor(document: .constant(SourceFile(kind)), kind: kind, fileURL: nil, save: {})
-            for (width, _) in widths {
+            for width in [420.0, 570.0, 868.0, 1100.0] {
                 let view = NSHostingView(rootView: TallFormatBarProposal(width: width) { source.sourceToolbar })
                 let fitted = view.fittingSize
                 guard fitted.width <= width + 1, abs(fitted.height - SourceEditor.toolbarHeight) < 1 else {
@@ -51,7 +44,48 @@ enum ProductionVerification {
                 }
             }
         }
-        print("TXT, Markdown and HTML toolbars fit compact, standard and expanded window proposals, including the default width.")
+        print("TXT, Markdown and HTML toolbars fit window proposals from 420 to 1100 points.")
+        try captureToolbarSamples()
+    }
+
+    private static func captureToolbarSamples() throws {
+        guard let output = ProcessInfo.processInfo.environment["KONGWRITER_TOOLBAR_SCREENSHOTS"] else { return }
+        let directory = URL(fileURLWithPath: output, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for kind in WriterSourceKind.allCases {
+            let source = SourceEditor(document: .constant(SourceFile(kind)), kind: kind, fileURL: nil, save: {})
+            for width in [420, 868] {
+                try capture(source.sourceToolbar, width: width, height: SourceEditor.toolbarHeight,
+                            at: directory.appendingPathComponent("\(kind.rawValue)-\(width).png"))
+            }
+        }
+        let editor = WriterTextView(usingTextLayoutManager: true)
+        let format = FormatBar(editor: editor, selection: NSRange(location: 0, length: 0))
+        let draft = DraftWindow(document: .constant(DraftDocument()), fileURL: nil)
+        for width in [600, 868, 1100] {
+            try capture(VStack(spacing: 0) { draft.editorToolbar; format }, width: width,
+                        height: SourceEditor.toolbarHeight + FormatBar.height,
+                        at: directory.appendingPathComponent("manuscript-\(width).png"))
+        }
+    }
+
+    private static func capture<Content: View>(_ content: Content, width: Int, height: CGFloat, at url: URL) throws {
+        let bounds = NSRect(x: 0, y: 0, width: CGFloat(width), height: height)
+        let root = content.frame(width: bounds.width, height: bounds.height).environment(\.colorScheme, .light)
+        let host = NSHostingView(rootView: root)
+        let window = NSWindow(contentRect: bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        host.displayIfNeeded()
+        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        guard let png = bitmap.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+        try png.write(to: url)
     }
 
     private static func verifyFormatting(in root: URL) throws {

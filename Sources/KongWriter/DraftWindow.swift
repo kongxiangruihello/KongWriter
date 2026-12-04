@@ -24,8 +24,6 @@ struct DraftWindow: View {
     @State private var editor: WriterTextView?
     @State private var selection = NSRange(location: 0, length: 0)
     @AppStorage("writerShowFormatBar") private var showFormatBar = true
-    nonisolated private static let expandedEditorToolbarWidth: CGFloat = 1040
-    @State private var expandedEditorToolbar = false
     @State private var showOutline = true
     @State private var showInspector = false
     @State private var showSearch = false
@@ -107,10 +105,6 @@ struct DraftWindow: View {
 
     private var editorSheets: some View {
         writingArea
-            .onGeometryChange(for: Bool.self) { $0.size.width >= Self.expandedEditorToolbarWidth } action: {
-                expandedEditorToolbar = $0
-            }
-            .toolbar { editorToolbar }
         .sheet(isPresented: $showPreview) {
             if let preview {
                 VStack {
@@ -235,6 +229,8 @@ struct DraftWindow: View {
 
     private var writingArea: some View {
         VStack(spacing: 0) {
+            editorToolbar
+            Divider()
             if showFormatBar {
                 FormatBar(editor: imported?.readOnly == true ? nil : editor, selection: selection)
                 Divider()
@@ -282,12 +278,24 @@ struct DraftWindow: View {
         .frame(minWidth: 600, minHeight: 430)
     }
 
-    @ToolbarContentBuilder
-    private var editorToolbar: some ToolbarContent {
-        ToolbarItemGroup {
+    var editorToolbar: some View {
+        ViewThatFits(in: .horizontal) {
+            editorToolbarRow(expanded: true)
+            editorToolbarRow(expanded: false)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: SourceEditor.toolbarHeight)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .buttonStyle(.borderless)
+        .menuStyle(.borderlessButton)
+        .background(.bar)
+    }
+
+    private func editorToolbarRow(expanded: Bool) -> some View {
+        HStack(spacing: 8) {
             Button { showOutline.toggle() } label: { Label("大纲", systemImage: "sidebar.left") }
                 .foregroundStyle(showOutline ? Color.accentColor : Color.primary)
-            if expandedEditorToolbar {
+            if expanded {
                 importMenu(icon: true)
                 exportMenu(icon: true)
             }
@@ -299,12 +307,12 @@ struct DraftWindow: View {
                 Button("清除格式") { editor?.resetFormatting() }
                 Button("粘贴纯文本") { editor?.pasteAsPlainText(nil) }
             } label: { Label("段落样式", systemImage: "textformat") }
-            if expandedEditorToolbar {
+            if expanded {
                 Button { showFormatBar.toggle() } label: { Label("格式工具栏", systemImage: "textformat") }
                     .foregroundStyle(showFormatBar ? Color.accentColor : Color.primary)
             }
             Button { showSearch.toggle() } label: { Label("查找与替换", systemImage: "magnifyingglass") }
-            if expandedEditorToolbar {
+            if expanded {
                 Button { presentPages() } label: { Label("分页预览", systemImage: "doc.richtext") }
                 Button { showLibrary = true } label: { Label("脚注与文献", systemImage: "books.vertical") }
                 reviewMenu(icon: true)
@@ -312,7 +320,7 @@ struct DraftWindow: View {
                     .foregroundStyle(showInspector ? Color.accentColor : Color.primary)
             }
             Menu {
-                if !expandedEditorToolbar {
+                if !expanded {
                     importMenu(icon: false)
                     exportMenu(icon: false)
                     Toggle("格式工具栏", isOn: $showFormatBar)
@@ -333,6 +341,7 @@ struct DraftWindow: View {
             } label: { Label("更多", systemImage: "ellipsis.circle") }
             .help("更多文稿操作")
         }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private func importMenu(icon: Bool) -> some View {

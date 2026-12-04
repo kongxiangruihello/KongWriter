@@ -33,10 +33,10 @@ struct SourceEditor: View {
             HSplitView {
                 SourceTextView(text: $document.text, view: $editor, pointSize: CGFloat(pointSize.wrappedValue),
                                initialCaret: fileURL == nil && kind == .html ? MarkupTools.bodyStart(in: document.text) : nil)
-                    .frame(minWidth: 280, maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: 220, maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityLabel("\(kind.title) 源码")
                 if showPreview && kind != .plain {
-                    SourcePreviewPane(blocks: preview).frame(minWidth: 250, maxWidth: .infinity, maxHeight: .infinity)
+                    SourcePreviewPane(blocks: preview).frame(minWidth: 162, maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             Divider()
@@ -46,7 +46,7 @@ struct SourceEditor: View {
                 Text("\(document.text.count) 字符").monospacedDigit()
             }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 14).padding(.vertical, 6)
         }
-        .frame(minWidth: 540, minHeight: 380)
+        .frame(minWidth: 400, minHeight: 380)
         .onAppear {
             track(fileURL)
             showPreview = kind != .plain
@@ -78,23 +78,24 @@ struct SourceEditor: View {
         let enabled: Bool
     }
 
-    enum ToolbarDensity: Equatable {
-        case compact, standard, expanded
+    private enum ToolbarCommand: Hashable {
+        case fontSize, replace, redo, paragraph, paste, pdf, word, heading, bold, italic, insert
+    }
 
-        init(width: CGFloat) {
-            if width >= 920 { self = .expanded }
-            else if width >= 720 { self = .standard }
-            else { self = .compact }
-        }
+    private var optionalCommands: [ToolbarCommand] {
+        if kind == .plain { [.paragraph, .fontSize, .replace, .redo, .paste, .pdf, .word] }
+        else { [.heading, .insert, .bold, .italic, .fontSize, .replace, .redo] }
     }
 
     var sourceToolbar: some View {
-        GeometryReader { geometry in
-            toolbarRow(density: ToolbarDensity(width: geometry.size.width))
-                .padding(.horizontal, 12)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        ViewThatFits(in: .horizontal) {
+            ForEach((0...optionalCommands.count).reversed(), id: \.self) { count in
+                toolbarRow(visibleCount: count)
+            }
         }
+        .padding(.horizontal, 12)
         .frame(height: Self.toolbarHeight)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .buttonStyle(.borderless)
         .menuStyle(.borderlessButton)
         .background(.bar)
@@ -103,69 +104,68 @@ struct SourceEditor: View {
         .popover(isPresented: $showOutline, arrowEdge: .bottom) { outline }
     }
 
-    private func toolbarRow(density: ToolbarDensity) -> some View {
-        HStack(spacing: 6) {
+    private func toolbarRow(visibleCount: Int) -> some View {
+        let visible = Set(optionalCommands.prefix(visibleCount))
+        let formatCommands: [ToolbarCommand] = kind == .plain ? [.paragraph, .paste, .pdf, .word] : [.heading, .bold, .italic, .insert]
+        return HStack(spacing: 6) {
             tool("保存（⌘S）", symbol: "square.and.arrow.down", action: save)
-            if density == .expanded { fontSizeMenu(iconOnly: true) }
+            if visible.contains(.fontSize) { toolbarCommand(.fontSize, inMenu: false) }
             tool("查找（⌘F）", symbol: "magnifyingglass") { find(.showFindInterface) }
-            if density == .expanded { tool("查找并替换", symbol: "arrow.left.arrow.right") { find(.showReplaceInterface) } }
+            if visible.contains(.replace) { toolbarCommand(.replace, inMenu: false) }
             tool("撤销（⌘Z）", symbol: "arrow.uturn.backward") { replayUndo() }
-            if density == .expanded { tool("重做（⇧⌘Z）", symbol: "arrow.uturn.forward") { replayUndo(redo: true) } }
+            if visible.contains(.redo) { toolbarCommand(.redo, inMenu: false) }
 
-            if density != .compact {
+            if formatCommands.contains(where: visible.contains) {
                 Divider().frame(height: 18).padding(.horizontal, 3)
-                if kind == .plain {
-                    paragraphMenu
-                    if density == .expanded {
-                        tool("整理粘贴…", symbol: "doc.on.clipboard", action: preparePaste)
-                        tool("导出 PDF…", symbol: "doc.richtext") { exportSource(.pdf) }
-                        tool("导出 Word…", symbol: "doc.text") { exportSource(.word) }
-                    }
-                } else {
-                    headingMenu
-                    if density == .expanded {
-                        tool("粗体", symbol: "bold") { insertMarkup(.bold) }
-                        tool("斜体", symbol: "italic") { insertMarkup(.italic) }
-                    }
-                    insertionMenu
+                ForEach(formatCommands.filter(visible.contains), id: \.self) { command in
+                    toolbarCommand(command, inMenu: false)
                 }
             }
             if kind != .plain { previewButton }
-            moreMenu(density: density)
+            moreMenu(hidden: optionalCommands.dropFirst(visibleCount))
         }
         .fixedSize(horizontal: true, vertical: false)
     }
 
-    private func moreMenu(density: ToolbarDensity) -> some View {
+    @ViewBuilder private func toolbarCommand(_ command: ToolbarCommand, inMenu: Bool) -> some View {
+        switch command {
+        case .fontSize: fontSizeMenu(iconOnly: !inMenu)
+        case .replace: commandButton("查找并替换", "arrow.left.arrow.right", inMenu: inMenu) { find(.showReplaceInterface) }
+        case .redo: commandButton("重做（⇧⌘Z）", "arrow.uturn.forward", inMenu: inMenu) { replayUndo(redo: true) }
+        case .paragraph: paragraphMenu
+        case .paste: commandButton("整理粘贴…", "doc.on.clipboard", inMenu: inMenu, action: preparePaste)
+        case .pdf: commandButton("导出 PDF…", "doc.richtext", inMenu: inMenu) { exportSource(.pdf) }
+        case .word: commandButton("导出 Word…", "doc.text", inMenu: inMenu) { exportSource(.word) }
+        case .heading: headingMenu
+        case .bold: commandButton("粗体", "bold", inMenu: inMenu) { insertMarkup(.bold) }
+        case .italic: commandButton("斜体", "italic", inMenu: inMenu) { insertMarkup(.italic) }
+        case .insert: insertionMenu
+        }
+    }
+
+    @ViewBuilder private func commandButton(_ title: String, _ symbol: String, inMenu: Bool,
+                                            action: @escaping () -> Void) -> some View {
+        if inMenu { Button(title, action: action) }
+        else { tool(title, symbol: symbol, action: action) }
+    }
+
+    private func moreMenu(hidden: ArraySlice<ToolbarCommand>) -> some View {
         Menu {
-            if density == .compact {
-                if kind == .plain { paragraphMenu }
-                else {
-                    headingMenu
-                    insertionMenu
-                }
-            }
-            if density != .expanded {
-                fontSizeMenu(iconOnly: false)
-                Button("查找并替换") { find(.showReplaceInterface) }
-                Button("重做（⇧⌘Z）") { replayUndo(redo: true) }
-                if kind != .plain {
-                    Button("粗体") { insertMarkup(.bold) }
-                    Button("斜体") { insertMarkup(.italic) }
-                }
+            if !hidden.isEmpty {
+                ForEach(hidden, id: \.self) { command in toolbarCommand(command, inMenu: true) }
                 Divider()
             }
             if kind == .markdown {
                 Button("文章大纲…") { showOutline = true }
                 paragraphMenu
             }
-            if density != .expanded || kind != .plain {
+            if kind != .plain {
                 Button("整理粘贴…", action: preparePaste)
                 Button("导出 PDF…") { exportSource(.pdf) }
                 Button("导出 Word…") { exportSource(.word) }
+                Button("语法参考…") { showSyntax = true }
+                Divider()
             }
-            if kind != .plain { Button("语法参考…") { showSyntax = true } }
-            Divider()
             Button("另存副本…", action: saveCopy)
             if let fileURL {
                 Button(workspace.entry(for: fileURL)?.favorite == true ? "取消收藏" : "收藏文件") {
