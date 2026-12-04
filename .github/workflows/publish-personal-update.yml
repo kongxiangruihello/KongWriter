@@ -13,6 +13,10 @@ on:
           - v0.1.0-alpha.8
           - v0.1.0-alpha.9
           - v0.1.0-alpha.10
+          - v0.1.0-alpha.11
+          - v0.1.0-alpha.12
+          - v0.1.0-alpha.13
+          - v0.1.0-alpha.14
 
 permissions:
   contents: read

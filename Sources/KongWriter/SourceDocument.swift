@@ -160,7 +160,7 @@ final class KongWriterSourceDocument: NSDocument {
 
     override func makeWindowControllers() {
         refreshWindowModel()
-        let view = SourceDocumentWindow(model: model) { [weak self] source in
+        let view = SourceDocumentWindow(model: model, save: { [weak self] in self?.save(nil) }) { [weak self] source in
             guard let self else { return }
             self.state.withLock { $0.source = source }
             self.model.source = source
@@ -184,10 +184,11 @@ private final class SourceWindowModel: ObservableObject {
 
 private struct SourceDocumentWindow: View {
     @ObservedObject var model: SourceWindowModel
+    let save: () -> Void
     let edit: (SourceFile) -> Void
 
     var body: some View {
-        SourceEditor(document: Binding(get: { model.source }, set: edit), kind: model.kind, fileURL: model.url)
+        SourceEditor(document: Binding(get: { model.source }, set: edit), kind: model.kind, fileURL: model.url, save: save)
     }
 }
 
@@ -205,10 +206,12 @@ struct SourceFile: Sendable {
     }
 
     func write(existing: FileWrapper?) throws -> FileWrapper {
-        let data = try SourceBytes.encode(text, as: encoding)
+        let data = try copyData()
         try saveBaseline.checkAndStage(existing: existing?.regularFileContents, output: data)
         return FileWrapper(regularFileWithContents: data)
     }
+
+    func copyData() throws -> Data { try SourceBytes.encode(text, as: encoding) }
 }
 
 enum SourceBytes {

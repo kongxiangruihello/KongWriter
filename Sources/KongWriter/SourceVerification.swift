@@ -1,6 +1,8 @@
 import Foundation
+import PDFKit
 
 enum SourceVerification {
+    @MainActor
     static func run() throws {
         let text = "《論語》𠮷\r\nCafe\u{301}\n"
         for encoding in SourceBytes.Encoding.allCases {
@@ -50,7 +52,70 @@ enum SourceVerification {
               rendered.allSatisfy({ $0.text.runs.allSatisfy { $0.link == nil } }) else {
             throw CocoaError(.fileReadCorruptFile)
         }
+        try verifyPlainTextTools()
+        try verifyMarkupTools()
         print("Source format encoding, safe markup preview and headings passed.")
+    }
+
+    @MainActor
+    private static func verifyMarkupTools() throws {
+        let selection = NSRange(location: 0, length: 4)
+        let list = MarkupTools.edit(.ordered, kind: .markdown, source: "甲\r\n乙", selection: selection)
+        let title = MarkupTools.edit(.heading(2), kind: .markdown, source: "論語", selection: NSRange(location: 0, length: 2))
+        let code = MarkupTools.edit(.codeBlock, kind: .html, source: "<tag>&", selection: NSRange(location: 0, length: 6))
+        let html = WriterSourceKind.html.initialText
+        guard list?.text == "1. 甲\r\n2. 乙", title?.text == "## 論語",
+              code?.text == "<pre><code>&lt;tag&gt;&amp;</code></pre>",
+              let caret = MarkupTools.bodyStart(in: html),
+              (html as NSString).substring(to: caret).hasSuffix("<body>\n"),
+              MarkupTools.markdownHeadings(in: "# 第一章\n\n~~~\n# 不在目录\n~~~\n## 第二节").map(\.title) == ["第一章", "第二节"] else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let formatted = try MarkupTools.exportText("# 標題\n\n**正文**", kind: .markdown)
+        let visibleHTML = try MarkupTools.exportText("<h2>論語</h2><script>hidden</script><p>經學</p>", kind: .html)
+        guard formatted.string == "標題\n正文",
+              formatted.attribute(.writerParagraphStyle, at: 0, effectiveRange: nil) as? String == "heading1",
+              visibleHTML.string == "論語\n經學" else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        print("Markdown and HTML toolbar commands, outline, and inert formatted export passed.")
+    }
+
+    @MainActor
+    private static func verifyPlainTextTools() throws {
+        let text = "甲𠮷\r\n\r\n乙"
+        let first = NSRange(location: 0, length: 3)
+        let second = NSRange(location: 7, length: 1)
+        let moved = PlainTextTools.paragraph(.down, text: text, selection: first)
+        let raised = PlainTextTools.paragraph(.up, text: text, selection: second)
+        let merged = PlainTextTools.paragraph(.merge, text: text, selection: first)
+        let split = PlainTextTools.paragraph(.split, text: text, selection: first)
+        guard moved?.text == "乙\r\n\r\n甲𠮷", moved?.selection == NSRange(location: 5, length: 3),
+              raised?.text == moved?.text, raised?.selection == NSRange(location: 0, length: 1),
+              merged?.range == NSRange(location: 3, length: 4), merged?.text == " ",
+              split?.text == "\r\n\r\n", split?.selection.location == 4,
+              PlainTextTools.paragraph(.up, text: text, selection: first) == nil,
+              PlainTextTools.joinLines("  甲 \r\n乙\t\r\n\r\nbook-\r\nmark  here", dehyphenate: true, compactSpaces: true)
+                == "甲乙\r\n\r\nbookmark here" else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: directory) }
+        let pdf = directory.appendingPathComponent("plain.pdf")
+        let word = directory.appendingPathComponent("plain.docx")
+        try PlainTextTools.ExportFormat.pdf.write("纯文本导出\n第二行", to: pdf)
+        try PlainTextTools.ExportFormat.word.write("纯文本导出\n第二行", to: word)
+        guard PDFDocument(url: pdf)?.string?.contains("纯文本导出") == true,
+              try DocxTransfer.read(word).text.string.contains("第二行") else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        do {
+            try PlainTextTools.ExportFormat.word.write("覆盖", to: word)
+            throw CocoaError(.fileWriteUnknown)
+        } catch WordTransferError.cannotOverwrite {}
+        print("Plain text paragraph tools, paste cleanup, and protected PDF/DOCX export passed.")
     }
 }
 

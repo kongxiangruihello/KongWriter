@@ -3,9 +3,11 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SourceEditor: View {
+    static let toolbarHeight: CGFloat = 40
     @Binding var document: SourceFile
     let kind: WriterSourceKind
     let fileURL: URL?
+    let save: () -> Void
     @ObservedObject private var workspace = WriterWorkspace.shared
     @Environment(\.scenePhase) private var phase
     @State private var editor: NSTextView?
@@ -14,12 +16,23 @@ struct SourceEditor: View {
     @State private var trackedURL: URL?
     @State private var originalChanged = false
     @State private var failure = ""
+    @AppStorage("writerPlainTextPointSize") private var plainTextPointSize = 14
+    @State private var pasteReview: PasteReview?
+    @State private var showSyntax = false
+    @State private var showOutline = false
+    @AppStorage("writerMarkupPointSize") private var markupPointSize = 14
+
+    private var pointSize: Binding<Int> {
+        kind == .plain ? $plainTextPointSize : $markupPointSize
+    }
 
     var body: some View {
         VStack(spacing: 0) {
+            sourceToolbar
             if originalChanged { conflictNotice }
             HSplitView {
-                SourceTextView(text: $document.text, view: $editor)
+                SourceTextView(text: $document.text, view: $editor, pointSize: CGFloat(pointSize.wrappedValue),
+                               initialCaret: fileURL == nil && kind == .html ? MarkupTools.bodyStart(in: document.text) : nil)
                     .frame(minWidth: 280, maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityLabel("\(kind.title) 源码")
                 if showPreview && kind != .plain {
@@ -34,7 +47,6 @@ struct SourceEditor: View {
             }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 14).padding(.vertical, 6)
         }
         .frame(minWidth: 540, minHeight: 380)
-        .toolbar { sourceToolbar }
         .onAppear {
             track(fileURL)
             showPreview = kind != .plain
@@ -55,6 +67,10 @@ struct SourceEditor: View {
         .alert("文件操作未完成", isPresented: Binding(get: { !failure.isEmpty }, set: { if !$0 { failure = "" } })) {
             Button("关闭", role: .cancel) { failure = "" }
         } message: { Text(failure) }
+        .sheet(item: $pasteReview) { review in
+            PlainTextPasteSheet(text: review.text, allowLineJoining: kind != .html) { applyPaste($0, review: review) }
+        }
+        .sheet(isPresented: $showSyntax) { syntaxReference }
     }
 
     private struct PreviewRequest: Hashable {
@@ -62,28 +78,254 @@ struct SourceEditor: View {
         let enabled: Bool
     }
 
-    @ToolbarContentBuilder
-    private var sourceToolbar: some ToolbarContent {
-        ToolbarItemGroup {
-            if kind != .plain {
-                Menu {
-                    Button("标题") { line(markdown: "# ", html: ("<h1>", "</h1>")) }
-                    Button("粗体") { wrap(markdown: "**", html: ("<strong>", "</strong>"), placeholder: "文字") }
-                    Button("斜体") { wrap(markdown: "*", html: ("<em>", "</em>"), placeholder: "文字") }
-                    Button("链接") { wrap(markdown: "[", suffix: "](https://)", html: ("<a href=\"https://\">", "</a>"), placeholder: "链接文字") }
-                    Button("项目符号") { line(markdown: "- ", html: ("<ul>\n  <li>", "</li>\n</ul>")) }
-                    Button("代码块") { wrap(markdown: "\n```\n", suffix: "\n```\n", html: ("<pre><code>", "</code></pre>"), placeholder: "代码") }
-                } label: { Label("插入格式", systemImage: "textformat") }
-                Button { showPreview.toggle() } label: { Label("预览", systemImage: "rectangle.split.2x1") }
-                    .foregroundStyle(showPreview ? Color.accentColor : Color.primary)
-            }
-            Button { editor?.performTextFinderAction(findSender()) } label: { Label("查找", systemImage: "magnifyingglass") }
-            if let fileURL {
-                Button { workspace.toggleFavorite(fileURL) } label: {
-                    Label("收藏", systemImage: workspace.entry(for: fileURL)?.favorite == true ? "star.fill" : "star")
+    enum ToolbarDensity: Equatable {
+        case compact, standard, expanded
+
+        init(width: CGFloat) {
+            if width >= 920 { self = .expanded }
+            else if width >= 720 { self = .standard }
+            else { self = .compact }
+        }
+    }
+
+    var sourceToolbar: some View {
+        GeometryReader { geometry in
+            toolbarRow(density: ToolbarDensity(width: geometry.size.width))
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        }
+        .frame(height: Self.toolbarHeight)
+        .buttonStyle(.borderless)
+        .menuStyle(.borderlessButton)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityIdentifier(kind == .plain ? "writer-plain-text-toolbar" : "writer-markup-toolbar")
+        .popover(isPresented: $showOutline, arrowEdge: .bottom) { outline }
+    }
+
+    private func toolbarRow(density: ToolbarDensity) -> some View {
+        HStack(spacing: 6) {
+            tool("保存（⌘S）", symbol: "square.and.arrow.down", action: save)
+            if density == .expanded { fontSizeMenu(iconOnly: true) }
+            tool("查找（⌘F）", symbol: "magnifyingglass") { find(.showFindInterface) }
+            if density == .expanded { tool("查找并替换", symbol: "arrow.left.arrow.right") { find(.showReplaceInterface) } }
+            tool("撤销（⌘Z）", symbol: "arrow.uturn.backward") { replayUndo() }
+            if density == .expanded { tool("重做（⇧⌘Z）", symbol: "arrow.uturn.forward") { replayUndo(redo: true) } }
+
+            if density != .compact {
+                Divider().frame(height: 18).padding(.horizontal, 3)
+                if kind == .plain {
+                    paragraphMenu
+                    if density == .expanded {
+                        tool("整理粘贴…", symbol: "doc.on.clipboard", action: preparePaste)
+                        tool("导出 PDF…", symbol: "doc.richtext") { exportSource(.pdf) }
+                        tool("导出 Word…", symbol: "doc.text") { exportSource(.word) }
+                    }
+                } else {
+                    headingMenu
+                    if density == .expanded {
+                        tool("粗体", symbol: "bold") { insertMarkup(.bold) }
+                        tool("斜体", symbol: "italic") { insertMarkup(.italic) }
+                    }
+                    insertionMenu
                 }
             }
+            if kind != .plain { previewButton }
+            moreMenu(density: density)
         }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func moreMenu(density: ToolbarDensity) -> some View {
+        Menu {
+            if density == .compact {
+                if kind == .plain { paragraphMenu }
+                else {
+                    headingMenu
+                    insertionMenu
+                }
+            }
+            if density != .expanded {
+                fontSizeMenu(iconOnly: false)
+                Button("查找并替换") { find(.showReplaceInterface) }
+                Button("重做（⇧⌘Z）") { replayUndo(redo: true) }
+                if kind != .plain {
+                    Button("粗体") { insertMarkup(.bold) }
+                    Button("斜体") { insertMarkup(.italic) }
+                }
+                Divider()
+            }
+            if kind == .markdown {
+                Button("文章大纲…") { showOutline = true }
+                paragraphMenu
+            }
+            if density != .expanded || kind != .plain {
+                Button("整理粘贴…", action: preparePaste)
+                Button("导出 PDF…") { exportSource(.pdf) }
+                Button("导出 Word…") { exportSource(.word) }
+            }
+            if kind != .plain { Button("语法参考…") { showSyntax = true } }
+            Divider()
+            Button("另存副本…", action: saveCopy)
+            if let fileURL {
+                Button(workspace.entry(for: fileURL)?.favorite == true ? "取消收藏" : "收藏文件") {
+                    workspace.toggleFavorite(fileURL)
+                }
+            }
+        } label: { Label("更多", systemImage: "ellipsis.circle") }
+        .help("更多编辑操作")
+    }
+
+    private func fontSizeMenu(iconOnly: Bool) -> some View {
+        Menu {
+            Picker("显示字号", selection: pointSize) {
+                ForEach([11, 12, 14, 16, 18, 20, 24], id: \.self) { Text("\($0) 点").tag($0) }
+            }
+        } label: {
+            if iconOnly { Label("显示字号", systemImage: "textformat.size").labelStyle(.iconOnly) }
+            else { Text("显示字号") }
+        }.help("调整屏幕显示字号")
+    }
+
+    private var paragraphMenu: some View {
+        Menu("段落") {
+            ForEach(PlainTextTools.ParagraphAction.allCases, id: \.self) { action in
+                Button(action.rawValue) { editParagraph(action) }
+            }
+        }
+    }
+
+    private var headingMenu: some View {
+        Menu("标题") {
+            ForEach(1...6, id: \.self) { level in
+                Button("标题 \(level)") { insertMarkup(.heading(level)) }
+            }
+        }
+    }
+
+    private var insertionMenu: some View {
+        Menu("插入") {
+            ForEach(MarkupTools.Command.insertionItems(for: kind), id: \.self) { command in
+                Button(command.title) { insertMarkup(command) }
+            }
+        }
+    }
+
+    private var previewButton: some View {
+        Button { showPreview.toggle() } label: {
+            Label("预览", systemImage: "rectangle.split.2x1")
+                .labelStyle(.iconOnly).frame(width: 24, height: 24)
+                .foregroundStyle(showPreview ? Color.accentColor : Color.primary)
+        }
+        .help(showPreview ? "隐藏格式预览" : "显示格式预览")
+        .accessibilityAddTraits(showPreview ? .isSelected : [])
+    }
+
+    private var outline: some View {
+        let headings = MarkupTools.markdownHeadings(in: document.text)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 6) {
+                if headings.isEmpty { Text("添加标题后，可从这里跳转。").foregroundStyle(.secondary) }
+                ForEach(headings) { heading in
+                    Button {
+                        showOutline = false
+                        guard let editor, !editor.hasMarkedText(), editor.string == document.text else { return }
+                        editor.setSelectedRange(NSRange(location: heading.id, length: 0))
+                        editor.scrollRangeToVisible(editor.selectedRange())
+                        editor.window?.makeFirstResponder(editor)
+                    } label: {
+                        Text(heading.title).lineLimit(1).padding(.leading, CGFloat(heading.level - 1) * 8)
+                    }.buttonStyle(.plain)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
+        }.frame(width: 280, height: 190)
+        .accessibilityLabel("Markdown 文章大纲")
+    }
+
+    private var syntaxReference: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("\(kind.title) 语法参考").font(.headline)
+            Text(verbatim: MarkupTools.syntaxExample(for: kind))
+                .font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack {
+                Spacer()
+                Button("完成") { showSyntax = false }.keyboardShortcut(.defaultAction)
+            }
+        }.padding(20).frame(width: 440)
+    }
+
+    private func tool(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol).labelStyle(.iconOnly).frame(width: 24, height: 24)
+        }.help(title)
+    }
+
+    private func find(_ action: NSTextFinder.Action) {
+        guard let editor else { return }
+        let item = NSMenuItem()
+        item.tag = action.rawValue
+        editor.window?.makeFirstResponder(editor)
+        editor.performTextFinderAction(item)
+    }
+
+    private func replayUndo(redo: Bool = false) {
+        guard let editor, !editor.hasMarkedText(), let manager = editor.undoManager else { return }
+        if redo, manager.canRedo { manager.redo() }
+        if !redo, manager.canUndo { manager.undo() }
+        editor.window?.makeFirstResponder(editor)
+    }
+
+    private func editParagraph(_ action: PlainTextTools.ParagraphAction) {
+        guard let editor, !editor.hasMarkedText(),
+              let edit = PlainTextTools.paragraph(action, text: editor.string, selection: editor.selectedRange()) else { return }
+        editor.breakUndoCoalescing()
+        editor.insertText(edit.text, replacementRange: edit.range)
+        editor.setSelectedRange(edit.selection)
+        editor.window?.makeFirstResponder(editor)
+    }
+
+    private func preparePaste() {
+        guard let editor, !editor.hasMarkedText() else { return }
+        let range = editor.selectedRange()
+        let original = editor.string
+        let value = range.length > 0 ? (original as NSString).substring(with: range)
+            : NSPasteboard.general.string(forType: .string) ?? ""
+        guard !value.isEmpty else { return }
+        pasteReview = PasteReview(text: value, original: original, range: range)
+    }
+
+    private func applyPaste(_ value: String, review: PasteReview) {
+        guard let editor, !editor.hasMarkedText(), editor.string == review.original else {
+            failure = "正文已变化，请重新打开整理粘贴。"
+            return
+        }
+        editor.breakUndoCoalescing()
+        editor.insertText(value, replacementRange: review.range)
+        editor.breakUndoCoalescing()
+    }
+
+    private struct PasteReview: Identifiable {
+        let id = UUID()
+        let text: String
+        let original: String
+        let range: NSRange
+    }
+
+    private func exportSource(_ format: PlainTextTools.ExportFormat) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [format.type]
+        panel.directoryURL = fileURL?.deletingLastPathComponent()
+        panel.nameFieldStringValue = (fileURL?.deletingPathExtension().lastPathComponent ?? "文稿") + "." + format.suffix
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            if kind == .plain {
+                try format.write(document.text, to: url)
+            } else {
+                try format.write(MarkupTools.exportText(document.text, kind: kind), to: url)
+            }
+        }
+        catch { failure = error.localizedDescription }
     }
 
     private var conflictNotice: some View {
@@ -92,12 +334,6 @@ struct SourceEditor: View {
             Spacer()
             Button("另存副本…", action: saveCopy)
         }.font(.callout).padding(10).background(.yellow.opacity(0.17))
-    }
-
-    private func findSender() -> NSMenuItem {
-        let item = NSMenuItem()
-        item.tag = NSTextFinder.Action.showFindInterface.rawValue
-        return item
     }
 
     private func track(_ url: URL?) {
@@ -121,35 +357,74 @@ struct SourceEditor: View {
         panel.directoryURL = fileURL?.deletingLastPathComponent()
         panel.nameFieldStringValue = (fileURL?.deletingPathExtension().lastPathComponent ?? "文稿") + "-副本." + kind.suffix
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try DocxTransfer.writeExclusive(SourceBytes.encode(document.text, as: .utf8), to: url) }
+        do { try DocxTransfer.writeExclusive(document.copyData(), to: url) }
         catch { failure = error.localizedDescription }
     }
 
-    private func wrap(markdown: String, suffix: String? = nil, html: (String, String), placeholder: String) {
-        guard let editor, !editor.hasMarkedText() else { return }
-        let range = editor.selectedRange()
-        let content = (editor.string as NSString).substring(with: range)
-        let pair = kind == .html ? html : (markdown, suffix ?? markdown)
-        let value = content.isEmpty ? placeholder : content
-        editor.insertText(pair.0 + value + pair.1, replacementRange: range)
-        editor.setSelectedRange(NSRange(location: range.location + pair.0.utf16.count, length: value.utf16.count))
+    private func insertMarkup(_ command: MarkupTools.Command) {
+        guard let editor, !editor.hasMarkedText(),
+              let edit = MarkupTools.edit(command, kind: kind, source: editor.string,
+                                          selection: editor.selectedRange()) else { return }
+        editor.breakUndoCoalescing()
+        editor.insertText(edit.text, replacementRange: edit.range)
+        editor.setSelectedRange(edit.selection)
+        editor.breakUndoCoalescing()
+        editor.window?.makeFirstResponder(editor)
+    }
+}
+
+private struct PlainTextPasteSheet: View {
+    let text: String
+    let allowLineJoining: Bool
+    let insert: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var joinLines = false
+    @State private var dehyphenate = false
+    @State private var compactSpaces = false
+
+    var body: some View {
+        let prepared = joinLines ? PlainTextTools.joinLines(text, dehyphenate: dehyphenate, compactSpaces: compactSpaces) : text
+        VStack(alignment: .leading, spacing: 12) {
+            Text("整理粘贴").font(.headline)
+            if allowLineJoining {
+                Picker("粘贴方式", selection: $joinLines) {
+                    Text("原样").tag(false)
+                    Text("合并段内断行").tag(true)
+                }.pickerStyle(.segmented).labelsHidden()
+            }
+            if joinLines {
+                HStack {
+                    Toggle("合并英文行末断字", isOn: $dehyphenate)
+                    Toggle("清理多余空格", isOn: $compactSpaces)
+                }
+            }
+            HStack(alignment: .top, spacing: 16) {
+                preview("原始文字", text)
+                preview("整理结果", prepared)
+            }
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("采用整理结果") { insert(prepared); dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }.padding(20).frame(width: 580)
     }
 
-    private func line(markdown: String, html: (String, String)) {
-        guard let editor, !editor.hasMarkedText() else { return }
-        if kind == .html { wrap(markdown: "", html: html, placeholder: "文字"); return }
-        let range = (editor.string as NSString).lineRange(for: editor.selectedRange())
-        let original = (editor.string as NSString).substring(with: range)
-        let ending = original.hasSuffix("\n")
-        let body = ending ? String(original.dropLast()) : original
-        let revised = body.components(separatedBy: "\n").map { markdown + $0 }.joined(separator: "\n") + (ending ? "\n" : "")
-        editor.insertText(revised, replacementRange: range)
+    private func preview(_ title: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            ScrollView {
+                Text(verbatim: text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(height: 160)
+        }
     }
 }
 
 private struct SourceTextView: NSViewRepresentable {
     @Binding var text: String
     @Binding var view: NSTextView?
+    let pointSize: CGFloat
+    let initialCaret: Int?
 
     func makeCoordinator() -> Coordinator { Coordinator($text) }
 
@@ -166,13 +441,14 @@ private struct SourceTextView: NSViewRepresentable {
         editor.isAutomaticDashSubstitutionEnabled = false
         editor.isAutomaticTextReplacementEnabled = false
         editor.isContinuousSpellCheckingEnabled = false
-        editor.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
+        editor.font = .monospacedSystemFont(ofSize: pointSize, weight: .regular)
         editor.textContainerInset = NSSize(width: 20, height: 18)
         editor.isVerticallyResizable = true
         editor.autoresizingMask = [.width]
         editor.textContainer?.widthTracksTextView = true
         editor.frame = NSRect(origin: .zero, size: scroll.contentSize)
         editor.string = text
+        if let initialCaret { editor.setSelectedRange(NSRange(location: initialCaret, length: 0)) }
         editor.delegate = context.coordinator
         scroll.documentView = editor
         let output = $view
@@ -182,8 +458,11 @@ private struct SourceTextView: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.text = $text
-        guard let editor = scroll.documentView as? NSTextView,
-              editor.string != text, !editor.hasMarkedText() else { return }
+        guard let editor = scroll.documentView as? NSTextView, !editor.hasMarkedText() else { return }
+        if editor.font?.pointSize != pointSize {
+            editor.font = .monospacedSystemFont(ofSize: pointSize, weight: .regular)
+        }
+        guard editor.string != text else { return }
         let old = editor.selectedRange().location
         editor.string = text
         editor.setSelectedRange(NSRange(location: min(old, text.utf16.count), length: 0))
