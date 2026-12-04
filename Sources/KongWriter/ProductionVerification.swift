@@ -84,6 +84,18 @@ enum ProductionVerification {
             throw CocoaError(.fileWriteUnknown)
         }
         host.cacheDisplay(in: host.bounds, to: bitmap)
+        let scale = CGFloat(bitmap.pixelsWide) / bounds.width
+        let trailing = max(0, bitmap.pixelsWide - Int(44 * scale))
+        let inset = max(1, Int(4 * scale))
+        let hasTrailingControls = (inset..<max(inset, bitmap.pixelsHigh - inset)).contains { y in
+            (trailing..<bitmap.pixelsWide).contains { x in
+                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+                return color.alphaComponent > 0.5 && min(color.redComponent, color.greenComponent, color.blueComponent) < 0.55
+            }
+        }
+        guard hasTrailingControls else {
+            throw WordTransferError.incompatible("\(url.lastPathComponent) 的右侧没有显示工具。")
+        }
         guard let png = bitmap.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
         try png.write(to: url)
     }
