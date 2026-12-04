@@ -24,7 +24,7 @@ struct DraftWindow: View {
     @State private var editor: WriterTextView?
     @State private var selection = NSRange(location: 0, length: 0)
     @AppStorage("writerShowFormatBar") private var showFormatBar = true
-    static let expandedEditorToolbarWidth: CGFloat = 1040
+    nonisolated private static let expandedEditorToolbarWidth: CGFloat = 1040
     @State private var expandedEditorToolbar = false
     @State private var showOutline = true
     @State private var showInspector = false
