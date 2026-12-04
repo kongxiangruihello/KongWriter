@@ -99,7 +99,16 @@ struct DraftWindow: View {
             .onChange(of: query) { scheduleSearch() }
             .onChange(of: searchWholeManuscript) { scheduleSearch() }
             .onChange(of: activeChapter) { chapterDidChange() }
-            .onChange(of: document) { documentDidChange() }
+            .onChange(of: document) { old, _ in
+                if writingHistoryTask == nil { archive(old) }
+                writingHistoryTask?.cancel()
+                writingHistoryTask = Task {
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    archive(document)
+                }
+                if let fileURL { workspace.edited(fileURL, chapterName: document.chapters[currentIndex].title, historyID: nil) }
+                documentDidChange()
+            }
             .onChange(of: scenePhase) { if scenePhase == .active { inspectDiskVersion() } }
     }
 
@@ -171,6 +180,7 @@ struct DraftWindow: View {
 
     private func closeDocumentWindow() {
         if let trackedURL { workspace.closed(trackedURL) }
+        if writingHistoryTask != nil { writingHistoryTask?.cancel(); archive(document) }
         workspace.persist()
         trackedURL = nil
         referenceRefresh?.cancel()
@@ -185,6 +195,16 @@ struct DraftWindow: View {
             Task { @MainActor in editor?.navigate(range) }
         }
         restoreWorkspacePosition()
+    }
+
+    @State private var writingHistoryTask: Task<Void, Never>?
+    private func archive(_ draft: DraftDocument) {
+        guard let id = draft.manuscriptID else { return }
+        let name = fileURL?.deletingPathExtension().lastPathComponent ?? draft.chapters[0].title
+        Task {
+            do { try await WritingHistory.shared.record(id: id, name: name, suffix: "kongwriter", bytes: JSONEncoder().encode(draft)) }
+            catch { report(error) }
+        }
     }
 
     private func documentDidChange() {
@@ -269,6 +289,7 @@ struct DraftWindow: View {
                 if showInspector { inspector.frame(minWidth: 200, idealWidth: 245, maxWidth: 350) }
             }
             Divider()
+            WritingSaveStatus(editor: editor, url: fileURL, copy: exportNative)
             HStack {
                 Text("第 \(currentIndex + 1) / \(document.chapters.count) 章")
                 Spacer()
@@ -1505,6 +1526,10 @@ struct DraftWindow: View {
         guard let url else { return }
         let previous = workspace.entry(for: url)
         workspace.opened(url)
+        if writingHistoryTask != nil && previous == nil {
+            workspace.edited(url, chapterName: document.chapters[currentIndex].title, historyID: nil)
+            workspace.remember(url, chapter: document.chapters[currentIndex].id, caret: selection.location == NSNotFound ? 0 : selection.location)
+        }
         guard let previous, let index = document.chapters.firstIndex(where: { $0.id == previous.chapter }) else { return }
         workspacePosition = previous
         if index == currentIndex { restoreWorkspacePosition() }

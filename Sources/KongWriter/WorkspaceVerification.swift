@@ -18,10 +18,11 @@ enum WorkspaceVerification {
         workspace.opened(url)
         workspace.toggleFavorite(url)
         workspace.remember(url, chapter: chapter, caret: 8)
+        workspace.edited(url, chapterName: "第二章", historyID: nil)
         workspace.prepareForRelaunch()
         let reopened = WriterWorkspace(defaults: defaults)
         guard let saved = reopened.entry(for: url), saved.favorite, saved.opened != nil,
-              saved.chapter == chapter, saved.caret == 8 else { throw CocoaError(.fileReadCorruptFile) }
+              saved.edited != nil, saved.chapterName == "第二章", saved.chapter == chapter, saved.caret == 8 else { throw CocoaError(.fileReadCorruptFile) }
         reopened.organize([saved.id], group: "书稿")
         let moved = root.appendingPathComponent("移動後.kongwriter")
         try Data().write(to: moved)

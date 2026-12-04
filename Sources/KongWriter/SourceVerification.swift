@@ -143,7 +143,29 @@ enum SourceWindowVerification {
                 try await Task.sleep(for: .milliseconds(300))
                 let openedKind = try opened.verifyVisibleEditor()
                 results.append("open-" + openedKind.rawValue)
+                let editor = try opened.verificationEditor()
+                let before = editor.string
+                let caret = min(4, before.utf16.count)
+                editor.setSelectedRange(NSRange(location: caret, length: 0))
+                editor.insertText("续写𠮷", replacementRange: editor.selectedRange())
+                let expected = editor.string
+                guard expected != before else { throw CocoaError(.fileWriteUnknown) }
+                let deadline = Date().addingTimeInterval(9)
+                while Date() < deadline {
+                    if (try? String(contentsOf: url, encoding: .utf8)) == expected { break }
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+                guard try String(contentsOf: url, encoding: .utf8) == expected else { throw CocoaError(.fileWriteUnknown) }
+                editor.setSelectedRange(NSRange(location: caret, length: 0))
+                WriterWorkspace.shared.persist()
                 opened.close()
+                let resumed = try KongWriterSourceDocument.open(url, as: kind)
+                try await Task.sleep(for: .milliseconds(300))
+                let resumedEditor = try resumed.verificationEditor()
+                guard resumedEditor.selectedRange().location == caret, resumedEditor.string == expected else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                resumed.close()
             }
             try Data(results.joined(separator: "\n").utf8).write(to: receipt, options: .atomic)
         } catch {
