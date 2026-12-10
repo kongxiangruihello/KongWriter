@@ -165,9 +165,11 @@ enum DocxTransfer {
         var paragraphOrdinal = 0
         var sectionOrdinal = 0
         var footnotes: [Int: WriterNote] = [:]
+        var footnotePart: XMLElement?
         let references = try body.nodes(forXPath: ".//*[local-name()='footnoteReference']").compactMap { $0 as? XMLElement }
         if !references.isEmpty {
             if let root = relatedPart("footnotes"), root.uri == wordNamespace, root.localName == "footnotes" {
+                footnotePart = root
                 for entry in wordChildren(root, named: "footnote") {
                     guard attribute("type", of: entry) == nil || attribute("type", of: entry) == "normal",
                           let raw = attribute("id", of: entry), let wordID = Int(raw) else { continue }
@@ -327,7 +329,7 @@ enum DocxTransfer {
         if paragraphs.isEmpty { throw WordTransferError.malformed }
         let preview = findings.isEmpty ? nil : WordPreviewDocument(
             body: body, styles: relatedPart("styles"), theme: relatedPart("theme"),
-            settings: relatedPart("settings"), footnotes: footnotes,
+            settings: relatedPart("settings"), footnotes: footnotePart,
             endnotes: relatedPart("endnotes"), runningPart: { kind, id in relatedPart(kind, id: id) }
         )
         return DocxImport(text: text, unsupported: findings.sorted(by: { $0.key < $1.key })

@@ -1,6 +1,7 @@
 import AppKit
 
 extension NSAttributedString.Key {
+    static let wordPreviewKeepLines = NSAttributedString.Key("KongWriter.WordPreviewKeepLines")
     static let wordPreviewFootnote = NSAttributedString.Key("KongWriter.WordPreviewFootnote")
     static let wordPreviewBottomBorder = NSAttributedString.Key("KongWriter.WordPreviewBottomBorder")
 }
@@ -19,27 +20,36 @@ struct WordPreviewDocument {
         let breaks: [Int]
         let header: String
         let footer: String
+        let headerSize: CGFloat
+        let footerSize: CGFloat
         let headerDistance: CGFloat
         let footerDistance: CGFloat
         let firstPage: Int?
     }
 
     let sections: [Section]
-    let notes: [WriterNote]
+    let notes: [Int: NSAttributedString]
 
     @MainActor
     init(body: XMLElement, styles: XMLElement?, theme: XMLElement?, settings: XMLElement?,
-         footnotes: [Int: WriterNote], endnotes: XMLElement?,
+         footnotes: XMLElement?, endnotes: XMLElement?,
          runningPart: (String, String) -> XMLElement?) {
         let formatter = WordPreviewStyles(styles: styles, theme: theme, settings: settings)
         var sections: [Section] = []
         var source = NSMutableAttributedString(string: "")
         var breaks: [Int] = []
-        var orderedNotes: [WriterNote] = []
+        var orderedNotes: [Int: NSAttributedString] = [:]
+        var noteParts: [Int: XMLElement] = [:]
+        for note in DocxTransfer.wordChildren(footnotes, named: "footnote") {
+            let type = DocxTransfer.attribute("type", of: note) ?? "normal"
+            if type == "normal", let raw = DocxTransfer.attribute("id", of: note), let id = Int(raw) { noteParts[id] = note }
+        }
         var footnoteNumbers: [Int: Int] = [:]
         var endnoteNumbers: [Int: Int] = [:]
         var header = ""
         var footer = ""
+        var headerSize: CGFloat = 10
+        var footerSize: CGFloat = 10
 
         func finishSection(_ properties: XMLElement?) {
             let size = DocxTransfer.wordChildren(properties, named: "pgSz").first
@@ -61,7 +71,17 @@ struct WordPreviewDocument {
                 guard let id = reference?.attribute(forLocalName: "id", uri: DocxTransfer.officeRelationships)?.stringValue,
                       let part = runningPart(kind, id) else { continue }
                 let label = Self.runningText(part)
-                if kind == "header" { header = label } else { footer = label }
+                let paragraph = DocxTransfer.wordChildren(part, named: "p").first
+                let format = formatter.paragraph(DocxTransfer.wordChildren(paragraph, named: "pPr").first)
+                let run = DocxTransfer.wordChildren(paragraph, named: "r").first
+                let size = formatter.run(DocxTransfer.wordChildren(run, named: "rPr").first, in: format).size
+                if kind == "header" {
+                    header = label
+                    headerSize = size
+                } else {
+                    footer = label
+                    footerSize = size
+                }
             }
             let pageNumber = DocxTransfer.wordChildren(properties, named: "pgNumType").first
                 .flatMap { DocxTransfer.attribute("start", of: $0) }.flatMap(Int.init)
@@ -70,7 +90,7 @@ struct WordPreviewDocument {
                 text: NSAttributedString(attributedString: source),
                 page: CGRect(x: 0, y: 0, width: width, height: height),
                 textArea: CGRect(x: left, y: bottom, width: width - left - right, height: height - top - bottom),
-                breaks: breaks, header: header, footer: footer,
+                breaks: breaks, header: header, footer: footer, headerSize: headerSize, footerSize: footerSize,
                 headerDistance: points("header", in: margin, default: 36),
                 footerDistance: points("footer", in: margin, default: 36), firstPage: pageNumber
             ))
@@ -82,48 +102,53 @@ struct WordPreviewDocument {
             if breaks.last != source.length { breaks.append(source.length) }
         }
 
-        func appendParagraph(_ paragraph: XMLElement) {
+        func appendParagraph(_ paragraph: XMLElement, to target: NSMutableAttributedString, noteNumber: Int? = nil) {
             let paragraphProperties = DocxTransfer.wordChildren(paragraph, named: "pPr").first
             let format = formatter.paragraph(paragraphProperties)
-            if format.pageBreakBefore { appendBreak() }
+            if noteNumber == nil && format.pageBreakBefore { appendBreak() }
             let runs = (try? paragraph.nodes(forXPath: ".//*[local-name()='r']"))?.compactMap { $0 as? XMLElement } ?? []
             for run in runs where run.uri == DocxTransfer.wordNamespace && Self.isVisible(run, in: paragraph) {
                 let properties = DocxTransfer.wordChildren(run, named: "rPr").first
                 let style = formatter.run(properties, in: format)
                 for child in DocxTransfer.elements(run) where child.uri == DocxTransfer.wordNamespace {
                     switch child.localName {
-                    case "t": formatter.append(child.stringValue ?? "", style: style, to: source)
-                    case "tab": formatter.append("\t", style: style, to: source)
-                    case "noBreakHyphen": formatter.append("\u{2011}", style: style, to: source)
-                    case "softHyphen": formatter.append("\u{00AD}", style: style, to: source)
+                    case "t": formatter.append(child.stringValue ?? "", style: style, to: target)
+                    case "tab": formatter.append("\t", style: style, to: target)
+                    case "noBreakHyphen": formatter.append("\u{2011}", style: style, to: target)
+                    case "softHyphen": formatter.append("\u{00AD}", style: style, to: target)
                     case "br" where DocxTransfer.attribute("type", of: child) == "page":
-                        appendBreak()
+                        if noteNumber == nil { appendBreak() }
                     case "br", "cr":
-                        formatter.append("\u{2028}", style: style, to: source)
+                        formatter.append("\u{2028}", style: style, to: target)
+                    case "footnoteRef":
+                        if let noteNumber { formatter.append(String(noteNumber), style: style, to: target, superscript: true) }
                     case "footnoteReference", "endnoteReference":
-                        guard let raw = DocxTransfer.attribute("id", of: child), let id = Int(raw) else { continue }
-                        if child.localName == "footnoteReference", var note = footnotes[id] {
+                        guard noteNumber == nil, let raw = DocxTransfer.attribute("id", of: child), let id = Int(raw) else { continue }
+                        if child.localName == "footnoteReference", let note = noteParts[id] {
                             let number = footnoteNumbers[id] ?? (orderedNotes.count + 1)
                             if footnoteNumbers.updateValue(number, forKey: id) == nil {
-                                note.number = number
-                                orderedNotes.append(note)
+                                let content = NSMutableAttributedString(string: "")
+                                for paragraph in DocxTransfer.wordChildren(note, named: "p") {
+                                    appendParagraph(paragraph, to: content, noteNumber: number)
+                                }
+                                orderedNotes[number] = content
                             }
-                            formatter.append(String(number), style: style, to: source, footnote: number)
+                            formatter.append(String(number), style: style, to: target, footnote: number)
                         } else if child.localName == "endnoteReference" {
                             let number = endnoteNumbers[id] ?? (endnoteNumbers.count + 1)
                             endnoteNumbers[id] = number
-                            formatter.append(String(number), style: style, to: source, superscript: true)
+                            formatter.append(String(number), style: style, to: target, superscript: true)
                         }
                     default: break
                     }
                 }
             }
-            formatter.append("\n", style: formatter.run(nil, in: format), to: source)
+            formatter.append("\n", style: formatter.run(nil, in: format), to: target)
         }
 
         let paragraphs = (try? body.nodes(forXPath: ".//*[local-name()='p']"))?.compactMap { $0 as? XMLElement } ?? []
         for paragraph in paragraphs where paragraph.uri == DocxTransfer.wordNamespace && Self.isVisible(paragraph, in: body) {
-            appendParagraph(paragraph)
+            appendParagraph(paragraph, to: source)
             let properties = DocxTransfer.wordChildren(paragraph, named: "pPr").first
             if let section = DocxTransfer.wordChildren(properties, named: "sectPr").first {
                 finishSection(section)
@@ -142,7 +167,7 @@ struct WordPreviewDocument {
                 for (number, entry) in numbered {
                     formatter.append("\(number) ", style: style, to: source)
                     for paragraph in DocxTransfer.wordChildren(entry, named: "p") {
-                        appendParagraph(paragraph)
+                        appendParagraph(paragraph, to: source)
                     }
                 }
             }

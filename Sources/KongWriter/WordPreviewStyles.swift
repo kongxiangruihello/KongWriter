@@ -144,6 +144,9 @@ final class WordPreviewStyles {
 
         let level = Self.value("outlineLvl", in: properties).flatMap(Int.init)
         var attributes: [NSAttributedString.Key: Any] = [.paragraphStyle: layout]
+        if Self.enabled(Self.value("keepLines", in: properties)) {
+            attributes[.wordPreviewKeepLines] = true
+        }
         if Self.enabled(Self.value("keepNext", in: properties)) || level.map({ (0...8).contains($0) }) == true {
             attributes[.writerParagraphStyle] = WriterParagraphStyle.heading1.rawValue
         }
@@ -215,7 +218,7 @@ final class WordPreviewStyles {
             let family = asian ? style.eastAsian : style.western
             let font = resolvedFont(family, size: size, asian: asian, bold: style.bold, italic: style.italic)
             attributes[.font] = font
-            attributes[.obliqueness] = style.italic && !font.fontDescriptor.symbolicTraits.contains(.italic) ? 0.22 : nil
+            attributes[.strokeWidth] = style.bold && !font.fontDescriptor.symbolicTraits.contains(.bold) ? -2.5 : nil
             target.append(NSAttributedString(string: String(value), attributes: attributes))
         }
     }
@@ -234,18 +237,26 @@ final class WordPreviewStyles {
         ]
         let names = [family] + (aliases[family.lowercased()] ?? []) + (asian ? ["Songti SC", "PingFang SC"] : [])
         let manager = NSFontManager.shared
-        var traits: NSFontTraitMask = []
-        if bold { traits.insert(.boldFontMask) }
-        if italic { traits.insert(.italicFontMask) }
-        for name in names {
-            guard let font = manager.font(withFamily: name, traits: [], weight: 5, size: size) ?? NSFont(name: name, size: size) else { continue }
-            if asian && !font.coveredCharacterSet.contains("中".unicodeScalars.first!) { continue }
-            let resolved = traits.isEmpty ? font : manager.convert(font, toHaveTrait: traits)
-            fonts[key] = resolved
-            return resolved
+        let base = names.lazy.compactMap { name -> NSFont? in
+            guard let font = manager.font(withFamily: name, traits: [], weight: 5, size: size) ??
+                    NSFont(name: name, size: size),
+                  !asian || font.coveredCharacterSet.contains("中".unicodeScalars.first!) else { return nil }
+            return font
+        }.first ?? NSFont.systemFont(ofSize: size, weight: bold ? .bold : .regular)
+        var resolved = bold ? manager.convert(base, toHaveTrait: .boldFontMask) : base
+        if italic && !resolved.fontDescriptor.symbolicTraits.contains(.italic) {
+            let slanted = manager.convert(resolved, toHaveTrait: .italicFontMask)
+            let traits = slanted.fontDescriptor.symbolicTraits
+            if traits.contains(.italic) && (!resolved.fontDescriptor.symbolicTraits.contains(.bold) || traits.contains(.bold)) {
+                resolved = slanted
+            } else {
+                let matrix: [CGFloat] = [size, 0, size * 0.22, size, 0, 0]
+                let name = resolved.fontName
+                resolved = matrix.withUnsafeBufferPointer { buffer in
+                    buffer.baseAddress.flatMap { NSFont(name: name, matrix: $0) }
+                } ?? resolved
+            }
         }
-        let fallback = NSFont.systemFont(ofSize: size, weight: bold ? .bold : .regular)
-        let resolved = italic ? manager.convert(fallback, toHaveTrait: .italicFontMask) : fallback
         fonts[key] = resolved
         return resolved
     }
@@ -306,7 +317,7 @@ final class WordPreviewStyles {
         for parent in parents.reversed() {
             guard let element = child(property, parent) else { continue }
             if let value = keys.lazy.compactMap({ attribute($0, element) }).first { return value }
-            if keys == ["val"], ["b", "i", "strike", "pageBreakBefore", "keepNext"].contains(property) { return "1" }
+            if keys == ["val"], ["b", "i", "strike", "pageBreakBefore", "keepNext", "keepLines"].contains(property) { return "1" }
         }
         return nil
     }

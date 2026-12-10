@@ -13,6 +13,9 @@ from docx.enum.style import WD_STYLE_TYPE
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from docx.opc.constants import RELATIONSHIP_TYPE
+from docx.opc.packuri import PackURI
+from docx.opc.part import Part
 from docx.shared import Pt
 from Tools.docx_probe import Manuscript, Paragraph, Run, export_bytes, import_bytes
 
@@ -24,7 +27,18 @@ def verify_word_preview(executable, directory):
     section.page_height = Pt(684)
     section.left_margin = Pt(90)
     section.right_margin = Pt(54)
-    section.footer.paragraphs[0].text = "KongWriter fixture"
+    footer = section.footer.paragraphs[0]
+    footer.add_run("KongWriter fixture ")
+    for kind in ("begin", "separate", "end"):
+        if kind == "separate":
+            instruction = OxmlElement("w:instrText")
+            instruction.text = " PAGE "
+            footer.add_run()._r.append(instruction)
+        field = OxmlElement("w:fldChar")
+        field.set(qn("w:fldCharType"), kind)
+        footer.add_run()._r.append(field)
+        if kind == "separate":
+            footer.add_run("99")
     base = word.styles.add_style("Paper title base", WD_STYLE_TYPE.PARAGRAPH)
     base.font.size = Pt(28)
     base.font.bold = True
@@ -32,6 +46,7 @@ def verify_word_preview(executable, directory):
     base.paragraph_format.space_after = Pt(18)
     title_style = word.styles.add_style("Paper title derived", WD_STYLE_TYPE.PARAGRAPH)
     title_style.base_style = base
+    title_style._element.get_or_add_rPr().get_or_add_rFonts().set(qn("w:eastAsia"), "黑体")
     title = word.add_paragraph("论文标题", style=title_style)
     border = OxmlElement("w:pBdr")
     bottom = OxmlElement("w:bottom")
@@ -43,6 +58,24 @@ def verify_word_preview(executable, directory):
     abstract = word.add_paragraph("摘要 First page")
     abstract.paragraph_format.first_line_indent = Pt(24)
     abstract.paragraph_format.line_spacing = 1.5
+
+    note_style = word.styles.add_style("Paper footnote", WD_STYLE_TYPE.PARAGRAPH)
+    note_style.font.size = Pt(9)
+    note = OxmlElement("w:footnoteReference")
+    note.set(qn("w:id"), "3")
+    abstract.add_run()._r.append(note)
+    footnotes = f"""<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:footnote w:id="3"><w:p><w:pPr><w:pStyle w:val="{note_style.style_id}"/></w:pPr>
+      <w:r><w:footnoteRef/></w:r><w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve"> Fixture footnote</w:t></w:r>
+      </w:p></w:footnote></w:footnotes>"""
+    footnote_part = Part(
+        PackURI("/word/footnotes.xml"),
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml",
+        footnotes.encode(),
+        word.part.package,
+    )
+    word.part.relate_to(footnote_part, RELATIONSHIP_TYPE.FOOTNOTES)
+
     second = word.add_paragraph("Second page")
     second.paragraph_format.page_break_before = True
     source = directory / "论文排版.docx"

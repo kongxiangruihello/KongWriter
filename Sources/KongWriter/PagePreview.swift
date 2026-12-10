@@ -112,8 +112,8 @@ enum PageComposer {
         var firstPage = 1
         for section in preview.sections {
             firstPage = section.firstPage ?? firstPage
-            let rendered = try render(section.text, notes: preview.notes, margin: 0, firstPage: firstPage,
-                                      wordSection: section)
+            let rendered = try render(section.text, notes: [], margin: 0, firstPage: firstPage,
+                                      wordSection: section, wordNotes: preview.notes)
             guard let part = PDFDocument(data: rendered.data) else { throw CocoaError(.fileReadCorruptFile) }
             for index in 0..<part.pageCount {
                 guard let page = part.page(at: index)?.copy() as? PDFPage else {
@@ -141,7 +141,8 @@ enum PageComposer {
 
     private static func render(_ manuscript: NSAttributedString, notes: [WriterNote], margin: CGFloat,
                                firstPage: Int, pageLayout: WriterPageLayout = .init(),
-                               contentsOffsets: [Int: Int] = [:], wordSection: WordPreviewDocument.Section? = nil) throws -> Rendered {
+                               contentsOffsets: [Int: Int] = [:], wordSection: WordPreviewDocument.Section? = nil,
+                               wordNotes: [Int: NSAttributedString] = [:]) throws -> Rendered {
         let text = NSMutableAttributedString(attributedString: manuscript)
         let full = NSRange(location: 0, length: text.length)
         manuscript.enumerateAttribute(.foregroundColor, in: full) { value, range, _ in
@@ -175,8 +176,21 @@ enum PageComposer {
             let stop = start + length
             guard stop < limit, length > 0 else { return layout }
             let last = plain.paragraphRange(for: NSRange(location: stop - 1, length: 0))
-            if last.location > start, NSMaxRange(last) == stop,
-               DocxTransfer.semanticStyle(in: text, at: last.location).headingLevel > 0 {
+            if wordSection != nil {
+                var boundary = stop
+                if NSMaxRange(last) > stop, last.location > start,
+                   text.attribute(.wordPreviewKeepLines, at: last.location, effectiveRange: nil) as? Bool == true {
+                    boundary = last.location
+                }
+                while boundary > start {
+                    let previous = plain.paragraphRange(for: NSRange(location: boundary - 1, length: 0))
+                    guard previous.location > start, NSMaxRange(previous) == boundary,
+                          DocxTransfer.semanticStyle(in: text, at: previous.location).headingLevel > 0 else { break }
+                    boundary = previous.location
+                }
+                if boundary < stop { return frame(framesetter, start: start, length: boundary - start, rect: rect) }
+            } else if last.location > start, NSMaxRange(last) == stop,
+                      DocxTransfer.semanticStyle(in: text, at: last.location).headingLevel > 0 {
                 return frame(framesetter, start: start, length: last.location - start, rect: rect)
             }
             return layout
@@ -195,8 +209,8 @@ enum PageComposer {
             }
         }
         func noteText(_ number: Int) -> NSAttributedString {
-            let prefix = wordSection == nil ? "[\(number)]" : String(number)
-            return NSAttributedString(string: "\(prefix) \(noteByNumber[number] ?? "")\n", attributes: [
+            if let styled = wordNotes[number] { return styled }
+            return NSAttributedString(string: "[\(number)] \(noteByNumber[number] ?? "")\n", attributes: [
                 .font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.black
             ])
         }
@@ -264,6 +278,15 @@ enum PageComposer {
                     context.textPosition = CGPoint(x: noteArea.minX, y: noteArea.maxY + 4)
                     CTLineDraw(CTLineCreateWithAttributedString(continued), context)
                 }
+                if wordSection != nil && !isContinuation {
+                    context.saveGState()
+                    context.setStrokeColor(NSColor.black.cgColor)
+                    context.setLineWidth(0.5)
+                    context.move(to: CGPoint(x: noteArea.minX, y: noteArea.maxY + 5))
+                    context.addLine(to: CGPoint(x: noteArea.minX + min(108, noteArea.width), y: noteArea.maxY + 5))
+                    context.strokePath()
+                    context.restoreGState()
+                }
                 let noteFrame = frame(CTFramesetterCreateWithAttributedString(pending), start: 0, rect: noteArea)
                 let used = CTFrameGetVisibleStringRange(noteFrame).length
                 guard used > 0 else { throw WordTransferError.incompatible("脚注无法放入当前页面。") }
@@ -274,9 +297,10 @@ enum PageComposer {
                 let header = wordSection.header.replacingOccurrences(of: WordPreviewDocument.pageToken, with: String(pageNumber))
                 let footer = wordSection.footer.replacingOccurrences(of: WordPreviewDocument.pageToken, with: String(pageNumber))
                 drawRunningText(header, in: context, center: textArea.midX,
-                                y: page.maxY - wordSection.headerDistance - 10, width: textArea.width)
+                                y: page.maxY - wordSection.headerDistance - wordSection.headerSize, width: textArea.width,
+                                fontSize: wordSection.headerSize)
                 drawRunningText(footer, in: context, center: textArea.midX,
-                                y: wordSection.footerDistance, width: textArea.width)
+                                y: wordSection.footerDistance, width: textArea.width, fontSize: wordSection.footerSize)
             } else {
                 drawRunningText(pageLayout.header, in: context, center: page.midX, y: page.maxY - max(19, margin / 2),
                                 width: textArea.width)
@@ -322,9 +346,10 @@ enum PageComposer {
         context.restoreGState()
     }
 
-    private static func drawRunningText(_ label: String, in context: CGContext, center: CGFloat, y: CGFloat, width: CGFloat) {
+    private static func drawRunningText(_ label: String, in context: CGContext, center: CGFloat, y: CGFloat,
+                                        width: CGFloat, fontSize: CGFloat = 10) {
         guard !label.isEmpty else { return }
-        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.black]
+        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: fontSize), .foregroundColor: NSColor.black]
         let oneLine = label.components(separatedBy: .newlines).joined(separator: " ")
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: oneLine, attributes: attributes))
         let ellipsis = CTLineCreateWithAttributedString(NSAttributedString(string: "…", attributes: attributes))

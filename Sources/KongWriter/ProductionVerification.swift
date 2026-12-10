@@ -45,8 +45,15 @@ enum ProductionVerification {
         try expect(pdf.page(at: 0)?.string?.contains("First page") == true &&
                    pdf.page(at: 1)?.string?.contains("Second page") == true,
                    "Word preview must put the content on the intended pages")
-        try expect(pdf.page(at: 0)?.string?.contains("KongWriter fixture") == true,
-                   "Word preview must show the document footer")
+        try expect(pdf.page(at: 0)?.string?.contains("KongWriter fixture 1") == true &&
+                   pdf.page(at: 1)?.string?.contains("KongWriter fixture 2") == true,
+                   "Word preview must update the PAGE field in the footer")
+        guard let note = preview.notes[1] else { throw WordTransferError.incompatible("Word preview omitted the footnote") }
+        let noteRange = (note.string as NSString).range(of: "Fixture footnote")
+        try expect(noteRange.location != NSNotFound, "Word preview omitted the footnote text")
+        let noteFont = note.attribute(.font, at: noteRange.location, effectiveRange: nil) as? NSFont
+        try expect(noteFont?.pointSize == 9 && pdf.page(at: 0)?.string?.contains("Fixture footnote") == true,
+                   "Word preview must render the footnote with its inherited size on the referenced page")
         print("Word compatibility preview preserved inherited styles, page geometry, breaks and footer.")
     }
 
