@@ -210,7 +210,7 @@ final class WordOriginalFile {
     }
 
     private static func insertCitation(_ id: Int, in element: XMLElement, value: String, offset: Int) throws {
-        let reference = WordCitation.reference(id)
+        let reference = try WordCitation.reference(id)
         if element.localName == "p" {
             let text = XMLElement(name: "w:t", uri: DocxTransfer.wordNamespace)
             let run = XMLElement(name: "w:r", uri: DocxTransfer.wordNamespace)

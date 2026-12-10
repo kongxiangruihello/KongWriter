@@ -50,7 +50,14 @@ def scramble_word_central_directory(path):
 def verify_citation(executable, source, directory, *, existing_notes):
     edited = directory / ("附脚注引用.docx" if existing_notes else "新脚注引用.docx")
     copyfile(source, edited)
-    subprocess.run([executable, "--verify-word-citation", edited], check=True)
+    result = subprocess.run([executable, "--verify-word-citation", edited])
+    if result.returncode:
+        # These are generated fixtures. Report their structural references when a parser rejects one.
+        with ZipFile(edited) as package:
+            for name in ("word/document.xml", "word/_rels/document.xml.rels", "word/footnotes.xml"):
+                if name in package.namelist():
+                    print(name, package.read(name)[:3500].decode("utf-8", errors="replace"), flush=True)
+        result.check_returncode()
     word = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
     changed = {"word/document.xml", "word/footnotes.xml"}
     if not existing_notes:

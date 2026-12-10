@@ -575,13 +575,13 @@ enum DocxTransfer {
         }
     }
 
-    private static func wordText(_ value: String) -> String {
+    static func wordText(_ value: String) -> String {
         value.components(separatedBy: "\t").map {
             "<w:t xml:space=\"preserve\">\(escaped($0))</w:t>"
         }.joined(separator: "<w:tab/>")
     }
 
-    private static func escaped(_ value: String) -> String {
+    static func escaped(_ value: String) -> String {
         value.replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")

@@ -24,7 +24,7 @@ enum WordCitation {
         let directory = components.dropLast().map { String($0) + "/" }.joined()
         let relationshipsPath = directory + "_rels/" + filename + ".rels"
         let relationships = try archive[relationshipsPath].map { try WordPackage.readXML(archive, entry: $0) }
-            ?? newDocument("Relationships", namespace: WordPackage.relationshipsNamespace)
+            ?? XMLDocument(xmlString: "<Relationships xmlns=\"\(WordPackage.relationshipsNamespace)\"/>", options: [])
         guard let relationshipsRoot = relationships.rootElement(), relationshipsRoot.localName == "Relationships",
               relationshipsRoot.uri == WordPackage.relationshipsNamespace else { throw WordTransferError.malformed }
 
@@ -54,28 +54,30 @@ enum WordCitation {
                 suffix += 1
             }
             path = directory + target
-            let link = XMLElement(name: "Relationship", uri: WordPackage.relationshipsNamespace)
-            addAttribute("Id", id, to: link)
-            addAttribute("Type", relationshipType, to: link)
-            addAttribute("Target", target, to: link)
-            relationshipsRoot.addChild(link)
+            let reference = """
+            <Relationship xmlns="\(WordPackage.relationshipsNamespace)" Id="\(id)" Type="\(relationshipType)" Target="\(target)"/>
+            """
+            relationshipsRoot.addChild(try XMLElement(xmlString: reference))
             parts[relationshipsPath] = relationships.xmlData
 
             guard let contentTypes = archive["[Content_Types].xml"] else { throw WordTransferError.malformed }
             let types = try WordPackage.readXML(archive, entry: contentTypes)
             guard let typesRoot = types.rootElement(), typesRoot.localName == "Types",
                   typesRoot.uri == WordPackage.contentTypesNamespace else { throw WordTransferError.malformed }
-            let override = XMLElement(name: "Override", uri: WordPackage.contentTypesNamespace)
-            addAttribute("PartName", "/" + path, to: override)
-            addAttribute("ContentType", "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml", to: override)
-            typesRoot.addChild(override)
+            let type = "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"
+            let partName = DocxTransfer.escaped(path).replacingOccurrences(of: "\"", with: "&quot;")
+            let override = """
+            <Override xmlns="\(WordPackage.contentTypesNamespace)" PartName="/\(partName)" ContentType="\(type)"/>
+            """
+            typesRoot.addChild(try XMLElement(xmlString: override))
             parts["[Content_Types].xml"] = types.xmlData
 
-            footnotes = newDocument("w:footnotes", namespace: namespace)
-            if let root = footnotes.rootElement() {
-                root.addChild(separator("separator", id: -1))
-                root.addChild(separator("continuationSeparator", id: 0))
-            }
+            footnotes = try XMLDocument(xmlString: """
+            <w:footnotes xmlns:w="\(namespace)">
+                <w:footnote w:id="-1" w:type="separator"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>
+                <w:footnote w:id="0" w:type="continuationSeparator"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>
+            </w:footnotes>
+            """, options: [])
         }
 
         guard let root = footnotes.rootElement(), root.localName == "footnotes", root.uri == namespace else {
@@ -85,73 +87,27 @@ enum WordCitation {
         let nodes = DocxTransfer.wordChildren(root, named: "footnote") + references
         let used = Set(nodes.compactMap { DocxTransfer.attribute("id", of: $0).flatMap(Int.init) })
         guard let id = (1...used.count + 1).first(where: { !used.contains($0) }) else { throw WordTransferError.malformed }
-        let note = word("footnote")
-        setID(id, on: note)
         let lines = citation.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
             .components(separatedBy: "\n")
-        for (index, line) in lines.enumerated() {
-            let paragraph = word("p")
-            let properties = word("pPr")
-            let style = word("pStyle")
-            addAttribute("w:val", "FootnoteText", to: style, namespace: namespace)
-            properties.addChild(style)
-            paragraph.addChild(properties)
-            if index == 0 { paragraph.addChild(superscript("footnoteRef")) }
-            let run = word("r")
-            let text = word("t")
-            addAttribute("xml:space", "preserve", to: text)
-            text.stringValue = (index == 0 ? " " : "") + line
-            run.addChild(text)
-            paragraph.addChild(run)
-            note.addChild(paragraph)
-        }
+        let paragraphs = lines.enumerated().map { index, line in
+            let prefix = index == 0 ? superscript("<w:footnoteRef/>") : ""
+            let value = DocxTransfer.wordText((index == 0 ? " " : "") + line)
+            return #"<w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr>"# + prefix + "<w:r>\(value)</w:r></w:p>"
+        }.joined()
+        let note = try XMLElement(xmlString: """
+        <w:footnote xmlns:w="\(namespace)" w:id="\(id)">\(paragraphs)</w:footnote>
+        """)
         root.addChild(note)
         parts[path] = footnotes.xmlData
         return Insertion(id: id, parts: parts)
     }
 
-    static func reference(_ id: Int) -> XMLElement {
-        let run = superscript("footnoteReference")
-        if let element = DocxTransfer.wordChildren(run, named: "footnoteReference").first { setID(id, on: element) }
-        return run
+    static func reference(_ id: Int) throws -> XMLElement {
+        let content = #"<w:footnoteReference w:id="\#(id)"/>"#
+        return try XMLElement(xmlString: superscript(content, declaration: #" xmlns:w="\#(namespace)""#))
     }
 
-    private static func superscript(_ name: String) -> XMLElement {
-        let run = word("r")
-        let properties = word("rPr")
-        let vertical = word("vertAlign")
-        addAttribute("w:val", "superscript", to: vertical, namespace: namespace)
-        properties.addChild(vertical)
-        run.addChild(properties)
-        run.addChild(word(name))
-        return run
-    }
-
-    private static func separator(_ kind: String, id: Int) -> XMLElement {
-        let note = word("footnote")
-        setID(id, on: note)
-        addAttribute("w:type", kind, to: note, namespace: namespace)
-        let paragraph = word("p")
-        let run = word("r")
-        run.addChild(word(kind))
-        paragraph.addChild(run)
-        note.addChild(paragraph)
-        return note
-    }
-
-    private static func word(_ name: String) -> XMLElement { XMLElement(name: "w:" + name, uri: namespace) }
-
-    private static func setID(_ id: Int, on element: XMLElement) {
-        addAttribute("w:id", String(id), to: element, namespace: namespace)
-    }
-
-    private static func addAttribute(_ name: String, _ value: String, to element: XMLElement, namespace: String? = nil) {
-        let attribute = namespace.map { XMLNode.attribute(withName: name, uri: $0, stringValue: value) }
-            ?? XMLNode.attribute(withName: name, stringValue: value)
-        if let node = attribute as? XMLNode { element.addAttribute(node) }
-    }
-
-    private static func newDocument(_ root: String, namespace: String) -> XMLDocument {
-        XMLDocument(rootElement: XMLElement(name: root, uri: namespace))
+    private static func superscript(_ content: String, declaration: String = "") -> String {
+        #"<w:r\#(declaration)><w:rPr><w:vertAlign w:val="superscript"/></w:rPr>\#(content)</w:r>"#
     }
 }
