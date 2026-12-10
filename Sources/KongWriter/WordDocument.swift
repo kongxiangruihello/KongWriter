@@ -142,16 +142,18 @@ final class KongWriterWordDocument: NSDocument {
 
     func verificationText() -> String? { model.content?.text.string }
 
-    func verifyEditorWindow() throws {
+    @discardableResult
+    func verifyEditorWindow() throws -> WordBodyTextView {
         model.isEditing = true
         RunLoop.current.run(until: Date().addingTimeInterval(0.12))
-        func hasEditor(in view: NSView) -> Bool {
-            if let text = view as? WordBodyTextView { return text.isEditable }
-            return view.subviews.contains(where: hasEditor)
+        func findEditor(in view: NSView) -> WordBodyTextView? {
+            if let text = view as? WordBodyTextView, text.isEditable { return text }
+            return view.subviews.lazy.compactMap(findEditor).first
         }
-        guard let root = windowControllers.first?.window?.contentView, hasEditor(in: root) else {
+        guard let root = windowControllers.first?.window?.contentView, let editor = findEditor(in: root) else {
             throw WordTransferError.incompatible("DOCX 编辑窗口没有显示正文编辑器。")
         }
+        return editor
     }
 }
 
@@ -224,13 +226,9 @@ private struct WordDocumentWindow: View {
 
     private func applyFormat(_ command: WordFormat) {
         guard let editor, !editor.hasMarkedText() else { return }
-        do {
-            try format(command, editor.selectedRange())
-            status = ""
-            editor.window?.makeFirstResponder(editor)
-        } catch {
-            status = error.localizedDescription
-            NSSound.beep()
+        editor.scheduleFormat(command, apply: format) { error in
+            status = error?.localizedDescription ?? ""
+            if error != nil { NSSound.beep() }
         }
     }
 }
@@ -289,26 +287,37 @@ private struct WordBodyEditor: NSViewRepresentable {
         var editor: WordBodyEditor
         private weak var displayed: WordOriginalFile?
         private var restoring = false
-        private var lastSelection = NSRange(location: 0, length: 0)
         private var proposed: WordTextReplacement?
 
         init(_ editor: WordBodyEditor) { self.editor = editor }
 
         func load(_ view: NSTextView, content: WordOriginalFile) {
-            guard displayed !== content else { return }
+            guard displayed !== content, let storage = view.textStorage else { return }
             displayed = content
             restoring = true
-            let prior = lastSelection
-            view.textStorage?.setAttributedString(content.text)
-            let position = min(prior.location, content.text.length)
-            view.setSelectedRange(NSRange(location: position, length: min(prior.length, content.text.length - position)))
-            restoring = false
+            defer { restoring = false }
+
+            let previous = view.selectedRange()
+            let next = content.text
+            if storage.string.utf16.elementsEqual(next.string.utf16) {
+                // A format change leaves the text and selection in place. Replacing the whole
+                // backing string here can invalidate the live layout while a menu is closing.
+                storage.beginEditing()
+                next.enumerateAttributes(in: NSRange(location: 0, length: next.length)) { attributes, range, _ in
+                    storage.setAttributes(attributes, range: range)
+                }
+                storage.endEditing()
+            } else {
+                storage.setAttributedString(next)
+            }
+            let position = min(previous.location, next.length)
+            let selection = NSRange(location: position, length: min(previous.length, next.length - position))
+            if selection != view.selectedRange() { view.setSelectedRange(selection) }
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
             guard !restoring, let view = notification.object as? WordBodyTextView else { return }
-            lastSelection = view.selectedRange()
-            let range = lastSelection
+            let range = view.selectedRange()
             Task { @MainActor in editor.selection = range }
         }
 
@@ -364,5 +373,21 @@ class WordDropTextView: NSTextView {
 }
 
 final class WordBodyTextView: WordDropTextView {
+    func scheduleFormat(_ command: WordFormat, apply: @escaping (WordFormat, NSRange) throws -> Void,
+                        completed: @escaping (Error?) -> Void) {
+        let selection = selectedRange()
+        let text = string
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isEditable, self.window != nil, !self.hasMarkedText(),
+                  self.string == text else { return }
+            do {
+                try apply(command, selection)
+                completed(nil)
+            } catch {
+                completed(error)
+            }
+        }
+    }
+
     override func paste(_ sender: Any?) { pasteAsPlainText(sender) }
 }

@@ -26,7 +26,7 @@ struct KongWriterLauncher {
             let url = URL(fileURLWithPath: arguments[1])
             let document = try KongWriterWordDocument.open(url)
             defer { document.close() }
-            try document.verifyEditorWindow()
+            let editor = try document.verifyEditorWindow()
             let type = UTType.wordOpenXML.identifier
             let original = try Data(contentsOf: url)
             guard try document.data(ofType: type) == original,
@@ -46,7 +46,23 @@ struct KongWriterLauncher {
             let selected = (edited as NSString).range(of: "后的")
             try document.apply(.underline(true), to: selected)
             try document.apply(.size(18), to: selected)
-            try document.apply(.alignment(.right), to: selected)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+            let caret = NSRange(location: selected.location, length: 0)
+            editor.setSelectedRange(caret)
+            for alignment: NSTextAlignment in [.right, .left] {
+                var result: Result<Void, Error>?
+                editor.scheduleFormat(.alignment(alignment), apply: document.apply(_:to:)) { error in
+                    result = error.map { .failure($0) } ?? .success(())
+                }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.18))
+                guard let result else { throw WordTransferError.incompatible("对齐命令未执行。") }
+                try result.get()
+                let displayed = editor.textStorage?.attribute(.paragraphStyle, at: caret.location, effectiveRange: nil) as? NSParagraphStyle
+                guard displayed?.alignment == alignment, editor.selectedRange() == caret,
+                      editor.string.hasPrefix("修改后的论文标题") else {
+                    throw WordTransferError.incompatible("光标处的段落对齐或光标位置未正确更新。")
+                }
+            }
             try document.writeSafely(to: url, ofType: type, for: .saveOperation)
             print("Saved the directly opened DOCX in its original package")
             return

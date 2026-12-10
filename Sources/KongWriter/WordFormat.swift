@@ -56,8 +56,8 @@ enum WordFormat {
         if let existing = DocxTransfer.wordChildren(parent, named: name).first { return existing }
         let node = XMLElement(name: "w:" + name, uri: DocxTransfer.wordNamespace)
         if first { parent.insertChild(node, at: 0) }
-        else if let next = DocxTransfer.elements(parent).first(where: { $0.uri == DocxTransfer.wordNamespace && following.contains($0.localName ?? "") }) {
-            parent.insertChild(node, at: next.index)
+        else if let index = parent.children?.firstIndex(where: { $0.uri == DocxTransfer.wordNamespace && following.contains($0.localName ?? "") }) {
+            parent.insertChild(node, at: index)
         } else {
             parent.addChild(node)
         }
