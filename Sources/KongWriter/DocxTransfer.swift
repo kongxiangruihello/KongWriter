@@ -59,6 +59,7 @@ struct DocxImport {
     let notes: [WriterNote]
     let changes: [String]
     let preview: WordPreviewDocument?
+    let original: WordOriginalFile?
     var readOnly: Bool { !unsupported.isEmpty }
 }
 
@@ -88,7 +89,15 @@ enum DocxTransfer {
     static func read(_ url: URL) throws -> DocxImport {
         let metadata = try url.resourceValues(forKeys: [.fileSizeKey])
         guard (metadata.fileSize ?? Int.max) <= 128 * 1024 * 1024 else { throw WordTransferError.tooLarge }
-        let archive = try Archive(url: url, accessMode: .read)
+        return try read(Archive(url: url, accessMode: .read), originalBytes: nil)
+    }
+
+    static func openOriginal(_ data: Data) throws -> DocxImport {
+        guard data.count <= 128 * 1024 * 1024 else { throw WordTransferError.tooLarge }
+        return try read(Archive(data: data, accessMode: .read), originalBytes: data)
+    }
+
+    private static func read(_ archive: Archive, originalBytes: Data?) throws -> DocxImport {
         var entries: [String: Entry] = [:]
         for entry in archive {
             guard entries.count < 3000 else { throw WordTransferError.tooLarge }
@@ -327,13 +336,17 @@ enum DocxTransfer {
             }
         }
         if paragraphs.isEmpty { throw WordTransferError.malformed }
-        let preview = findings.isEmpty ? nil : WordPreviewDocument(
+        let preview = findings.isEmpty && originalBytes == nil ? nil : WordPreviewDocument(
             body: body, styles: relatedPart("styles"), theme: relatedPart("theme"),
             settings: relatedPart("settings"), footnotes: footnotePart,
-            endnotes: relatedPart("endnotes"), runningPart: { kind, id in relatedPart(kind, id: id) }
+            endnotes: relatedPart("endnotes"), recordEdits: originalBytes != nil,
+            runningPart: { kind, id in relatedPart(kind, id: id) }
         )
+        let original = originalBytes.flatMap { bytes in
+            preview.map { WordOriginalFile(bytes: bytes, document: document, entry: documentPath, preview: $0) }
+        }
         return DocxImport(text: text, unsupported: findings.sorted(by: { $0.key < $1.key })
-            .map { "\($0.key)（\($0.value)）" }, notes: orderedNotes, changes: changes, preview: preview)
+            .map { "\($0.key)（\($0.value)）" }, notes: orderedNotes, changes: changes, preview: preview, original: original)
     }
 
     static func write(_ text: NSAttributedString, notes: [WriterNote] = [], to url: URL) throws {

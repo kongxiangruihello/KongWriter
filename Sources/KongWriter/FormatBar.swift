@@ -19,8 +19,9 @@ struct FormatBar: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            expandedToolbar
-            compactToolbar
+            ForEach((0...Command.allCases.count).reversed(), id: \.self) { count in
+                toolbar(visibleCount: count)
+            }
         }
         .padding(.horizontal, 14)
         .frame(height: Self.height)
@@ -39,72 +40,81 @@ struct FormatBar: View {
         .onChange(of: editor.map { ObjectIdentifier($0) }) { readSelection() }
     }
 
-    private var expandedToolbar: some View {
-        ToolbarGroups(minimumSpacing: 13) {
-            VStack(alignment: .leading, spacing: Self.rowSpacing) {
-                fontControls
-                characterControls
-            }
-            Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 1, height: Self.rowHeight * 2 - 2)
-            VStack(alignment: .leading, spacing: Self.rowSpacing) {
-                listControls
-                paragraphControls
-            }
-        }
+    // Earlier commands have priority when the window narrows. Each row keeps its reading order.
+    private enum Command: CaseIterable {
+        case font, size, bold, italic, underline, bullet, numbering, alignLeft, center
+        case textColor, highlight, alignRight, justify, lineSpacing, listStyle
+        case grow, shrink, decreaseIndent, increaseIndent, strikethrough
+        case subscriptText, superscriptText, changeCase, clearHighlight, reset
+
+        static let top: [Self] = [.font, .size, .grow, .shrink, .changeCase, .reset,
+                                  .bullet, .numbering, .listStyle, .decreaseIndent, .increaseIndent, .lineSpacing]
+        static let bottom: [Self] = [.bold, .italic, .underline, .strikethrough, .subscriptText, .superscriptText,
+                                     .textColor, .highlight, .clearHighlight, .alignLeft, .center, .alignRight, .justify]
     }
 
-    private var compactToolbar: some View {
-        VStack(alignment: .leading, spacing: Self.rowSpacing) {
-            ToolbarGroups {
-                HStack(spacing: 7) {
-                    fontMenu
-                    sizeMenu
+    private func toolbar(visibleCount: Int) -> some View {
+        let visible = Set(Command.allCases.prefix(visibleCount))
+        return VStack(spacing: Self.rowSpacing) {
+            ToolbarItems {
+                ForEach(Command.top.filter(visible.contains), id: \.self) { control($0, inMenu: false) }
+                if visibleCount < Command.allCases.count {
+                    Menu {
+                        ForEach(Command.top.filter { !visible.contains($0) }, id: \.self) { control($0, inMenu: true) }
+                        if Command.top.contains(where: { !visible.contains($0) })
+                            && Command.bottom.contains(where: { !visible.contains($0) }) { Divider() }
+                        ForEach(Command.bottom.filter { !visible.contains($0) }, id: \.self) { control($0, inMenu: true) }
+                    } label: { Label("更多", systemImage: "ellipsis.circle") }
+                    .help("更多格式操作")
                 }
-                Menu {
-                    caseMenu(iconOnly: false)
-                    Button("增大字号") { setSize(pointSize + 1) }
-                    Button("缩小字号") { setSize(pointSize - 1) }
-                    Button("清除格式") { editor?.resetFormatting() }
-                    Divider()
-                    characterExtras(inMenu: true)
-                    colorMenu(.foreground, iconOnly: false)
-                    colorMenu(.highlight, iconOnly: false)
-                    clearHighlight(inMenu: true)
-                    Divider()
-                    Button("减少缩进") { editor?.adjustIndent(-16) }
-                    Button("增加缩进") { editor?.adjustIndent(16) }
-                    lineSpacingMenu(iconOnly: false)
-                    alignment("右对齐", "text.alignright", .right, inMenu: true)
-                    alignment("两端对齐", "text.justify", .justified, inMenu: true)
-                } label: { Label("更多", systemImage: "ellipsis.circle") }
-                .help("更多格式操作")
             }.frame(height: Self.rowHeight)
-            ToolbarGroups {
-                HStack(spacing: 5) { characterBasics }
-                HStack(spacing: 5) {
-                    listButtons
-                    listMenu
-                }
-                HStack(spacing: 5) {
-                    alignment("左对齐", "text.alignleft", .left)
-                    alignment("居中", "text.aligncenter", .center)
-                }
+            ToolbarItems {
+                ForEach(Command.bottom.filter(visible.contains), id: \.self) { control($0, inMenu: false) }
             }.frame(height: Self.rowHeight)
         }
     }
 
-    private var fontControls: some View {
-        HStack(spacing: 7) {
-            fontMenu
-            sizeMenu
-            icon("增大字号", "textformat.size.larger") { setSize(pointSize + 1) }
-            icon("缩小字号", "textformat.size.smaller") { setSize(pointSize - 1) }
-            caseMenu(iconOnly: true)
-            icon("清除格式", "eraser") { editor?.resetFormatting() }
-        }.frame(height: Self.rowHeight)
+    @ViewBuilder private func control(_ command: Command, inMenu: Bool) -> some View {
+        switch command {
+        case .font: fontMenu(inMenu: inMenu)
+        case .size: sizeMenu(inMenu: inMenu)
+        case .grow: formatAction("增大字号", "textformat.size.larger", inMenu: inMenu) { setSize(pointSize + 1) }
+        case .shrink: formatAction("缩小字号", "textformat.size.smaller", inMenu: inMenu) { setSize(pointSize - 1) }
+        case .changeCase: caseMenu(iconOnly: !inMenu)
+        case .reset: formatAction("清除格式", "eraser", inMenu: inMenu) { editor?.resetFormatting() }
+        case .bold: formatAction("粗体", "bold", active: fontHas(.boldFontMask), inMenu: inMenu) { editor?.toggleWriterBold(nil) }
+        case .italic: formatAction("斜体", "italic", active: fontHas(.italicFontMask), inMenu: inMenu) { editor?.toggleWriterItalic(nil) }
+        case .underline: formatAction("下划线", "underline", active: attribute(.underlineStyle) != 0, inMenu: inMenu) {
+            editor?.toggleCharacterAttribute(.underlineStyle)
+        }
+        case .strikethrough: formatAction("删除线", "strikethrough", active: attribute(.strikethroughStyle) != 0, inMenu: inMenu) {
+            editor?.toggleCharacterAttribute(.strikethroughStyle)
+        }
+        case .subscriptText: formatAction("下标", "textformat.subscript", active: attribute(.superscript) < 0, inMenu: inMenu) {
+            editor?.toggleCharacterAttribute(.superscript, value: -1)
+        }
+        case .superscriptText: formatAction("上标", "textformat.superscript", active: attribute(.superscript) > 0, inMenu: inMenu) {
+            editor?.toggleCharacterAttribute(.superscript)
+        }
+        case .textColor: colorMenu(.foreground, iconOnly: !inMenu)
+        case .highlight: colorMenu(.highlight, iconOnly: !inMenu)
+        case .clearHighlight: formatAction("清除突出显示", "highlighter", inMenu: inMenu) {
+            editor?.applyColor(nil, key: .backgroundColor)
+        }
+        case .bullet: formatAction("项目符号", "list.bullet", inMenu: inMenu) { editor?.applyList(.bullet) }
+        case .numbering: formatAction("编号列表", "list.number", inMenu: inMenu) { editor?.applyList(.decimal) }
+        case .listStyle: listMenu(inMenu: inMenu)
+        case .decreaseIndent: formatAction("减少缩进", "decrease.indent", inMenu: inMenu) { editor?.adjustIndent(-16) }
+        case .increaseIndent: formatAction("增加缩进", "increase.indent", inMenu: inMenu) { editor?.adjustIndent(16) }
+        case .lineSpacing: lineSpacingMenu(iconOnly: !inMenu)
+        case .alignLeft: alignment("左对齐", "text.alignleft", .left, inMenu: inMenu)
+        case .center: alignment("居中", "text.aligncenter", .center, inMenu: inMenu)
+        case .alignRight: alignment("右对齐", "text.alignright", .right, inMenu: inMenu)
+        case .justify: alignment("两端对齐", "text.justify", .justified, inMenu: inMenu)
+        }
     }
 
-    private var fontMenu: some View {
+    private func fontMenu(inMenu: Bool) -> some View {
         Menu {
             ForEach(fonts, id: \.self) { family in
                 Button(family) {
@@ -113,17 +123,19 @@ struct FormatBar: View {
                 }
             }
         } label: {
-            Text(fontLabel).lineLimit(1).frame(width: 116, alignment: .leading)
+            if inMenu { Text("字体") }
+            else { Text(fontLabel).lineLimit(1).frame(width: 90, alignment: .leading) }
         }.help("字体")
     }
 
-    private var sizeMenu: some View {
+    private func sizeMenu(inMenu: Bool) -> some View {
         Menu {
             ForEach([8, 9, 10, 11, 12, 14, 15, 16, 18, 20, 24, 28, 32, 36, 48, 72], id: \.self) { size in
                 Button("\(size) pt") { setSize(Double(size)) }
             }
         } label: {
-            Text(pointSize.formatted(.number.precision(.fractionLength(0...1)))).monospacedDigit().frame(width: 27)
+            if inMenu { Text("字号") }
+            else { Text(pointSize.formatted(.number.precision(.fractionLength(0...1)))).monospacedDigit().frame(width: 27) }
         }.help("字号")
     }
 
@@ -138,49 +150,15 @@ struct FormatBar: View {
         }
     }
 
-    @ViewBuilder private var characterBasics: some View {
-        icon("粗体", "bold", active: fontHas(.boldFontMask)) { editor?.toggleWriterBold(nil) }
-        icon("斜体", "italic", active: fontHas(.italicFontMask)) { editor?.toggleWriterItalic(nil) }
-        icon("下划线", "underline", active: attribute(.underlineStyle) != 0) { editor?.toggleCharacterAttribute(.underlineStyle) }
-    }
-
-    @ViewBuilder private func characterExtras(inMenu: Bool) -> some View {
-        formatAction("删除线", "strikethrough", active: attribute(.strikethroughStyle) != 0, inMenu: inMenu) {
-            editor?.toggleCharacterAttribute(.strikethroughStyle)
-        }
-        formatAction("下标", "textformat.subscript", active: attribute(.superscript) < 0, inMenu: inMenu) {
-            editor?.toggleCharacterAttribute(.superscript, value: -1)
-        }
-        formatAction("上标", "textformat.superscript", active: attribute(.superscript) > 0, inMenu: inMenu) {
-            editor?.toggleCharacterAttribute(.superscript)
-        }
-    }
-
-    private func clearHighlight(inMenu: Bool) -> some View {
-        formatAction("清除突出显示", "highlighter", inMenu: inMenu) { editor?.applyColor(nil, key: .backgroundColor) }
-    }
-
-    private var characterControls: some View {
-        HStack(spacing: 5) {
-            characterBasics
-            characterExtras(inMenu: false)
-            colorMenu(.foreground, iconOnly: true)
-            colorMenu(.highlight, iconOnly: true)
-            clearHighlight(inMenu: false)
-        }.frame(height: Self.rowHeight)
-    }
-
-    @ViewBuilder private var listButtons: some View {
-        icon("项目符号", "list.bullet") { editor?.applyList(.bullet) }
-        icon("编号列表", "list.number") { editor?.applyList(.decimal) }
-    }
-
-    private var listMenu: some View {
+    private func listMenu(inMenu: Bool) -> some View {
         Menu {
             Button("一级编号 1.") { editor?.applyList(.decimal) }
             Button("多级编号 1.1.") { editor?.applyList(.outline) }
             Button("清除列表") { editor?.applyList(nil) }
-        } label: { Label("列表样式", systemImage: "list.bullet.indent").labelStyle(.iconOnly) }
+        } label: {
+            if inMenu { Text("列表样式") }
+            else { Label("列表样式", systemImage: "list.bullet.indent").labelStyle(.iconOnly) }
+        }
         .help("列表样式")
     }
 
@@ -193,26 +171,6 @@ struct FormatBar: View {
             if iconOnly { Label("行距", systemImage: "arrow.up.and.down.text.horizontal").labelStyle(.iconOnly) }
             else { Text("行距") }
         }.help("行距")
-    }
-
-    private var listControls: some View {
-        HStack(spacing: 5) {
-            listButtons
-            listMenu
-            Divider().frame(height: 19)
-            icon("减少缩进", "decrease.indent") { editor?.adjustIndent(-16) }
-            icon("增加缩进", "increase.indent") { editor?.adjustIndent(16) }
-            lineSpacingMenu(iconOnly: true)
-        }.frame(height: Self.rowHeight)
-    }
-
-    private var paragraphControls: some View {
-        HStack(spacing: 5) {
-            alignment("左对齐", "text.alignleft", .left)
-            alignment("居中", "text.aligncenter", .center)
-            alignment("右对齐", "text.alignright", .right)
-            alignment("两端对齐", "text.justify", .justified)
-        }.frame(height: Self.rowHeight)
     }
 
     private var currentFont: NSFont? { editor?.formattingAttributes[.font] as? NSFont }

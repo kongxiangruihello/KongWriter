@@ -50,6 +50,13 @@
             <key>LSItemContentTypes</key><array><string>public.rtf</string></array>
         </dict>
         <dict>
+            <key>CFBundleTypeName</key><string>Word Document</string>
+            <key>NSDocumentClass</key><string>KongWriterWordDocument</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array><string>org.openxmlformats.wordprocessingml.document</string></array>
+        </dict>
+        <dict>
             <key>CFBundleTypeName</key><string>Markdown</string>
             <key>NSDocumentClass</key><string>KongWriterSourceDocument</string>
             <key>CFBundleTypeRole</key><string>Editor</string>

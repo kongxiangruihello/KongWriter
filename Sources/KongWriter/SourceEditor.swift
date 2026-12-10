@@ -462,7 +462,8 @@ private struct SourceTextView: NSViewRepresentable {
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
-        let editor = NSTextView(usingTextLayoutManager: true)
+        let editor = WordDropTextView(usingTextLayoutManager: true)
+        editor.registerForDraggedTypes([.fileURL])
         editor.isRichText = false
         editor.importsGraphics = false
         editor.allowsUndo = true

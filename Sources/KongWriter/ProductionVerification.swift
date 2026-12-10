@@ -96,7 +96,7 @@ enum ProductionVerification {
 
     private static func verifyFormatBarLayout() throws {
         let editor = WriterTextView(usingTextLayoutManager: true)
-        for width in [380.0, 1100.0] {
+        for width in [380.0, 600.0, 868.0, 1100.0, 1350.0] {
             let view = NSHostingView(rootView: TallFormatBarProposal(width: width) {
                 FormatBar(editor: editor, selection: NSRange(location: 0, length: 0))
             })

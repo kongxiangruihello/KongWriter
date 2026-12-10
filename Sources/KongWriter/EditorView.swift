@@ -24,6 +24,7 @@ struct EditorView: NSViewRepresentable {
         let view = WriterTextView(usingTextLayoutManager: true)
         view.isRichText = true
         view.importsGraphics = false
+        view.registerForDraggedTypes([.fileURL])
         view.allowsUndo = true
         view.usesFindBar = true
         view.textContainerInset = NSSize(width: 30, height: 28)
@@ -106,7 +107,7 @@ struct EditorView: NSViewRepresentable {
     }
 }
 
-final class WriterTextView: NSTextView {
+final class WriterTextView: WordDropTextView {
     private static let noteType = NSPasteboard.PasteboardType("com.kongwriter.footnote-clipboard")
     var notesForCopy: (([UUID]) -> [WriterNote])?
     var receivePastedNotes: (([WriterNote]) -> Void)?

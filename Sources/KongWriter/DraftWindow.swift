@@ -308,6 +308,7 @@ struct DraftWindow: View {
             }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 14).padding(.vertical, 6)
         }
         .frame(minWidth: 600, minHeight: 430)
+        .dropDestination(for: URL.self) { urls, _ in KongWriterWordDocument.openDropped(urls) }
     }
 
     private enum ToolbarCommand: CaseIterable, Hashable {
