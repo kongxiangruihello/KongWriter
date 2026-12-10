@@ -9,7 +9,47 @@ from xml.etree import ElementTree
 from zipfile import ZipFile
 
 from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Pt
 from Tools.docx_probe import Manuscript, Paragraph, Run, export_bytes, import_bytes
+
+
+def verify_word_preview(executable, directory):
+    word = Document()
+    section = word.sections[0]
+    section.page_width = Pt(504)
+    section.page_height = Pt(684)
+    section.left_margin = Pt(90)
+    section.right_margin = Pt(54)
+    section.footer.paragraphs[0].text = "KongWriter fixture"
+    base = word.styles.add_style("Paper title base", WD_STYLE_TYPE.PARAGRAPH)
+    base.font.size = Pt(28)
+    base.font.bold = True
+    base.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    base.paragraph_format.space_after = Pt(18)
+    title_style = word.styles.add_style("Paper title derived", WD_STYLE_TYPE.PARAGRAPH)
+    title_style.base_style = base
+    title = word.add_paragraph("论文标题", style=title_style)
+    border = OxmlElement("w:pBdr")
+    bottom = OxmlElement("w:bottom")
+    for key, value in {"val": "single", "sz": "4", "color": "4472C4"}.items():
+        bottom.set(qn(f"w:{key}"), value)
+    border.append(bottom)
+    title._p.get_or_add_pPr().append(border)
+
+    abstract = word.add_paragraph("摘要 First page")
+    abstract.paragraph_format.first_line_indent = Pt(24)
+    abstract.paragraph_format.line_spacing = 1.5
+    second = word.add_paragraph("Second page")
+    second.paragraph_format.page_break_before = True
+    source = directory / "论文排版.docx"
+    word.save(source)
+    before = sha256(source.read_bytes()).hexdigest()
+    subprocess.run([executable, "--verify-docx-preview", source], check=True)
+    assert sha256(source.read_bytes()).hexdigest() == before
 
 
 def main(executable):
@@ -59,6 +99,7 @@ def main(executable):
         complex_document.save(complex_path)
         report = subprocess.check_output([executable, "--inspect-docx", complex_path], text=True)
         assert any("表格" in issue for issue in json.loads(report))
+        verify_word_preview(executable, directory)
         print("Swift DOCX text, footnotes and complex-document compatibility passed.")
 
 

@@ -58,6 +58,7 @@ struct DocxImport {
     let unsupported: [String]
     let notes: [WriterNote]
     let changes: [String]
+    let preview: WordPreviewDocument?
     var readOnly: Bool { !unsupported.isEmpty }
 }
 
@@ -79,8 +80,8 @@ enum WordTransferError: LocalizedError {
 
 @MainActor
 enum DocxTransfer {
-    private static let wordNamespace = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-    private static let officeRelationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    static let wordNamespace = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    static let officeRelationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     private static let packageRelationships = "http://schemas.openxmlformats.org/package/2006/relationships"
     private static let maxPartBytes = 16 * 1024 * 1024
 
@@ -125,6 +126,23 @@ enum DocxTransfer {
             throw WordTransferError.malformed
         }
 
+        let documentURL = URL(fileURLWithPath: "/" + documentPath)
+        let parent = documentURL.deletingLastPathComponent().path
+        let partDirectory = parent == "/" ? "" : String(parent.dropFirst()) + "/"
+        let relationshipPath = partDirectory + "_rels/" + documentURL.lastPathComponent + ".rels"
+        let relationships = elements((try? readPart(relationshipPath))?.rootElement())
+        func relatedPart(_ kind: String, id: String? = nil) -> XMLElement? {
+            guard let link = relationships.first(where: {
+                $0.attribute(forName: "Type")?.stringValue == officeRelationships + "/" + kind &&
+                    (id == nil || $0.attribute(forName: "Id")?.stringValue == id)
+            }), link.attribute(forName: "TargetMode")?.stringValue != "External",
+               let target = link.attribute(forName: "Target")?.stringValue,
+               !target.contains("\\"), !target.contains(":"),
+               !target.split(separator: "/").contains("..") else { return nil }
+            let path = target.hasPrefix("/") ? String(target.dropFirst()) : partDirectory + target
+            return (try? readPart(path))?.rootElement()
+        }
+
         let issueNames: [String: String] = [
             "endnoteReference": "尾注", "tbl": "表格",
             "drawing": "图片或绘图", "object": "嵌入对象", "pict": "传统图形",
@@ -149,40 +167,28 @@ enum DocxTransfer {
         var footnotes: [Int: WriterNote] = [:]
         let references = try body.nodes(forXPath: ".//*[local-name()='footnoteReference']").compactMap { $0 as? XMLElement }
         if !references.isEmpty {
-            let documentURL = URL(fileURLWithPath: "/" + documentPath)
-            let parent = documentURL.deletingLastPathComponent().path
-            let relationshipPath = String(parent.dropFirst()) + (parent == "/" ? "" : "/") + "_rels/" + documentURL.lastPathComponent + ".rels"
-            if let relations = try? readPart(relationshipPath), let link = elements(relations.rootElement()).first(where: {
-                $0.attribute(forName: "Type")?.stringValue == officeRelationships + "/footnotes"
-            }), link.attribute(forName: "TargetMode")?.stringValue != "External",
-               let part = link.attribute(forName: "Target")?.stringValue, !part.contains("\\"), !part.contains(":"),
-               !part.split(separator: "/").contains("..") {
-                let path = part.hasPrefix("/") ? String(part.dropFirst()) :
-                    (parent == "/" ? part : String(parent.dropFirst()) + "/" + part)
-                if let footnotePart = try? readPart(path), let root = footnotePart.rootElement(),
-                   root.uri == wordNamespace, root.localName == "footnotes" {
-                    for entry in wordChildren(root, named: "footnote") {
-                        guard attribute("type", of: entry) == nil || attribute("type", of: entry) == "normal",
-                              let raw = attribute("id", of: entry), let wordID = Int(raw) else { continue }
-                        let supportedNoteElements: Set<String> = ["p", "r", "rPr", "rStyle", "pPr", "pStyle",
-                                                                 "t", "footnoteRef", "tab", "br", "lang"]
-                        let nodes = try entry.nodes(forXPath: ".//*").compactMap { $0 as? XMLElement }
-                        if nodes.contains(where: { $0.uri != wordNamespace || !supportedNoteElements.contains($0.localName ?? "") })
-                            || footnotes[wordID] != nil {
-                            findings["脚注格式或结构超出支持范围", default: 0] += 1
-                        }
-                        let lines = wordChildren(entry, named: "p").map { paragraph in
-                            wordChildren(paragraph, named: "r").flatMap { elements($0) }.map { element in
-                                switch element.localName {
-                                case "t": element.stringValue ?? ""
-                                case "tab": "\t"
-                                case "br": "\n"
-                                default: ""
-                                }
-                            }.joined()
-                        }
-                        footnotes[wordID] = WriterNote(number: footnotes.count + 1, text: lines.joined(separator: "\n"))
+            if let root = relatedPart("footnotes"), root.uri == wordNamespace, root.localName == "footnotes" {
+                for entry in wordChildren(root, named: "footnote") {
+                    guard attribute("type", of: entry) == nil || attribute("type", of: entry) == "normal",
+                          let raw = attribute("id", of: entry), let wordID = Int(raw) else { continue }
+                    let supportedNoteElements: Set<String> = ["p", "r", "rPr", "rStyle", "pPr", "pStyle",
+                                                             "t", "footnoteRef", "tab", "br", "lang"]
+                    let nodes = try entry.nodes(forXPath: ".//*").compactMap { $0 as? XMLElement }
+                    if nodes.contains(where: { $0.uri != wordNamespace || !supportedNoteElements.contains($0.localName ?? "") })
+                        || footnotes[wordID] != nil {
+                        findings["脚注格式或结构超出支持范围", default: 0] += 1
                     }
+                    let lines = wordChildren(entry, named: "p").map { paragraph in
+                        wordChildren(paragraph, named: "r").flatMap { elements($0) }.map { element in
+                            switch element.localName {
+                            case "t": element.stringValue ?? ""
+                            case "tab": "\t"
+                            case "br": "\n"
+                            default: ""
+                            }
+                        }.joined()
+                    }
+                    footnotes[wordID] = WriterNote(number: footnotes.count + 1, text: lines.joined(separator: "\n"))
                 }
             }
         }
@@ -319,8 +325,13 @@ enum DocxTransfer {
             }
         }
         if paragraphs.isEmpty { throw WordTransferError.malformed }
+        let preview = findings.isEmpty ? nil : WordPreviewDocument(
+            body: body, styles: relatedPart("styles"), theme: relatedPart("theme"),
+            settings: relatedPart("settings"), footnotes: footnotes,
+            endnotes: relatedPart("endnotes"), runningPart: { kind, id in relatedPart(kind, id: id) }
+        )
         return DocxImport(text: text, unsupported: findings.sorted(by: { $0.key < $1.key })
-            .map { "\($0.key)（\($0.value)）" }, notes: orderedNotes, changes: changes)
+            .map { "\($0.key)（\($0.value)）" }, notes: orderedNotes, changes: changes, preview: preview)
     }
 
     static func write(_ text: NSAttributedString, notes: [WriterNote] = [], to url: URL) throws {
@@ -521,7 +532,7 @@ enum DocxTransfer {
         return CGFloat(number) / 20
     }
 
-    private static func rgb(_ hex: String?) -> NSColor? {
+    static func rgb(_ hex: String?) -> NSColor? {
         guard let hex, hex.count == 6, let number = UInt32(hex, radix: 16) else { return nil }
         return NSColor(srgbRed: CGFloat((number >> 16) & 255) / 255, green: CGFloat((number >> 8) & 255) / 255,
                        blue: CGFloat(number & 255) / 255, alpha: 1)
@@ -571,15 +582,15 @@ enum DocxTransfer {
             .replacingOccurrences(of: ">", with: "&gt;")
     }
 
-    private static func elements(_ node: XMLNode?) -> [XMLElement] {
+    static func elements(_ node: XMLNode?) -> [XMLElement] {
         node?.children?.compactMap { $0 as? XMLElement } ?? []
     }
 
-    private static func wordChildren(_ node: XMLNode?, named name: String) -> [XMLElement] {
+    static func wordChildren(_ node: XMLNode?, named name: String) -> [XMLElement] {
         elements(node).filter { $0.localName == name && $0.uri == wordNamespace }
     }
 
-    private static func attribute(_ name: String, of element: XMLElement) -> String? {
+    static func attribute(_ name: String, of element: XMLElement) -> String? {
         element.attribute(forLocalName: name, uri: wordNamespace)?.stringValue
     }
 
