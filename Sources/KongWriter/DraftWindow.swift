@@ -40,6 +40,7 @@ struct DraftWindow: View {
     @State private var failure: String?
     @State private var notice: String?
     @State private var imported: DocxImport?
+    @State private var importedPreview: Data?
     @State private var importedName: String?
     @State private var wordLayoutChanges: [String] = []
     @State private var preview: Data?
@@ -118,7 +119,7 @@ struct DraftWindow: View {
             if let preview {
                 VStack {
                     HStack {
-                        Text("A4 分页预览").font(.headline)
+                        Text(imported?.readOnly == true ? "DOCX 分页预览" : "A4 分页预览").font(.headline)
                         Spacer()
                         Button("关闭") { showPreview = false }
                     }.padding(.horizontal, 12).padding(.top, 12)
@@ -267,15 +268,25 @@ struct DraftWindow: View {
                         }.padding(8).background(.yellow.opacity(0.12))
                     }
                     if let imported, imported.readOnly {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("DOCX 兼容预览 · 只读").font(.headline)
-                            Text(imported.unsupported.joined(separator: "、")).font(.callout)
-                            Button("关闭预览") { self.imported = nil }
-                            ScrollView(.vertical) {
-                                Text(imported.text.string).frame(maxWidth: .infinity, alignment: .leading)
-                                    .textSelection(.enabled)
+                        HStack(spacing: 10) {
+                            Text("DOCX 分页预览 · 只读").font(.headline)
+                            Spacer()
+                            Button("兼容性详情") {
+                                notice = imported.unsupported.joined(separator: "、")
                             }
-                        }.padding()
+                            Button("关闭预览", action: closeWordPreview)
+                        }.padding(10)
+                        Divider()
+                        if let importedPreview {
+                            PagePreview(data: importedPreview)
+                        } else {
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    Text("无法生成分页，以下为文档文字。").font(.callout)
+                                    Text(imported.text.string).textSelection(.enabled)
+                                }.frame(maxWidth: .infinity, alignment: .leading).padding()
+                            }
+                        }
                     } else {
                         if showFormatBar { ParagraphRuler(editor: editor, selection: selection) }
                         EditorView(chapter: chapter, editorView: $editor, didSelect: { trackSelection($0) },
@@ -1131,6 +1142,7 @@ struct DraftWindow: View {
                 let result = try DocxTransfer.read(url)
                 wordLayoutChanges = result.changes
                 if result.readOnly {
+                    importedPreview = result.preview.flatMap { try? PageComposer.pdf(for: $0) }
                     imported = result
                 } else {
                     try installImport(result.text, name: url.deletingPathExtension().lastPathComponent)
@@ -1162,7 +1174,12 @@ struct DraftWindow: View {
             activeChapter = document.chapters.count - 1
         }
         importedName = name
+        closeWordPreview()
+    }
+
+    private func closeWordPreview() {
         imported = nil
+        importedPreview = nil
     }
 
     private func importExcerpt() {
@@ -1505,6 +1522,12 @@ struct DraftWindow: View {
     }
 
     private func presentPages() {
+        if imported?.readOnly == true {
+            guard let importedPreview else { return }
+            preview = importedPreview
+            showPreview = true
+            return
+        }
         do {
             preview = try PageComposer.pdf(for: ManuscriptReferences.refresh(document))
             showPreview = true

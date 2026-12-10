@@ -16,6 +16,47 @@ enum ProductionVerification {
         try verifyLongManuscript()
     }
 
+    static func verifyWordPreview(at url: URL) throws {
+        func expect(_ condition: Bool, _ message: String) throws {
+            guard condition else { throw WordTransferError.incompatible(message) }
+        }
+        let imported = try DocxTransfer.read(url)
+        guard imported.readOnly, let preview = imported.preview, let section = preview.sections.first,
+              let pdf = PDFDocument(data: try PageComposer.pdf(for: preview)) else {
+            throw WordTransferError.incompatible("DOCX compatibility preview was not generated")
+        }
+        let titleStyle = section.text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        let titleFont = section.text.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        try expect(titleFont?.pointSize == 28, "Word title must inherit its 28-point font")
+        try expect(titleStyle?.alignment == .center && titleStyle?.paragraphSpacing == 18,
+                   "Word title must keep its alignment and spacing")
+        let paragraphBorder = section.text.attribute(.wordPreviewBottomBorder, at: 0, effectiveRange: nil)
+        try expect(paragraphBorder is WordPreviewBorder, "Word title must keep its paragraph border")
+        let plain = section.text.string as NSString
+        let abstract = plain.range(of: "摘要")
+        try expect(abstract.location != NSNotFound, "Word preview omitted the abstract")
+        let paragraph = section.text.attribute(.paragraphStyle, at: abstract.location, effectiveRange: nil) as? NSParagraphStyle
+        try expect(paragraph?.firstLineHeadIndent == 24 && paragraph?.lineHeightMultiple == 1.5,
+                   "Word body must keep first-line indent and line spacing")
+        try expect(section.textArea.minX == 90 && section.textArea.maxX == 450,
+                   "Word preview must use the original asymmetric margins")
+        try expect(pdf.pageCount == 2 && pdf.page(at: 0)?.bounds(for: .mediaBox).size == CGSize(width: 504, height: 684),
+                   "Word preview must keep the original paper size and explicit page break")
+        try expect(pdf.page(at: 0)?.string?.contains("First page") == true &&
+                   pdf.page(at: 1)?.string?.contains("Second page") == true,
+                   "Word preview must put the content on the intended pages")
+        try expect(pdf.page(at: 0)?.string?.contains("KongWriter fixture 1") == true &&
+                   pdf.page(at: 1)?.string?.contains("KongWriter fixture 2") == true,
+                   "Word preview must update the PAGE field in the footer")
+        guard let note = preview.notes[1] else { throw WordTransferError.incompatible("Word preview omitted the footnote") }
+        let noteRange = (note.string as NSString).range(of: "Fixture footnote")
+        try expect(noteRange.location != NSNotFound, "Word preview omitted the footnote text")
+        let noteFont = note.attribute(.font, at: noteRange.location, effectiveRange: nil) as? NSFont
+        try expect(noteFont?.pointSize == 9 && pdf.page(at: 0)?.string?.contains("Fixture footnote") == true,
+                   "Word preview must render the footnote with its inherited size on the referenced page")
+        print("Word compatibility preview preserved inherited styles, page geometry, breaks and footer.")
+    }
+
     private static func verifyHomeBackground() throws {
         for scheme in [ColorScheme.light, .dark] {
             let root = WriterHome().frame(width: 780, height: 530).environment(\.colorScheme, scheme)

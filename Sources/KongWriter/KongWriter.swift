@@ -15,6 +15,11 @@ struct KongWriterLauncher {
             print(String(decoding: encoded, as: UTF8.self))
             return
         }
+        if arguments.first == "--verify-docx-preview", arguments.count == 2 {
+            _ = NSApplication.shared
+            try ProductionVerification.verifyWordPreview(at: URL(fileURLWithPath: arguments[1]))
+            return
+        }
         if arguments.first == "--roundtrip-docx", arguments.count == 3 {
             _ = NSApplication.shared
             let result = try DocxTransfer.read(URL(fileURLWithPath: arguments[1]))
