@@ -1,0 +1,208 @@
+import AppKit
+import ZIPFoundation
+
+struct WordEditableSpan {
+    let path: [Int]
+    let original: String
+    var value: String
+    var range: NSRange
+
+    init?(node: XMLElement, offset: Int, text: String) {
+        var indices: [Int] = []
+        var current: XMLNode = node
+        while let parent = current.parent, parent.kind != .document {
+            indices.append(current.index)
+            current = parent
+        }
+        guard current.parent?.kind == .document, !indices.isEmpty else { return nil }
+        path = Array(indices.reversed())
+        original = text
+        value = text
+        range = NSRange(location: offset, length: text.utf16.count)
+    }
+}
+
+/// Preserves the OOXML package and changes only the selected text elements in its main XML part.
+struct WordTextReplacement {
+    let range: NSRange
+    let value: String
+}
+
+@MainActor
+final class WordOriginalFile {
+    private let bytes: Data
+    private let document: XMLDocument
+    private let entry: String
+    private var spans: [WordEditableSpan]
+    private let storage = NSMutableAttributedString(string: "")
+    let baseline = SaveBaseline()
+
+    var text: NSAttributedString { storage }
+    var canEdit: Bool { !spans.isEmpty }
+    var hasChanges: Bool { spans.contains { $0.value != $0.original } }
+
+    init(bytes: Data, document: XMLDocument, entry: String, preview: WordPreviewDocument) {
+        self.bytes = bytes
+        self.document = document
+        self.entry = entry
+        spans = preview.editableSpans
+        for section in preview.sections { storage.append(section.text) }
+        if storage.string.hasSuffix("\n") {
+            storage.deleteCharacters(in: NSRange(location: storage.length - 1, length: 1))
+        }
+        baseline.accept(bytes)
+    }
+
+    @discardableResult
+    func updateText(_ next: String, proposed: WordTextReplacement? = nil) throws -> Bool {
+        let current = storage.string
+        guard current != next else { return false }
+        if let proposed, proposed.range.location != NSNotFound, NSMaxRange(proposed.range) <= storage.length,
+           (current as NSString).replacingCharacters(in: proposed.range, with: proposed.value) == next {
+            try replace(proposed.range, with: proposed.value)
+            return true
+        }
+        var oldStart = current.startIndex
+        var newStart = next.startIndex
+        while oldStart < current.endIndex, newStart < next.endIndex, current[oldStart] == next[newStart] {
+            current.formIndex(after: &oldStart)
+            next.formIndex(after: &newStart)
+        }
+        var oldEnd = current.endIndex
+        var newEnd = next.endIndex
+        while oldEnd > oldStart, newEnd > newStart {
+            let oldPrevious = current.index(before: oldEnd)
+            let newPrevious = next.index(before: newEnd)
+            guard current[oldPrevious] == next[newPrevious] else { break }
+            oldEnd = oldPrevious
+            newEnd = newPrevious
+        }
+        let range = NSRange(oldStart..<oldEnd, in: current)
+        try replace(range, with: String(next[newStart..<newEnd]))
+        return true
+    }
+
+    private func replace(_ range: NSRange, with value: String) throws {
+        guard value.unicodeScalars.allSatisfy({ $0.value >= 0x20 || [0x09, 0x0A, 0x0D].contains($0.value) }),
+              !value.unicodeScalars.contains(where: { $0.value == 0xfffe || $0.value == 0xffff }) else {
+            throw WordTransferError.incompatible("此字符无法保存为 Word 文档。")
+        }
+        let insertion = range.length == 0
+        let first: Int?
+        if insertion {
+            first = spans.firstIndex { $0.range.location <= range.location && range.location <= NSMaxRange($0.range) }
+        } else {
+            first = spans.firstIndex { NSIntersectionRange($0.range, range).length > 0 }
+        }
+        guard let first else { throw Self.restrictedEdit }
+        if !insertion {
+            var covered = 0
+            for span in spans[first...] {
+                if span.range.location >= NSMaxRange(range) { break }
+                covered += NSIntersectionRange(span.range, range).length
+            }
+            guard covered == range.length else { throw Self.restrictedEdit }
+        }
+
+        var shift = 0
+        let replacedLength = value.utf16.count
+        for index in first..<spans.count {
+            let originalRange = spans[index].range
+            spans[index].range.location += shift
+            let overlap = insertion && index == first ? range : NSIntersectionRange(originalRange, range)
+            if overlap.length == 0 && !(insertion && index == first) { continue }
+            let local = NSRange(location: overlap.location - originalRange.location, length: overlap.length)
+            let replacement = index == first ? value : ""
+            spans[index].value = (spans[index].value as NSString).replacingCharacters(in: local, with: replacement)
+            let change = (index == first ? replacedLength : 0) - overlap.length
+            spans[index].range.length += change
+            shift += change
+        }
+        let attributePosition = storage.length == 0 ? nil : min(range.location, storage.length - 1)
+        let attributes = attributePosition.map { storage.attributes(at: $0, effectiveRange: nil) } ??
+            WriterParagraphStyle.body.attributes()
+        storage.replaceCharacters(in: range, with: NSAttributedString(string: value, attributes: attributes))
+    }
+
+    func encoded() throws -> Data {
+        guard hasChanges else { return bytes }
+        guard let clone = document.copy() as? XMLDocument, let root = clone.rootElement() else {
+            throw WordTransferError.malformed
+        }
+        let changed = try spans.filter { $0.value != $0.original }.map { span -> (XMLElement, String) in
+            let target = span.path.reduce(root as XMLNode?) { node, index in
+                guard let children = node?.children, children.indices.contains(index) else { return nil }
+                return children[index]
+            }
+            guard let element = target as? XMLElement else { throw WordTransferError.malformed }
+            return (element, span.value)
+        }
+        for (target, value) in changed { try Self.write(value, to: target) }
+        let xml = clone.xmlData
+        guard xml.count <= 16 * 1024 * 1024 else { throw WordTransferError.tooLarge }
+
+        let archive = try Archive(data: bytes, accessMode: .update)
+        guard let original = archive[entry] else { throw WordTransferError.malformed }
+        try archive.remove(original)
+        try archive.addEntry(with: entry, type: .file, uncompressedSize: Int64(xml.count), compressionMethod: .deflate) {
+            offset, count in
+            let start = Int(offset)
+            return xml.subdata(in: start..<(start + count))
+        }
+        guard let data = archive.data, data.count <= 128 * 1024 * 1024 else { throw WordTransferError.tooLarge }
+        return data
+    }
+
+    private static var restrictedEdit: WordTransferError {
+        .incompatible("可修改段落中的普通文字。跨段选区、脚注标记和 Word 域需要分别编辑。")
+    }
+
+    private static func write(_ value: String, to element: XMLElement) throws {
+        let prefix = element.prefix.flatMap { $0.isEmpty ? nil : $0 + ":" } ?? ""
+        let namespace = DocxTransfer.wordNamespace
+        func wordElement(_ name: String) -> XMLElement {
+            XMLElement(name: prefix + name, uri: namespace)
+        }
+        let text: XMLElement
+        let run: XMLElement
+        if element.localName == "p" {
+            run = wordElement("r")
+            element.addChild(run)
+            text = wordElement("t")
+            run.addChild(text)
+        } else if element.localName == "t", let parent = element.parent as? XMLElement {
+            text = element
+            run = parent
+        } else {
+            throw WordTransferError.malformed
+        }
+
+        func setText(_ value: String, _ node: XMLElement) {
+            node.stringValue = value
+            if let space = node.attribute(forName: "xml:space") {
+                space.stringValue = "preserve"
+            } else {
+                node.addAttribute(XMLNode.attribute(withName: "xml:space", stringValue: "preserve") as! XMLNode)
+            }
+        }
+
+        let normalized = value.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let separators: Set<Character> = ["\n", "\t", "\u{2028}"]
+        let firstBreak = normalized.firstIndex(where: separators.contains) ?? normalized.endIndex
+        setText(String(normalized[..<firstBreak]), text)
+        var offset = text.index + 1
+        var cursor = firstBreak
+        while cursor < normalized.endIndex {
+            run.insertChild(wordElement(normalized[cursor] == "\t" ? "tab" : "br"), at: offset)
+            offset += 1
+            let start = normalized.index(after: cursor)
+            cursor = normalized[start...].firstIndex(where: separators.contains) ?? normalized.endIndex
+            if start < cursor {
+                let continuation = wordElement("t")
+                setText(String(normalized[start..<cursor]), continuation)
+                run.insertChild(continuation, at: offset)
+                offset += 1
+            }
+        }
+    }
+}

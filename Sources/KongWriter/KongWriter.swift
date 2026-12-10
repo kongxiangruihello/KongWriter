@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import PDFKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 @main
 struct KongWriterLauncher {
@@ -18,6 +19,30 @@ struct KongWriterLauncher {
         if arguments.first == "--verify-docx-preview", arguments.count == 2 {
             _ = NSApplication.shared
             try ProductionVerification.verifyWordPreview(at: URL(fileURLWithPath: arguments[1]))
+            return
+        }
+        if arguments.first == "--verify-word-edit", arguments.count == 2 {
+            _ = NSApplication.shared
+            let url = URL(fileURLWithPath: arguments[1])
+            let document = try KongWriterWordDocument.open(url)
+            defer { document.close() }
+            let type = UTType.wordOpenXML.identifier
+            let original = try Data(contentsOf: url)
+            guard try document.data(ofType: type) == original,
+                  try KongWriterWordDocument.open(url) === document,
+                  let text = document.verificationText(),
+                  text.contains("论文标题\n摘要"), text.contains("Second page") else {
+                throw WordTransferError.incompatible("DOCX did not open as its own document")
+            }
+            do {
+                try document.editText(text.replacingOccurrences(of: "论文标题\n摘要", with: "合并段落"))
+                throw CocoaError(.fileWriteUnknown)
+            } catch WordTransferError.incompatible {}
+            let newText = text.replacingOccurrences(of: "论文标题", with: "修改后的论文标题")
+            try document.editText(newText)
+            try document.editText(newText.replacingOccurrences(of: "Second page", with: "Second page\n另起一行"))
+            try document.writeSafely(to: url, ofType: type, for: .saveOperation)
+            print("Saved the directly opened DOCX in its original package")
             return
         }
         if arguments.first == "--roundtrip-docx", arguments.count == 3 {

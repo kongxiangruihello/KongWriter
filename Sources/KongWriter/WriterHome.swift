@@ -283,7 +283,7 @@ struct WriterHome: View {
         .sheet(isPresented: $historyVisible) { WritingHistorySheet() }
         .sheet(isPresented: $showOrganizer) { organizer }
         .dropDestination(for: URL.self) { urls, _ in
-            let supported = urls.filter { $0.isFileURL && ["kongwriter", "rtf", "txt", "md", "markdown", "html", "htm"].contains($0.pathExtension.lowercased()) }
+            let supported = urls.filter { $0.isFileURL && ["kongwriter", "rtf", "docx", "txt", "md", "markdown", "html", "htm"].contains($0.pathExtension.lowercased()) }
             for url in supported { open(url) }
             return !supported.isEmpty
         }
@@ -564,7 +564,9 @@ struct WriterHome: View {
         failure = ""
         Task { @MainActor in
             do {
-                if let kind = KongWriterSourceDocument.kind(for: url) {
+                if KongWriterWordDocument.accepts(url) {
+                    try KongWriterWordDocument.open(url)
+                } else if let kind = KongWriterSourceDocument.kind(for: url) {
                     try KongWriterSourceDocument.open(url, as: kind)
                 } else { try await openDocument(at: url) }
             } catch { failure = "无法打开《\(url.lastPathComponent)》：\(error.localizedDescription)" }
@@ -633,6 +635,7 @@ struct WriterHomeCommands: Commands {
     @Environment(\.openWindow) private var openWindow
     var body: some Commands {
         CommandGroup(after: .newItem) {
+            Button("打开 Word 文档…") { KongWriterWordDocument.chooseFile() }
             Menu("新建源码文件") { SourceNewButtons() }
             Button("文稿首页") { openWindow(id: WriterHome.windowID) }
                 .keyboardShortcut("0", modifiers: [.command, .shift])

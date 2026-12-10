@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from shutil import copyfile
 from hashlib import sha256
 from xml.etree import ElementTree
 from zipfile import ZipFile
@@ -83,6 +84,23 @@ def verify_word_preview(executable, directory):
     before = sha256(source.read_bytes()).hexdigest()
     subprocess.run([executable, "--verify-docx-preview", source], check=True)
     assert sha256(source.read_bytes()).hexdigest() == before
+
+    editable = directory / "原格式保存测试.docx"
+    copyfile(source, editable)
+    subprocess.run([executable, "--verify-word-edit", editable], check=True)
+    with ZipFile(source) as original, ZipFile(editable) as saved:
+        assert saved.testzip() is None
+        assert set(original.namelist()) == set(saved.namelist())
+        for name in original.namelist():
+            if name != "word/document.xml":
+                assert original.read(name) == saved.read(name), name
+    reopened = Document(editable)
+    assert reopened.paragraphs[0].text == "修改后的论文标题"
+    assert reopened.paragraphs[0].style.style_id == title_style.style_id
+    assert reopened.paragraphs[0]._p.find(".//" + qn("w:bottom")) is not None
+    assert reopened.paragraphs[1]._p.find(".//" + qn("w:footnoteReference")) is not None
+    assert reopened.paragraphs[2].text == "Second page\n另起一行"
+    assert reopened.paragraphs[2].paragraph_format.page_break_before
 
 
 def main(executable):

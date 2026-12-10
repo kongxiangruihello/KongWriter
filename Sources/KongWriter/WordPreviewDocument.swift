@@ -29,14 +29,18 @@ struct WordPreviewDocument {
 
     let sections: [Section]
     let notes: [Int: NSAttributedString]
+    let editableSpans: [WordEditableSpan]
 
     @MainActor
     init(body: XMLElement, styles: XMLElement?, theme: XMLElement?, settings: XMLElement?,
-         footnotes: XMLElement?, endnotes: XMLElement?,
+         footnotes: XMLElement?, endnotes: XMLElement?, recordEdits: Bool,
          runningPart: (String, String) -> XMLElement?) {
         let formatter = WordPreviewStyles(styles: styles, theme: theme, settings: settings)
         var sections: [Section] = []
         var source = NSMutableAttributedString(string: "")
+        var sectionOffset = 0
+        var fieldDepth = 0
+        var spans: [WordEditableSpan] = []
         var breaks: [Int] = []
         var orderedNotes: [Int: NSAttributedString] = [:]
         var noteParts: [Int: XMLElement] = [:]
@@ -94,6 +98,7 @@ struct WordPreviewDocument {
                 headerDistance: points("header", in: margin, default: 36),
                 footerDistance: points("footer", in: margin, default: 36), firstPage: pageNumber
             ))
+            sectionOffset += source.length
             source = NSMutableAttributedString(string: "")
             breaks = []
         }
@@ -102,9 +107,11 @@ struct WordPreviewDocument {
             if breaks.last != source.length { breaks.append(source.length) }
         }
 
-        func appendParagraph(_ paragraph: XMLElement, to target: NSMutableAttributedString, noteNumber: Int? = nil) {
+        func appendParagraph(_ paragraph: XMLElement, to target: NSMutableAttributedString,
+                             noteNumber: Int? = nil, editable: Bool = false) {
             let paragraphProperties = DocxTransfer.wordChildren(paragraph, named: "pPr").first
             let format = formatter.paragraph(paragraphProperties)
+            let start = target.length
             if noteNumber == nil && format.pageBreakBefore { appendBreak() }
             let runs = (try? paragraph.nodes(forXPath: ".//*[local-name()='r']"))?.compactMap { $0 as? XMLElement } ?? []
             for run in runs where run.uri == DocxTransfer.wordNamespace && Self.isVisible(run, in: paragraph) {
@@ -112,7 +119,21 @@ struct WordPreviewDocument {
                 let style = formatter.run(properties, in: format)
                 for child in DocxTransfer.elements(run) where child.uri == DocxTransfer.wordNamespace {
                     switch child.localName {
-                    case "t": formatter.append(child.stringValue ?? "", style: style, to: target)
+                    case "t":
+                        let value = child.stringValue ?? ""
+                        if editable, fieldDepth == 0, run.parent === paragraph, !value.isEmpty,
+                           let span = WordEditableSpan(node: child, offset: sectionOffset + target.length, text: value) {
+                            spans.append(span)
+                        }
+                        formatter.append(value, style: style, to: target)
+                    case "fldChar":
+                        if editable {
+                            switch DocxTransfer.attribute("fldCharType", of: child) {
+                            case "begin": fieldDepth += 1
+                            case "end": fieldDepth = max(0, fieldDepth - 1)
+                            default: break
+                            }
+                        }
                     case "tab": formatter.append("\t", style: style, to: target)
                     case "noBreakHyphen": formatter.append("\u{2011}", style: style, to: target)
                     case "softHyphen": formatter.append("\u{00AD}", style: style, to: target)
@@ -143,12 +164,21 @@ struct WordPreviewDocument {
                     }
                 }
             }
+            if editable, fieldDepth == 0, start == target.length {
+                let emptyText = DocxTransfer.wordChildren(paragraph, named: "r").lazy
+                    .flatMap { DocxTransfer.wordChildren($0, named: "t") }.first
+                let emptyParagraph = DocxTransfer.elements(paragraph).allSatisfy { $0.localName == "pPr" }
+                if let anchor = emptyText ?? (emptyParagraph ? paragraph : nil),
+                   let span = WordEditableSpan(node: anchor, offset: sectionOffset + start, text: "") {
+                    spans.append(span)
+                }
+            }
             formatter.append("\n", style: formatter.run(nil, in: format), to: target)
         }
 
         let paragraphs = (try? body.nodes(forXPath: ".//*[local-name()='p']"))?.compactMap { $0 as? XMLElement } ?? []
         for paragraph in paragraphs where paragraph.uri == DocxTransfer.wordNamespace && Self.isVisible(paragraph, in: body) {
-            appendParagraph(paragraph, to: source)
+            appendParagraph(paragraph, to: source, editable: recordEdits)
             let properties = DocxTransfer.wordChildren(paragraph, named: "pPr").first
             if let section = DocxTransfer.wordChildren(properties, named: "sectPr").first {
                 finishSection(section)
@@ -177,6 +207,7 @@ struct WordPreviewDocument {
         }
         self.sections = sections
         notes = orderedNotes
+        editableSpans = spans
     }
 
     @MainActor

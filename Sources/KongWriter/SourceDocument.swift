@@ -51,7 +51,7 @@ enum WriterSourceKind: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    static let openTypes = DraftDocument.readableContentTypes + [.writerMarkdown, .html, .plainText]
+    static let openTypes = DraftDocument.readableContentTypes + [.wordOpenXML, .writerMarkdown, .html, .plainText]
 }
 
 @MainActor
