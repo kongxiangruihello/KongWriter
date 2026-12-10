@@ -81,6 +81,7 @@ struct KongWriterLauncher {
                   document.verificationFootnote(number) == source else {
                 throw WordTransferError.incompatible("编辑状态未显示刚插入的脚注正文。")
             }
+            try document.verifyFootnoteNavigation(number)
             guard let data = try document.verificationPreview(), let pdf = PDFDocument(data: data),
                   let firstPage = pdf.page(at: 0), firstPage.string?.contains("版本说明") == true,
                   pdf.findString("29", withOptions: []).contains(where: { selection in

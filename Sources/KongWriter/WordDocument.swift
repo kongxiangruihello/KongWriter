@@ -156,6 +156,38 @@ final class KongWriterWordDocument: NSDocument {
 
     func verificationFootnote(_ number: Int) -> String? { model.content?.footnotes[number] }
 
+    func verifyFootnoteNavigation(_ number: Int) throws {
+        let editor = try verifyEditorWindow()
+        guard let content = model.content, let anchor = content.footnoteRange(for: number),
+              editor.window != nil else {
+            throw WordTransferError.incompatible("脚注标记未显示在编辑器中。")
+        }
+        editor.scrollRangeToVisible(anchor)
+        let bounds = editor.firstRect(forCharacterRange: anchor, actualRange: nil).standardized
+        guard !bounds.isEmpty else {
+            throw WordTransferError.incompatible("无法定位脚注上标的单击位置。")
+        }
+        let point = NSPoint(x: bounds.midX, y: bounds.midY)
+        let follow = editor.followFootnote
+        defer { editor.followFootnote = follow }
+        var clickedNumber: Int?
+        var clickedAnchor: NSRange?
+        editor.followFootnote = { number, range in
+            clickedNumber = number
+            clickedAnchor = range
+            follow?(number, range)
+        }
+        guard editor.activateFootnote(atScreenPoint: point),
+              clickedNumber == number, clickedAnchor == anchor else {
+            throw WordTransferError.incompatible("单击正文上标未打开对应脚注。")
+        }
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        guard editor.navigateToFootnote(number, in: content, preferred: clickedAnchor),
+              editor.selectedRange() == anchor else {
+            throw WordTransferError.incompatible("点击脚注后未能返回正文上标。")
+        }
+    }
+
     func verificationPreview() throws -> Data? {
         try model.refreshPreview()
         return model.pdf
@@ -174,6 +206,12 @@ final class KongWriterWordDocument: NSDocument {
         }
         return editor
     }
+}
+
+private struct WordFootnoteJump: Equatable {
+    let number: Int
+    let anchor: NSRange?
+    private let id = UUID()
 }
 
 @MainActor
@@ -199,7 +237,7 @@ private struct WordDocumentWindow: View {
     let format: (WordFormat, NSRange) throws -> Void
     let cite: (String, NSRange) throws -> Int?
     @State private var showingFootnotes = true
-    @State private var focusedFootnote: Int?
+    @State private var footnoteJump: WordFootnoteJump?
     @State private var citationRequest: CitationRequest?
     @State private var editor: WordBodyTextView?
     @State private var selection = NSRange(location: 0, length: 0)
@@ -225,13 +263,14 @@ private struct WordDocumentWindow: View {
             }
             if let content = model.content, editing || model.pdf == nil {
                 WordBodyEditor(content: content, editing: editing, editorView: $editor,
-                               selection: $selection, edit: edit) { status = $0 }
+                               selection: $selection, edit: edit, followFootnote: showFootnote) { status = $0 }
                 if editing {
                     if !content.footnotes.isEmpty {
                         Divider()
                         WordFootnotesPane(notes: content.footnotes, expanded: $showingFootnotes,
-                                          focused: focusedFootnote) { number in
-                            navigateToFootnote(number, in: content)
+                                          jump: footnoteJump) { number in
+                            let anchor = footnoteJump?.number == number ? footnoteJump?.anchor : nil
+                            editor?.navigateToFootnote(number, in: content, preferred: anchor)
                         }
                     }
                     Text(status.isEmpty ? "直接保存回 DOCX。回车插入行内换行。" : status)
@@ -245,8 +284,9 @@ private struct WordDocumentWindow: View {
         .dropDestination(for: URL.self) { urls, _ in KongWriterWordDocument.openDropped(urls) }
         .sheet(item: $citationRequest) { request in
             WordCitationSheet { source in
-                focusedFootnote = try cite(source, request.range)
-                showingFootnotes = true
+                if let number = try cite(source, request.range) {
+                    showFootnote(number, nil)
+                }
             }
         }
     }
@@ -261,12 +301,10 @@ private struct WordDocumentWindow: View {
         citationRequest = CitationRequest(range: editor.selectedRange())
     }
 
-    private func navigateToFootnote(_ number: Int, in content: WordOriginalFile) {
-        guard let editor, !editor.hasMarkedText(), let range = content.footnoteRange(for: number),
-              NSMaxRange(range) <= editor.string.utf16.count else { return }
-        editor.setSelectedRange(range)
-        editor.scrollRangeToVisible(range)
-        editor.window?.makeFirstResponder(editor)
+    private func showFootnote(_ number: Int, _ anchor: NSRange?) {
+        guard editing, model.content?.footnotes[number] != nil else { return }
+        showingFootnotes = true
+        footnoteJump = WordFootnoteJump(number: number, anchor: anchor)
     }
 
     private func toggleEditor() {
@@ -290,7 +328,7 @@ private struct WordDocumentWindow: View {
 private struct WordFootnotesPane: View {
     let notes: [Int: String]
     @Binding var expanded: Bool
-    let focused: Int?
+    let jump: WordFootnoteJump?
     let navigate: (Int) -> Void
 
     var body: some View {
@@ -309,14 +347,28 @@ private struct WordFootnotesPane: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(notes.keys.sorted(), id: \.self) { number in
-                                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                    Button("\(number)") { navigate(number) }
-                                        .buttonStyle(.link)
-                                        .help("转到正文脚注标记")
-                                        .accessibilityLabel("转到脚注 \(number) 的正文位置")
-                                        .frame(minWidth: 18, alignment: .trailing)
-                                    Text(notes[number, default: ""]).textSelection(.enabled)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                Button {
+                                    navigate(number)
+                                } label: {
+                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                        Text("\(number)")
+                                            .foregroundStyle(Color.accentColor)
+                                            .frame(minWidth: 18, alignment: .trailing)
+                                        Text(notes[number, default: ""])
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    .padding(.vertical, 2)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .background(jump?.number == number ? Color.accentColor.opacity(0.12) : .clear,
+                                            in: RoundedRectangle(cornerRadius: 4))
+                                .help("返回正文脚注标记")
+                                .contextMenu {
+                                    Button("复制脚注正文") {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(notes[number, default: ""], forType: .string)
+                                    }
                                 }
                                 .id(number)
                             }
@@ -325,11 +377,11 @@ private struct WordFootnotesPane: View {
                         .padding(.bottom, 8)
                     }
                     .frame(maxHeight: 108)
-                    .onChange(of: focused, initial: true) {
-                        if let focused { proxy.scrollTo(focused, anchor: .center) }
+                    .onChange(of: jump, initial: true) {
+                        if let jump { proxy.scrollTo(jump.number, anchor: .center) }
                     }
                     .onChange(of: notes) {
-                        if let focused { proxy.scrollTo(focused, anchor: .center) }
+                        if let jump { proxy.scrollTo(jump.number, anchor: .center) }
                     }
                 }
             }
@@ -382,6 +434,7 @@ private struct WordBodyEditor: NSViewRepresentable {
     @Binding var editorView: WordBodyTextView?
     @Binding var selection: NSRange
     let edit: (String, WordTextReplacement?) throws -> Void
+    let followFootnote: (Int, NSRange) -> Void
     let report: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -406,6 +459,9 @@ private struct WordBodyEditor: NSViewRepresentable {
         view.setAccessibilityLabel("Word 正文")
         view.registerForDraggedTypes([.fileURL])
         view.delegate = context.coordinator
+        view.followFootnote = { [weak coordinator = context.coordinator] number, range in
+            coordinator?.editor.followFootnote(number, range)
+        }
         scroll.documentView = view
         view.isEditable = editing
         context.coordinator.load(view, content: content)
@@ -516,6 +572,52 @@ class WordDropTextView: NSTextView {
 }
 
 final class WordBodyTextView: WordDropTextView {
+    var followFootnote: ((Int, NSRange) -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 1, event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty,
+           let window, activateFootnote(atScreenPoint: window.convertPoint(toScreen: event.locationInWindow)) {
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
+    func activateFootnote(atScreenPoint point: NSPoint) -> Bool {
+        guard isEditable, !hasMarkedText(), let followFootnote,
+              let anchor = footnote(atScreenPoint: point) else { return false }
+        followFootnote(anchor.number, anchor.range)
+        return true
+    }
+
+    private func footnote(atScreenPoint point: NSPoint) -> (number: Int, range: NSRange)? {
+        guard let storage = textStorage, storage.length > 0 else { return nil }
+        let index = characterIndex(for: point)
+        guard index != NSNotFound else { return nil }
+        // The returned insertion position can be on either side of the clicked glyph.
+        for candidate in [index, index - 1] where candidate >= 0 && candidate < storage.length {
+            var range = NSRange()
+            if let number = storage.attribute(.wordPreviewFootnote, at: candidate, effectiveRange: &range) as? Int,
+               firstRect(forCharacterRange: range, actualRange: nil).standardized.contains(point) {
+                return (number, range)
+            }
+        }
+        return nil
+    }
+
+    @discardableResult
+    func navigateToFootnote(_ number: Int, in content: WordOriginalFile, preferred: NSRange?) -> Bool {
+        guard !hasMarkedText(), let range = content.footnoteRange(for: number, preferred: preferred),
+              NSMaxRange(range) <= string.utf16.count,
+              textStorage?.attribute(.wordPreviewFootnote, at: range.location, effectiveRange: nil) as? Int == number else {
+            return false
+        }
+        window?.makeFirstResponder(self)
+        setSelectedRange(range)
+        scrollRangeToVisible(range)
+        return true
+    }
+
+
     func scheduleFormat(_ command: WordFormat, apply: @escaping (WordFormat, NSRange) throws -> Void,
                         completed: @escaping (Error?) -> Void) {
         let selection = selectedRange()
