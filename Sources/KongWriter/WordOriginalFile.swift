@@ -67,7 +67,12 @@ final class WordOriginalFile {
         return text.attribute(.wordPreviewFootnote, at: location, effectiveRange: nil) as? Int
     }
 
-    func footnoteRange(for number: Int) -> NSRange? {
+    func footnoteRange(for number: Int, preferred: NSRange? = nil) -> NSRange? {
+        if let preferred, preferred.location >= 0, preferred.location < text.length {
+            var current = NSRange()
+            let value = text.attribute(.wordPreviewFootnote, at: preferred.location, effectiveRange: &current)
+            if value as? Int == number, current == preferred { return current }
+        }
         var result: NSRange?
         text.enumerateAttribute(.wordPreviewFootnote, in: NSRange(location: 0, length: text.length)) { value, range, stop in
             if value as? Int == number {
@@ -129,6 +134,7 @@ final class WordOriginalFile {
             guard covered == range.length else { throw Self.restrictedEdit }
         }
 
+        let originalFirst = spans[first].range
         var shift = 0
         let replacedLength = value.utf16.count
         for index in first..<spans.count {
@@ -143,9 +149,12 @@ final class WordOriginalFile {
             spans[index].range.length += change
             shift += change
         }
-        let attributePosition = storage.length == 0 ? nil : min(range.location, storage.length - 1)
-        let attributes = attributePosition.map { storage.attributes(at: $0, effectiveRange: nil) } ??
+        let attributePosition = storage.length == 0 ? nil :
+            min(range.location == NSMaxRange(originalFirst) && originalFirst.length > 0
+                ? range.location - 1 : range.location, storage.length - 1)
+        var attributes = attributePosition.map { storage.attributes(at: $0, effectiveRange: nil) } ??
             WriterParagraphStyle.body.attributes()
+        attributes.removeValue(forKey: .wordPreviewFootnote)
         storage.replaceCharacters(in: range, with: NSAttributedString(string: value, attributes: attributes))
     }
 
