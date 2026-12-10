@@ -9,9 +9,19 @@ enum WordFormat {
     case italic(Bool)
     case underline(Bool)
     case alignment(NSTextAlignment)
+    case paragraph(WordParagraphChange)
 
-    func apply(to container: XMLElement) {
+    var formatsParagraph: Bool {
         switch self {
+        case .alignment, .paragraph: true
+        default: false
+        }
+    }
+
+    func apply(to container: XMLElement) throws {
+        switch self {
+        case .paragraph(let change):
+            try change.apply(to: Self.child("pPr", in: container, first: true))
         case .alignment(let alignment):
             let properties = Self.child("pPr", in: container, first: true)
             let justification = Self.child("jc", in: properties, before: [
@@ -46,12 +56,12 @@ enum WordFormat {
             case .italic(let enabled):
                 for key in ["i", "iCs"] { Self.set("val", enabled ? "1" : "0", on: property(key)) }
             case .underline(let enabled): Self.set("val", enabled ? "single" : "none", on: property("u"))
-            case .alignment: break
+            case .alignment, .paragraph: break
             }
         }
     }
 
-    private static func child(_ name: String, in parent: XMLElement, first: Bool = false,
+    static func child(_ name: String, in parent: XMLElement, first: Bool = false,
                               before following: Set<String> = []) -> XMLElement {
         if let existing = DocxTransfer.wordChildren(parent, named: name).first { return existing }
         let node = XMLElement(name: "w:" + name, uri: DocxTransfer.wordNamespace)
@@ -64,7 +74,7 @@ enum WordFormat {
         return node
     }
 
-    private static func set(_ name: String, _ value: String, on element: XMLElement) {
+    static func set(_ name: String, _ value: String, on element: XMLElement) {
         if let attribute = element.attribute(forLocalName: name, uri: DocxTransfer.wordNamespace) {
             attribute.stringValue = value
         } else if let attribute = XMLNode.attribute(withName: "w:" + name, uri: DocxTransfer.wordNamespace, stringValue: value) as? XMLNode {

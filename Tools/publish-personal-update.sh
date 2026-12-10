@@ -5,7 +5,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 export GH_REPO="kongxiangruihello/KongWriter"
 tag="${1:?Usage: bash Tools/publish-personal-update.sh v0.1.0-alpha.5}"
-[[ "$tag" =~ ^v0\.1\.0-alpha\.([5-9]|1[0-9]|2[0-6])$ ]]
+[[ "$tag" =~ ^v0\.1\.0-alpha\.([5-9]|1[0-9]|2[0-7])$ ]]
 build="${BASH_REMATCH[1]}"
 commit="$(git rev-parse HEAD)"
 feed_branch="kongwriter-updates"

@@ -130,7 +130,7 @@ enum DocxTransfer {
         let partDirectory = parent == "/" ? "" : String(parent.dropFirst()) + "/"
         let relationshipPath = partDirectory + "_rels/" + documentURL.lastPathComponent + ".rels"
         let relationships = elements((try? readPart(relationshipPath))?.rootElement())
-        func relatedPart(_ kind: String, id: String? = nil) -> XMLElement? {
+        func relatedPath(_ kind: String, id: String? = nil) -> String? {
             guard let link = relationships.first(where: {
                 $0.attribute(forName: "Type")?.stringValue == officeRelationships + "/" + kind &&
                     (id == nil || $0.attribute(forName: "Id")?.stringValue == id)
@@ -138,7 +138,10 @@ enum DocxTransfer {
                let target = link.attribute(forName: "Target")?.stringValue,
                !target.contains("\\"), !target.contains(":"),
                !target.split(separator: "/").contains("..") else { return nil }
-            let path = target.hasPrefix("/") ? String(target.dropFirst()) : partDirectory + target
+            return target.hasPrefix("/") ? String(target.dropFirst()) : partDirectory + target
+        }
+        func relatedPart(_ kind: String, id: String? = nil) -> XMLElement? {
+            guard let path = relatedPath(kind, id: id) else { return nil }
             return (try? readPart(path))?.rootElement()
         }
 
@@ -333,7 +336,9 @@ enum DocxTransfer {
             runningPart: { kind, id in relatedPart(kind, id: id) }
         )
         let original = originalBytes.flatMap { bytes in
-            preview.map { WordOriginalFile(bytes: bytes, document: document, entry: documentPath, preview: $0) }
+            preview.map { WordOriginalFile(bytes: bytes, document: document, entry: documentPath,
+                                               stylesEntry: relatedPath("styles").flatMap { entries[$0] == nil ? nil : $0 },
+                                               preview: $0) }
         }
         return DocxImport(text: text, unsupported: findings.sorted(by: { $0.key < $1.key })
             .map { "\($0.key)（\($0.value)）" }, notes: orderedNotes, changes: changes, preview: preview, original: original)

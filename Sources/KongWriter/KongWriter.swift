@@ -97,6 +97,41 @@ struct KongWriterLauncher {
             }
             return
         }
+        if arguments.first == "--verify-word-paragraph", arguments.count == 2 {
+            _ = NSApplication.shared
+            let url = URL(fileURLWithPath: arguments[1])
+            let document = try KongWriterWordDocument.open(url)
+            defer { document.close() }
+            try document.verifyEditorWindow()
+            let selection = NSRange(location: 0, length: 0)
+            guard let initial = document.verificationParagraphSettings(at: 0), initial.alignment == "center" else {
+                throw WordTransferError.incompatible("段落面板未读取文档的继承设置。")
+            }
+            var updated = initial
+            updated.alignment = "right"
+            updated.outline = 2
+            updated.collapsed = true
+            updated.left = .init(value: 2, relative: true)
+            updated.right = .init(value: 12)
+            updated.special = "hanging"
+            updated.offset = .init(value: 1, relative: true)
+            updated.before = .init(value: 0.5, relative: true)
+            updated.lineMode = .exact
+            updated.lineValue = 23
+            updated.switches["keepNext"] = true
+            updated.switches["autoSpaceDE"] = false
+            updated.textAlignment = "baseline"
+            updated.tabs = [.init(position: 36, alignment: "decimal", leader: "dot")]
+            try document.apply(.paragraph(WordParagraphChange(initial: initial, current: updated, makeDefault: true)), to: selection)
+            guard let revised = document.verificationParagraphSettings(at: 0),
+                  revised.alignment == "right", revised.left == updated.left,
+                  revised.before == updated.before, revised.lineValue == 23,
+                  revised.tabs == updated.tabs else {
+                throw WordTransferError.incompatible("保存后未能重新读取完整的段落设置。")
+            }
+            try document.writeSafely(to: url, ofType: UTType.wordOpenXML.identifier, for: .saveOperation)
+            return
+        }
         if arguments.first == "--roundtrip-docx", arguments.count == 3 {
             _ = NSApplication.shared
             let result = try DocxTransfer.read(URL(fileURLWithPath: arguments[1]))
