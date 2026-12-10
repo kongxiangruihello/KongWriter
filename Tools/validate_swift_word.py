@@ -54,7 +54,10 @@ def verify_word_preview(executable, directory):
     for key, value in {"val": "single", "sz": "4", "color": "4472C4"}.items():
         bottom.set(qn(f"w:{key}"), value)
     border.append(bottom)
-    title._p.get_or_add_pPr().append(border)
+    properties = title._p.get_or_add_pPr()
+    properties.append(border)
+    # A run-properties element at the end of pPr is common in Word-authored papers.
+    properties.append(OxmlElement("w:rPr"))
 
     abstract = word.add_paragraph("摘要 First page")
     abstract.paragraph_format.first_line_indent = Pt(24)
@@ -97,7 +100,9 @@ def verify_word_preview(executable, directory):
     reopened = Document(editable)
     assert reopened.paragraphs[0].text == "修改后的论文标题"
     assert reopened.paragraphs[0].style.style_id == title_style.style_id
-    assert reopened.paragraphs[0].alignment == WD_ALIGN_PARAGRAPH.RIGHT
+    assert reopened.paragraphs[0].alignment == WD_ALIGN_PARAGRAPH.LEFT
+    assert reopened.paragraphs[1].alignment is None
+    assert reopened.paragraphs[0]._p.get_or_add_pPr().find(qn("w:rPr")) is not None
     assert [run.text for run in reopened.paragraphs[0].runs] == ["修改", "后的", "论文标题"]
     assert reopened.paragraphs[0].runs[1].underline is True
     assert reopened.paragraphs[0].runs[1].font.size.pt == 18

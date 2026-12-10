@@ -146,7 +146,8 @@ final class WordOriginalFile {
         let changed = try spans.filter { $0.value != $0.original }.map { (try target(of: $0), $0.value) }
         var formatted = Set<ObjectIdentifier>()
         if let format {
-            guard selection.location <= storage.length, selection.length <= storage.length - selection.location else {
+            guard selection.location >= 0, selection.location <= storage.length,
+                  selection.length >= 0, selection.length <= storage.length - selection.location else {
                 throw Self.restrictedEdit
             }
             switch format {
