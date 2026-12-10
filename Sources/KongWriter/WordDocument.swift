@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 @objc(KongWriterWordDocument)
 final class KongWriterWordDocument: NSDocument {
     private let model = WordDocumentModel()
-    private static let limit = 128 * 1024 * 1024
+    private nonisolated static let limit = 128 * 1024 * 1024
 
     override class var autosavesInPlace: Bool { true }
     override class var readableTypes: [String] { [UTType.wordOpenXML.identifier] }
@@ -57,6 +57,16 @@ final class KongWriterWordDocument: NSDocument {
     }
 
     override func read(from data: Data, ofType typeName: String) throws {
+        // AppKit calls the synchronous read on the main thread by default.
+        // Keep AppKit fonts and the observable window model on the main actor.
+        if Thread.isMainThread {
+            try MainActor.assumeIsolated { try load(data) }
+        } else {
+            try DispatchQueue.main.sync { try load(data) }
+        }
+    }
+
+    private func load(_ data: Data) throws {
         let imported = try DocxTransfer.openOriginal(data)
         guard let original = imported.original, let preview = imported.preview else {
             throw WordTransferError.malformed
