@@ -97,6 +97,10 @@ def verify_word_preview(executable, directory):
     reopened = Document(editable)
     assert reopened.paragraphs[0].text == "修改后的论文标题"
     assert reopened.paragraphs[0].style.style_id == title_style.style_id
+    assert reopened.paragraphs[0].alignment == WD_ALIGN_PARAGRAPH.RIGHT
+    assert [run.text for run in reopened.paragraphs[0].runs] == ["修改", "后的", "论文标题"]
+    assert reopened.paragraphs[0].runs[1].underline is True
+    assert reopened.paragraphs[0].runs[1].font.size.pt == 18
     assert reopened.paragraphs[0]._p.find(".//" + qn("w:bottom")) is not None
     assert reopened.paragraphs[1]._p.find(".//" + qn("w:footnoteReference")) is not None
     assert reopened.paragraphs[2].text == "Second page\n另起一行"

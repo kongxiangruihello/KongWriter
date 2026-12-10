@@ -92,9 +92,9 @@ final class KongWriterWordDocument: NSDocument {
     }
 
     override func makeWindowControllers() {
-        let view = WordDocumentWindow(model: model, save: { [weak self] in self?.save(nil) }) { [weak self] value, proposed in
-            try self?.editText(value, proposed: proposed)
-        }
+        let view = WordDocumentWindow(model: model, save: { [weak self] in self?.save(nil) },
+                                      edit: { [weak self] value, proposed in try self?.editText(value, proposed: proposed) },
+                                      format: { [weak self] command, range in try self?.apply(command, to: range) })
         let window = NSWindow(contentViewController: NSHostingController(rootView: view))
         window.styleMask.insert([.titled, .closable, .miniaturizable, .resizable])
         window.setContentSize(NSSize(width: 850, height: 680))
@@ -111,18 +111,55 @@ final class KongWriterWordDocument: NSDocument {
 
     func editText(_ value: String, proposed: WordTextReplacement? = nil) throws {
         guard let content = model.content, try content.updateText(value, proposed: proposed) else { return }
+        recordChange()
+    }
+
+    func apply(_ format: WordFormat, to selection: NSRange) throws {
+        guard let original = model.content else { return }
+        let output = try original.encoded(format: format, selection: selection)
+        let imported = try DocxTransfer.openOriginal(output)
+        guard let revised = imported.original else { throw WordTransferError.malformed }
+        revised.inheritBaseline(from: original)
+        replaceContent(revised)
+    }
+
+    private func replaceContent(_ content: WordOriginalFile) {
+        if let previous = model.content {
+            undoManager?.registerUndo(withTarget: self) { document in
+                MainActor.assumeIsolated { document.replaceContent(previous) }
+            }
+            undoManager?.setActionName("Word 格式")
+        }
+        model.content = content
+        recordChange()
+    }
+
+    private func recordChange() {
         model.previewNeedsRefresh = true
         updateChangeCount(.changeDone)
         if let fileURL { WriterWorkspace.shared.edited(fileURL, chapterName: nil, historyID: nil) }
     }
 
     func verificationText() -> String? { model.content?.text.string }
+
+    func verifyEditorWindow() throws {
+        model.isEditing = true
+        RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+        func hasEditor(in view: NSView) -> Bool {
+            if let text = view as? WordBodyTextView { return text.isEditable }
+            return view.subviews.contains(where: hasEditor)
+        }
+        guard let root = windowControllers.first?.window?.contentView, hasEditor(in: root) else {
+            throw WordTransferError.incompatible("DOCX 编辑窗口没有显示正文编辑器。")
+        }
+    }
 }
 
 @MainActor
 private final class WordDocumentModel: ObservableObject {
     @Published var content: WordOriginalFile?
     @Published var pdf: Data?
+    @Published var isEditing = false
     var previewNeedsRefresh = false
 
     func refreshPreview() throws {
@@ -138,22 +175,32 @@ private struct WordDocumentWindow: View {
     @ObservedObject var model: WordDocumentModel
     let save: () -> Void
     let edit: (String, WordTextReplacement?) throws -> Void
-    @State private var editing = false
+    let format: (WordFormat, NSRange) throws -> Void
+    @State private var editor: WordBodyTextView?
+    @State private var selection = NSRange(location: 0, length: 0)
     @State private var status = ""
+
+    private var editing: Bool { model.isEditing }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text(editing ? "DOCX 文字编辑" : "DOCX 分页预览").font(.headline)
-                Spacer()
-                if editing { Button("保存 DOCX", action: save) }
-                Button(editing ? "分页预览" : "编辑文字") { toggleEditor() }
-                    .disabled(!editing && model.content?.canEdit != true)
+            if editing {
+                WordEditorToolbar(editor: editor, text: model.content?.text, selection: selection, save: save, preview: toggleEditor,
+                                  format: applyFormat)
+                Divider()
+            } else {
+                HStack {
+                    Text("DOCX 分页预览").font(.headline)
+                    Spacer()
+                    Button("编辑文字", action: toggleEditor)
+                        .disabled(model.content?.canEdit != true)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                Divider()
             }
-            .padding(.horizontal, 14).padding(.vertical, 9)
-            Divider()
             if let content = model.content, editing || model.pdf == nil {
-                WordBodyEditor(content: content, editing: editing, edit: edit) { status = $0 }
+                WordBodyEditor(content: content, editing: editing, editorView: $editor,
+                               selection: $selection, edit: edit) { status = $0 }
                 if editing {
                     Text(status.isEmpty ? "直接保存回 DOCX。回车插入行内换行，脚注和 Word 域在预览中查看。" : status)
                         .font(.caption).foregroundStyle(.secondary)
@@ -172,13 +219,27 @@ private struct WordDocumentWindow: View {
             catch { status = error.localizedDescription; return }
         }
         status = ""
-        editing.toggle()
+        model.isEditing.toggle()
+    }
+
+    private func applyFormat(_ command: WordFormat) {
+        guard let editor, !editor.hasMarkedText() else { return }
+        do {
+            try format(command, editor.selectedRange())
+            status = ""
+            editor.window?.makeFirstResponder(editor)
+        } catch {
+            status = error.localizedDescription
+            NSSound.beep()
+        }
     }
 }
 
 private struct WordBodyEditor: NSViewRepresentable {
     let content: WordOriginalFile
     let editing: Bool
+    @Binding var editorView: WordBodyTextView?
+    @Binding var selection: NSRange
     let edit: (String, WordTextReplacement?) throws -> Void
     let report: (String) -> Void
 
@@ -191,6 +252,7 @@ private struct WordBodyEditor: NSViewRepresentable {
         scroll.appearance = NSAppearance(named: .aqua)
         let view = WordBodyTextView(usingTextLayoutManager: true)
         view.isRichText = true
+        view.usesFindBar = true
         view.importsGraphics = false
         view.usesFontPanel = false
         view.allowsUndo = true
@@ -204,7 +266,14 @@ private struct WordBodyEditor: NSViewRepresentable {
         view.registerForDraggedTypes([.fileURL])
         view.delegate = context.coordinator
         scroll.documentView = view
+        view.isEditable = editing
         context.coordinator.load(view, content: content)
+        let binding = $editorView
+        Task { @MainActor in
+            guard view.isEditable else { return }
+            binding.wrappedValue = view
+            view.window?.makeFirstResponder(view)
+        }
         return scroll
     }
 
@@ -220,6 +289,7 @@ private struct WordBodyEditor: NSViewRepresentable {
         var editor: WordBodyEditor
         private weak var displayed: WordOriginalFile?
         private var restoring = false
+        private var lastSelection = NSRange(location: 0, length: 0)
         private var proposed: WordTextReplacement?
 
         init(_ editor: WordBodyEditor) { self.editor = editor }
@@ -227,7 +297,19 @@ private struct WordBodyEditor: NSViewRepresentable {
         func load(_ view: NSTextView, content: WordOriginalFile) {
             guard displayed !== content else { return }
             displayed = content
+            restoring = true
+            let prior = lastSelection
             view.textStorage?.setAttributedString(content.text)
+            let position = min(prior.location, content.text.length)
+            view.setSelectedRange(NSRange(location: position, length: min(prior.length, content.text.length - position)))
+            restoring = false
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard !restoring, let view = notification.object as? WordBodyTextView else { return }
+            lastSelection = view.selectedRange()
+            let range = lastSelection
+            Task { @MainActor in editor.selection = range }
         }
 
         func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
@@ -281,6 +363,6 @@ class WordDropTextView: NSTextView {
     }
 }
 
-private final class WordBodyTextView: WordDropTextView {
+final class WordBodyTextView: WordDropTextView {
     override func paste(_ sender: Any?) { pasteAsPlainText(sender) }
 }
