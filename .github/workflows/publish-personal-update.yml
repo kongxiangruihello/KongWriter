@@ -1,5 +1,9 @@
 name: Publish signed personal KongWriter update
 on:
+  push:
+    branches: [main]
+    paths:
+      - .github/releases/personal-alpha.20.md
   workflow_dispatch:
     inputs:
       version:
@@ -22,6 +26,7 @@ on:
           - v0.1.0-alpha.17
           - v0.1.0-alpha.18
           - v0.1.0-alpha.19
+          - v0.1.0-alpha.20
 
 permissions:
   contents: read
@@ -61,5 +66,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           KONGWRITER_SPARKLE_PRIVATE_KEY: ${{ secrets.KONGWRITER_SPARKLE_PRIVATE_KEY }}
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ github.event_name == 'push' && 'v0.1.0-alpha.20' || inputs.version }}
         run: bash Tools/publish-personal-update.sh "$VERSION"
