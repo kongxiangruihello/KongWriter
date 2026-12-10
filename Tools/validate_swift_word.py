@@ -150,6 +150,8 @@ def verify_word_preview(executable, directory):
     second.paragraph_format.page_break_before = True
     source = directory / "论文排版.docx"
     word.save(source)
+    with ZipFile(source, "a") as package:
+        package.writestr("word/", b"")
     scramble_word_central_directory(source)
     before = sha256(source.read_bytes()).hexdigest()
     subprocess.run([executable, "--verify-docx-preview", source], check=True)

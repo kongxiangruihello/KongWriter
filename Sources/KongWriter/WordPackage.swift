@@ -49,7 +49,7 @@ enum WordPackage {
                 try add(replacement, at: entry.path, to: rewritten, date: date,
                         permissions: permissions, compression: compression)
             } else if entry.type == .directory {
-                try rewritten.addEntry(with: entry.path, type: .directory, uncompressedSize: 0,
+                try rewritten.addEntry(with: entry.path, type: .directory, uncompressedSize: Int64(0),
                                        modificationDate: date, permissions: permissions) { _, _ in Data() }
             } else {
                 try contents.truncate(atOffset: 0)

@@ -146,9 +146,9 @@ enum WordCitation {
     }
 
     private static func addAttribute(_ name: String, _ value: String, to element: XMLElement, namespace: String? = nil) {
-        if let attribute = XMLNode.attribute(withName: name, uri: namespace, stringValue: value) as? XMLNode {
-            element.addAttribute(attribute)
-        }
+        let attribute = namespace.map { XMLNode.attribute(withName: name, uri: $0, stringValue: value) }
+            ?? XMLNode.attribute(withName: name, stringValue: value)
+        if let node = attribute as? XMLNode { element.addAttribute(node) }
     }
 
     private static func newDocument(_ root: String, namespace: String) -> XMLDocument {
