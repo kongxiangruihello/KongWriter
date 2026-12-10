@@ -94,6 +94,43 @@ def verify_citation(executable, source, directory, *, existing_notes):
             assert any(item.get("PartName") == "/word/footnotes.xml" for item in types)
 
 
+def verify_paragraph_settings(executable, source, directory):
+    edited = directory / "段落设置.docx"
+    copyfile(source, edited)
+    subprocess.run([executable, "--verify-word-paragraph", edited], check=True)
+    word = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    word15 = "{http://schemas.microsoft.com/office/word/2012/wordml}"
+    with ZipFile(source) as original, ZipFile(edited) as saved:
+        for name in original.namelist():
+            if name not in {"word/document.xml", "word/styles.xml"}:
+                assert original.read(name) == saved.read(name), name
+        body = ElementTree.fromstring(saved.read("word/document.xml")).find(word + "body")
+        paragraphs = body.findall(word + "p")
+        old = ElementTree.fromstring(original.read("word/document.xml")).find(word + "body")
+        assert ElementTree.tostring(paragraphs[1]) == ElementTree.tostring(old.findall(word + "p")[1])
+        properties = paragraphs[0].find(word + "pPr")
+        assert properties.find(word + "jc").get(word + "val") == "right"
+        assert properties.find(word + "outlineLvl").get(word + "val") == "2"
+        assert properties.find(word15 + "collapsed").get(word15 + "val") == "1"
+        assert properties.find(word + "pBdr") is not None
+        assert properties.find(word + "pStyle") is not None
+        assert properties.find(word + "ind").attrib == {word + "leftChars": "200", word + "right": "240",
+                                                        word + "hangingChars": "100"}
+        spacing = properties.find(word + "spacing")
+        assert spacing.get(word + "beforeLines") == "50"
+        assert spacing.get(word + "line") == "460"
+        assert spacing.get(word + "lineRule") == "exact"
+        assert properties.find(word + "keepNext").get(word + "val") == "1"
+        assert properties.find(word + "autoSpaceDE").get(word + "val") == "0"
+        assert properties.find(word + "textAlignment").get(word + "val") == "baseline"
+        tab = properties.find(f"{word}tabs/{word}tab")
+        assert tab.get(word + "pos") == "720" and tab.get(word + "leader") == "dot"
+        styles = ElementTree.fromstring(saved.read("word/styles.xml"))
+        normal = next(s for s in styles.findall(word + "style") if s.get(word + "styleId") == "Normal")
+        assert normal.find(f"{word}pPr/{word}jc").get(word + "val") == "right"
+    assert Document(edited).paragraphs[0].alignment == WD_ALIGN_PARAGRAPH.RIGHT
+
+
 def verify_word_preview(executable, directory):
     word = Document()
     section = word.sections[0]
@@ -187,6 +224,7 @@ def verify_word_preview(executable, directory):
     assert reopened.paragraphs[2].text == "Second page\n另起一行"
     assert reopened.paragraphs[2].paragraph_format.page_break_before
     verify_citation(executable, source, directory, existing_notes=True)
+    verify_paragraph_settings(executable, source, directory)
 
 
 def main(executable):

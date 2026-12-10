@@ -142,8 +142,22 @@ final class WordPreviewStyles {
             }
         }
 
+        let settings = WordParagraphSettings.read(properties)
+        if settings.switches["wordWrap"] == true { layout.lineBreakMode = .byCharWrapping }
+        if settings.switches["suppressAutoHyphens"] == true { layout.hyphenationFactor = 0 }
+        if !settings.tabs.isEmpty {
+            layout.tabStops = settings.tabs.compactMap { tab in
+                let alignments: [String: NSTextAlignment] = ["left": .left, "start": .left, "center": .center,
+                                                             "right": .right, "end": .right, "decimal": .right]
+                guard let alignment = alignments[tab.alignment] else { return nil }
+                let options: [NSTextTab.OptionKey: Any] = tab.alignment == "decimal"
+                    ? [.columnTerminators: CharacterSet(charactersIn: ".")] : [:]
+                return NSTextTab(textAlignment: alignment, location: CGFloat(tab.position), options: options)
+            }
+        }
+
         let level = Self.value("outlineLvl", in: properties).flatMap(Int.init)
-        var attributes: [NSAttributedString.Key: Any] = [.paragraphStyle: layout]
+        var attributes: [NSAttributedString.Key: Any] = [.paragraphStyle: layout, .wordParagraphSettings: settings]
         if Self.enabled(Self.value("keepLines", in: properties)) {
             attributes[.wordPreviewKeepLines] = true
         }
@@ -313,7 +327,7 @@ final class WordPreviewStyles {
         DocxTransfer.attribute(name, of: element)
     }
 
-    private static func value(_ property: String, keys: [String] = ["val"], in parents: [XMLElement]) -> String? {
+    static func value(_ property: String, keys: [String] = ["val"], in parents: [XMLElement]) -> String? {
         for parent in parents.reversed() {
             guard let element = child(property, parent) else { continue }
             if let value = keys.lazy.compactMap({ attribute($0, element) }).first { return value }

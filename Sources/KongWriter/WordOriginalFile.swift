@@ -33,6 +33,7 @@ final class WordOriginalFile {
     private let bytes: Data
     private let document: XMLDocument
     private let entry: String
+    private let stylesEntry: String?
     private var spans: [WordEditableSpan]
     private let storage = NSMutableAttributedString(string: "")
     private(set) var baseline = SaveBaseline()
@@ -40,12 +41,14 @@ final class WordOriginalFile {
 
     var text: NSAttributedString { storage }
     var canEdit: Bool { !spans.isEmpty }
+    var canSetParagraphDefaults: Bool { stylesEntry != nil }
     var hasChanges: Bool { spans.contains { $0.value != $0.original } }
 
-    init(bytes: Data, document: XMLDocument, entry: String, preview: WordPreviewDocument) {
+    init(bytes: Data, document: XMLDocument, entry: String, stylesEntry: String?, preview: WordPreviewDocument) {
         self.bytes = bytes
         self.document = document
         self.entry = entry
+        self.stylesEntry = stylesEntry
         spans = preview.editableSpans
         footnotes = preview.notes.mapValues { note in
             let plain = note.string as NSString
@@ -81,6 +84,12 @@ final class WordOriginalFile {
             }
         }
         return result
+    }
+
+    func paragraphSettings(at location: Int) -> WordParagraphSettings {
+        guard text.length > 0, location >= 0 else { return WordParagraphSettings() }
+        return text.attribute(.wordParagraphSettings, at: min(location, text.length - 1),
+                              effectiveRange: nil) as? WordParagraphSettings ?? WordParagraphSettings()
     }
 
     @discardableResult
@@ -185,8 +194,7 @@ final class WordOriginalFile {
                   selection.length >= 0, selection.length <= storage.length - selection.location else {
                 throw Self.restrictedEdit
             }
-            switch format {
-            case .alignment:
+            if format.formatsParagraph {
                 let paragraph = (storage.string as NSString).paragraphRange(for: selection)
                 var paragraphs = Set<ObjectIdentifier>()
                 let affected = try spans.filter {
@@ -197,10 +205,10 @@ final class WordOriginalFile {
                 for element in affected {
                     let node = element.localName == "p" ? element : element.parent?.parent
                     if let node = node as? XMLElement, node.localName == "p", paragraphs.insert(ObjectIdentifier(node)).inserted {
-                        format.apply(to: node)
+                        try format.apply(to: node)
                     }
                 }
-            default:
+            } else {
                 let affected = spans.filter { NSIntersectionRange($0.range, selection).length > 0 }
                 guard selection.length > 0, affected.reduce(0, { $0 + NSIntersectionRange($1.range, selection).length }) == selection.length else {
                     throw WordTransferError.incompatible("请选中要调整格式的正文文字。")
@@ -216,6 +224,30 @@ final class WordOriginalFile {
         }
         let archive = try Archive(data: bytes, accessMode: .read)
         var parts: [String: Data] = [:]
+        if case .paragraph(let change)? = format, change.makeDefault {
+            guard let path = stylesEntry, let entry = archive[path] else {
+                throw WordTransferError.incompatible("此 DOCX 没有文档样式部件，无法写入段落默认值。")
+            }
+            let styles = try WordPackage.readXML(archive, entry: entry)
+            guard let root = styles.rootElement(), root.uri == DocxTransfer.wordNamespace, root.localName == "styles" else {
+                throw WordTransferError.malformed
+            }
+            let normal = DocxTransfer.wordChildren(root, named: "style").first {
+                DocxTransfer.attribute("type", of: $0) == "paragraph" &&
+                    ["1", "on", "true"].contains(DocxTransfer.attribute("default", of: $0) ?? "")
+            }
+            let properties: XMLElement
+            if let normal {
+                properties = WordFormat.child("pPr", in: normal, before: ["rPr", "tblPr", "trPr", "tcPr", "tblStylePr"])
+            } else {
+                let defaults = WordFormat.child("docDefaults", in: root, first: true)
+                let paragraphDefaults = WordFormat.child("pPrDefault", in: defaults)
+                properties = WordFormat.child("pPr", in: paragraphDefaults)
+            }
+            try change.apply(to: properties, force: true)
+            parts[path] = styles.xmlData
+        }
+
         if let citation {
             guard format == nil, selection.location >= 0, selection.location <= storage.length,
                   selection.length >= 0, selection.length <= storage.length - selection.location else {
@@ -290,7 +322,7 @@ final class WordOriginalFile {
         let source = value as NSString
         if range.length == source.length {
             try write(value, to: element)
-            format.apply(to: run)
+            try format.apply(to: run)
             return
         }
 
@@ -304,7 +336,7 @@ final class WordOriginalFile {
                 throw WordTransferError.malformed
             }
             try write(part, to: text)
-            if index == 1 { format.apply(to: copy) }
+            if index == 1 { try format.apply(to: copy) }
             paragraph.insertChild(copy, at: start + inserted)
             inserted += 1
         }

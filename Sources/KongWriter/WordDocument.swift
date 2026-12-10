@@ -154,6 +154,10 @@ final class KongWriterWordDocument: NSDocument {
 
     func verificationText() -> String? { model.content?.text.string }
 
+    func verificationParagraphSettings(at location: Int) -> WordParagraphSettings? {
+        model.content?.paragraphSettings(at: location)
+    }
+
     func verificationFootnote(_ number: Int) -> String? { model.content?.footnotes[number] }
 
     func verifyFootnoteNavigation(_ number: Int) throws {
@@ -239,6 +243,7 @@ private struct WordDocumentWindow: View {
     @State private var showingFootnotes = true
     @State private var footnoteJump: WordFootnoteJump?
     @State private var citationRequest: CitationRequest?
+    @State private var paragraphRequest: ParagraphRequest?
     @State private var editor: WordBodyTextView?
     @State private var selection = NSRange(location: 0, length: 0)
     @State private var status = ""
@@ -249,7 +254,7 @@ private struct WordDocumentWindow: View {
         VStack(spacing: 0) {
             if editing {
                 WordEditorToolbar(editor: editor, text: model.content?.text, selection: selection, save: save, preview: toggleEditor,
-                                  citation: requestCitation, format: applyFormat)
+                                  citation: requestCitation, paragraph: requestParagraph, format: applyFormat)
                 Divider()
             } else {
                 HStack {
@@ -282,6 +287,12 @@ private struct WordDocumentWindow: View {
             }
         }
         .dropDestination(for: URL.self) { urls, _ in KongWriterWordDocument.openDropped(urls) }
+        .sheet(item: $paragraphRequest) { request in
+            WordParagraphDialog(initial: request.initial, canSetDefault: model.content?.canSetParagraphDefaults == true,
+                                sample: request.sample) { change in
+                try format(.paragraph(change), request.range)
+            }
+        }
         .sheet(item: $citationRequest) { request in
             WordCitationSheet { source in
                 if let number = try cite(source, request.range) {
@@ -289,6 +300,23 @@ private struct WordDocumentWindow: View {
                 }
             }
         }
+    }
+
+    private struct ParagraphRequest: Identifiable {
+        let id = UUID()
+        let range: NSRange
+        let initial: WordParagraphSettings
+        let sample: String
+    }
+
+    private func requestParagraph() {
+        guard let editor, !editor.hasMarkedText(), let content = model.content else { return }
+        let range = editor.selectedRange()
+        let text = content.text.string as NSString
+        guard range.location <= text.length, range.length <= text.length - range.location else { return }
+        let paragraph = text.paragraphRange(for: NSRange(location: range.location, length: 0))
+        let sample = String(text.substring(with: paragraph).trimmingCharacters(in: .whitespacesAndNewlines).prefix(100))
+        paragraphRequest = ParagraphRequest(range: range, initial: content.paragraphSettings(at: range.location), sample: sample)
     }
 
     private struct CitationRequest: Identifiable {
