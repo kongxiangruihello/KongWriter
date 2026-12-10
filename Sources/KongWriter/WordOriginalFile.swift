@@ -35,7 +35,7 @@ final class WordOriginalFile {
     private let entry: String
     private var spans: [WordEditableSpan]
     private let storage = NSMutableAttributedString(string: "")
-    let baseline = SaveBaseline()
+    private(set) var baseline = SaveBaseline()
 
     var text: NSAttributedString { storage }
     var canEdit: Bool { !spans.isEmpty }
@@ -124,20 +124,63 @@ final class WordOriginalFile {
         storage.replaceCharacters(in: range, with: NSAttributedString(string: value, attributes: attributes))
     }
 
-    func encoded() throws -> Data {
-        guard hasChanges else { return bytes }
+    func inheritBaseline(from original: WordOriginalFile) {
+        baseline = original.baseline
+    }
+
+    func encoded(format: WordFormat? = nil, selection: NSRange = NSRange(location: 0, length: 0)) throws -> Data {
+        guard hasChanges || format != nil else { return bytes }
         guard let clone = document.copy() as? XMLDocument, let root = clone.rootElement() else {
             throw WordTransferError.malformed
         }
-        let changed = try spans.filter { $0.value != $0.original }.map { span -> (XMLElement, String) in
-            let target = span.path.reduce(root as XMLNode?) { node, index in
+
+        func target(of span: WordEditableSpan) throws -> XMLElement {
+            let node = span.path.reduce(root as XMLNode?) { node, index in
                 guard let children = node?.children, children.indices.contains(index) else { return nil }
                 return children[index]
             }
-            guard let element = target as? XMLElement else { throw WordTransferError.malformed }
-            return (element, span.value)
+            guard let element = node as? XMLElement else { throw WordTransferError.malformed }
+            return element
         }
-        for (target, value) in changed { try Self.write(value, to: target) }
+
+        let changed = try spans.filter { $0.value != $0.original }.map { (try target(of: $0), $0.value) }
+        var formatted = Set<ObjectIdentifier>()
+        if let format {
+            guard selection.location <= storage.length, selection.length <= storage.length - selection.location else {
+                throw Self.restrictedEdit
+            }
+            switch format {
+            case .alignment:
+                let paragraph = (storage.string as NSString).paragraphRange(for: selection)
+                var paragraphs = Set<ObjectIdentifier>()
+                let affected = try spans.filter {
+                    NSIntersectionRange($0.range, paragraph).length > 0 ||
+                        ($0.range.length == 0 && $0.range.location == paragraph.location)
+                }.map(target)
+                guard !affected.isEmpty else { throw Self.restrictedEdit }
+                for element in affected {
+                    let node = element.localName == "p" ? element : element.parent?.parent
+                    if let node = node as? XMLElement, node.localName == "p", paragraphs.insert(ObjectIdentifier(node)).inserted {
+                        format.apply(to: node)
+                    }
+                }
+            default:
+                let affected = spans.filter { NSIntersectionRange($0.range, selection).length > 0 }
+                guard selection.length > 0, affected.reduce(0, { $0 + NSIntersectionRange($1.range, selection).length }) == selection.length else {
+                    throw WordTransferError.incompatible("请选中要调整格式的正文文字。")
+                }
+                let targets = try affected.map { (try target(of: $0), $0) }
+                for (element, span) in targets {
+                    let intersection = NSIntersectionRange(span.range, selection)
+                    let local = NSRange(location: intersection.location - span.range.location, length: intersection.length)
+                    try Self.writeFormatting(format, value: span.value, range: local, to: element)
+                    formatted.insert(ObjectIdentifier(element))
+                }
+            }
+        }
+        for (target, value) in changed where !formatted.contains(ObjectIdentifier(target)) {
+            try Self.write(value, to: target)
+        }
         let xml = clone.xmlData
         guard xml.count <= 16 * 1024 * 1024 else { throw WordTransferError.tooLarge }
 
@@ -155,6 +198,37 @@ final class WordOriginalFile {
 
     private static var restrictedEdit: WordTransferError {
         .incompatible("可修改段落中的普通文字。跨段选区、脚注标记和 Word 域需要分别编辑。")
+    }
+
+    private static func writeFormatting(_ format: WordFormat, value: String, range: NSRange,
+                                        to element: XMLElement) throws {
+        guard element.localName == "t", let run = element.parent as? XMLElement,
+              let paragraph = run.parent as? XMLElement,
+              DocxTransfer.elements(run).allSatisfy({ $0.localName == "rPr" || $0 === element }) else {
+            throw WordTransferError.incompatible("此选区含有复合 Word 元素，请选择普通正文文字。")
+        }
+        let source = value as NSString
+        if range.length == source.length {
+            try write(value, to: element)
+            format.apply(to: run)
+            return
+        }
+
+        let parts = [source.substring(to: range.location), source.substring(with: range),
+                     source.substring(from: NSMaxRange(range))]
+        let start = run.index
+        var inserted = 0
+        for (index, part) in parts.enumerated() where !part.isEmpty {
+            guard let copy = run.copy() as? XMLElement,
+                  let text = DocxTransfer.wordChildren(copy, named: "t").first else {
+                throw WordTransferError.malformed
+            }
+            try write(part, to: text)
+            if index == 1 { format.apply(to: copy) }
+            paragraph.insertChild(copy, at: start + inserted)
+            inserted += 1
+        }
+        run.detach()
     }
 
     private static func write(_ value: String, to element: XMLElement) throws {

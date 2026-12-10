@@ -26,6 +26,7 @@ struct KongWriterLauncher {
             let url = URL(fileURLWithPath: arguments[1])
             let document = try KongWriterWordDocument.open(url)
             defer { document.close() }
+            try document.verifyEditorWindow()
             let type = UTType.wordOpenXML.identifier
             let original = try Data(contentsOf: url)
             guard try document.data(ofType: type) == original,
@@ -40,7 +41,12 @@ struct KongWriterLauncher {
             } catch WordTransferError.incompatible {}
             let newText = text.replacingOccurrences(of: "论文标题", with: "修改后的论文标题")
             try document.editText(newText)
-            try document.editText(newText.replacingOccurrences(of: "Second page", with: "Second page\n另起一行"))
+            let edited = newText.replacingOccurrences(of: "Second page", with: "Second page\n另起一行")
+            try document.editText(edited)
+            let selected = (edited as NSString).range(of: "后的")
+            try document.apply(.underline(true), to: selected)
+            try document.apply(.size(18), to: selected)
+            try document.apply(.alignment(.right), to: selected)
             try document.writeSafely(to: url, ofType: type, for: .saveOperation)
             print("Saved the directly opened DOCX in its original package")
             return
