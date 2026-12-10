@@ -99,7 +99,7 @@ struct WordEditorToolbar: View {
                 Button("\(size) pt") { format(.size(size)) }
             }
         } label: {
-            Text((font?.pointSize ?? 12).formatted(.number.precision(.fractionLength(0...1))))
+            Text(Double(font?.pointSize ?? 12).formatted(.number.precision(.fractionLength(0...1))))
                 .monospacedDigit()
         }
         .help("字号").disabled(selection.length == 0)

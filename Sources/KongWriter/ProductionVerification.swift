@@ -142,7 +142,7 @@ enum ProductionVerification {
         let toolbar = WordEditorToolbar(editor: word, text: nil, selection: NSRange(location: 0, length: 2),
                                         save: {}, preview: {}, format: { _ in })
         for width in [420, 850] {
-            try capture(toolbar, width: width, height: Int(SourceEditor.toolbarHeight) + 37,
+            try capture(toolbar, width: width, height: SourceEditor.toolbarHeight + 37,
                         at: directory.appendingPathComponent("docx-editor-\(width).png"))
         }
         let editor = WriterTextView(usingTextLayoutManager: true)

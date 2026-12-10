@@ -125,7 +125,9 @@ final class KongWriterWordDocument: NSDocument {
 
     private func replaceContent(_ content: WordOriginalFile) {
         if let previous = model.content {
-            undoManager?.registerUndo(withTarget: self) { document in document.replaceContent(previous) }
+            undoManager?.registerUndo(withTarget: self) { document in
+                MainActor.assumeIsolated { document.replaceContent(previous) }
+            }
             undoManager?.setActionName("Word 格式")
         }
         model.content = content
