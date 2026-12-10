@@ -36,6 +36,7 @@ final class WordOriginalFile {
     private var spans: [WordEditableSpan]
     private let storage = NSMutableAttributedString(string: "")
     private(set) var baseline = SaveBaseline()
+    let footnotes: [Int: String]
 
     var text: NSAttributedString { storage }
     var canEdit: Bool { !spans.isEmpty }
@@ -46,11 +47,35 @@ final class WordOriginalFile {
         self.document = document
         self.entry = entry
         spans = preview.editableSpans
+        footnotes = preview.notes.mapValues { note in
+            let plain = note.string as NSString
+            var body = ""
+            note.enumerateAttribute(.wordPreviewFootnote, in: NSRange(location: 0, length: note.length)) { marker, range, _ in
+                if marker == nil { body += plain.substring(with: range) }
+            }
+            return body.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         for section in preview.sections { storage.append(section.text) }
         if storage.string.hasSuffix("\n") {
             storage.deleteCharacters(in: NSRange(location: storage.length - 1, length: 1))
         }
         baseline.accept(bytes)
+    }
+
+    func footnoteNumber(at location: Int) -> Int? {
+        guard location >= 0, location < text.length else { return nil }
+        return text.attribute(.wordPreviewFootnote, at: location, effectiveRange: nil) as? Int
+    }
+
+    func footnoteRange(for number: Int) -> NSRange? {
+        var result: NSRange?
+        text.enumerateAttribute(.wordPreviewFootnote, in: NSRange(location: 0, length: text.length)) { value, range, stop in
+            if value as? Int == number {
+                result = range
+                stop.pointee = true
+            }
+        }
+        return result
     }
 
     @discardableResult

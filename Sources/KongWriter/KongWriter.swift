@@ -75,8 +75,20 @@ struct KongWriterLauncher {
             guard let text = document.verificationText(), let first = text.first else {
                 throw WordTransferError.malformed
             }
-            try document.insertCitation("某某：《引文出处》，第 29 页。\n版本说明。",
-                                        at: NSRange(location: 0, length: String(first).utf16.count))
+            try document.verifyEditorWindow()
+            let source = "某某：《引文出处》，第 29 页。\n版本说明。"
+            guard let number = try document.insertCitation(source, at: NSRange(location: 0, length: String(first).utf16.count)),
+                  document.verificationFootnote(number) == source else {
+                throw WordTransferError.incompatible("编辑状态未显示刚插入的脚注正文。")
+            }
+            guard let data = try document.verificationPreview(), let pdf = PDFDocument(data: data),
+                  let firstPage = pdf.page(at: 0), firstPage.string?.contains("版本说明") == true,
+                  pdf.findString("29", withOptions: []).contains(where: { selection in
+                      selection.pages.first == firstPage &&
+                          selection.bounds(for: firstPage).midY < firstPage.bounds(for: .mediaBox).height / 3
+                  }) else {
+                throw WordTransferError.incompatible("新脚注未显示在引用页的页底。")
+            }
             try document.writeSafely(to: url, ofType: UTType.wordOpenXML.identifier, for: .saveOperation)
             let reopened = try DocxTransfer.read(url)
             guard reopened.notes.contains(where: { $0.text.contains("引文出处") && $0.text.contains("版本说明") }) else {

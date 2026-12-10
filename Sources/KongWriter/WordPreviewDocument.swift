@@ -142,7 +142,7 @@ struct WordPreviewDocument {
                     case "br", "cr":
                         formatter.append("\u{2028}", style: style, to: target)
                     case "footnoteRef":
-                        if let noteNumber { formatter.append(String(noteNumber), style: style, to: target, superscript: true) }
+                        if let noteNumber { formatter.append(String(noteNumber), style: style, to: target, footnote: noteNumber) }
                     case "footnoteReference", "endnoteReference":
                         guard noteNumber == nil, let raw = DocxTransfer.attribute("id", of: child), let id = Int(raw) else { continue }
                         if child.localName == "footnoteReference", let note = noteParts[id] {

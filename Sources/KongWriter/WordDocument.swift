@@ -124,13 +124,15 @@ final class KongWriterWordDocument: NSDocument {
         replaceContent(revised, actionName: "Word 格式")
     }
 
-    func insertCitation(_ source: String, at selection: NSRange) throws {
-        guard let original = model.content else { return }
+    @discardableResult
+    func insertCitation(_ source: String, at selection: NSRange) throws -> Int? {
+        guard let original = model.content else { return nil }
         let output = try original.encoded(selection: selection, citation: source)
         let imported = try DocxTransfer.openOriginal(output)
         guard let revised = imported.original else { throw WordTransferError.malformed }
         revised.inheritBaseline(from: original)
         replaceContent(revised, actionName: "插入引用脚注")
+        return revised.footnoteNumber(at: NSMaxRange(selection))
     }
 
     private func replaceContent(_ content: WordOriginalFile, actionName: String) {
@@ -151,6 +153,13 @@ final class KongWriterWordDocument: NSDocument {
     }
 
     func verificationText() -> String? { model.content?.text.string }
+
+    func verificationFootnote(_ number: Int) -> String? { model.content?.footnotes[number] }
+
+    func verificationPreview() throws -> Data? {
+        try model.refreshPreview()
+        return model.pdf
+    }
 
     @discardableResult
     func verifyEditorWindow() throws -> WordBodyTextView {
@@ -188,7 +197,9 @@ private struct WordDocumentWindow: View {
     let save: () -> Void
     let edit: (String, WordTextReplacement?) throws -> Void
     let format: (WordFormat, NSRange) throws -> Void
-    let cite: (String, NSRange) throws -> Void
+    let cite: (String, NSRange) throws -> Int?
+    @State private var showingFootnotes = true
+    @State private var focusedFootnote: Int?
     @State private var citationRequest: CitationRequest?
     @State private var editor: WordBodyTextView?
     @State private var selection = NSRange(location: 0, length: 0)
@@ -216,7 +227,14 @@ private struct WordDocumentWindow: View {
                 WordBodyEditor(content: content, editing: editing, editorView: $editor,
                                selection: $selection, edit: edit) { status = $0 }
                 if editing {
-                    Text(status.isEmpty ? "直接保存回 DOCX。回车插入行内换行，脚注和 Word 域在预览中查看。" : status)
+                    if !content.footnotes.isEmpty {
+                        Divider()
+                        WordFootnotesPane(notes: content.footnotes, expanded: $showingFootnotes,
+                                          focused: focusedFootnote) { number in
+                            navigateToFootnote(number, in: content)
+                        }
+                    }
+                    Text(status.isEmpty ? "直接保存回 DOCX。回车插入行内换行。" : status)
                         .font(.caption).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(8)
                 }
@@ -226,7 +244,10 @@ private struct WordDocumentWindow: View {
         }
         .dropDestination(for: URL.self) { urls, _ in KongWriterWordDocument.openDropped(urls) }
         .sheet(item: $citationRequest) { request in
-            WordCitationSheet { source in try cite(source, request.range) }
+            WordCitationSheet { source in
+                focusedFootnote = try cite(source, request.range)
+                showingFootnotes = true
+            }
         }
     }
 
@@ -238,6 +259,14 @@ private struct WordDocumentWindow: View {
     private func requestCitation() {
         guard let editor, !editor.hasMarkedText() else { return }
         citationRequest = CitationRequest(range: editor.selectedRange())
+    }
+
+    private func navigateToFootnote(_ number: Int, in content: WordOriginalFile) {
+        guard let editor, !editor.hasMarkedText(), let range = content.footnoteRange(for: number),
+              NSMaxRange(range) <= editor.string.utf16.count else { return }
+        editor.setSelectedRange(range)
+        editor.scrollRangeToVisible(range)
+        editor.window?.makeFirstResponder(editor)
     }
 
     private func toggleEditor() {
@@ -255,6 +284,59 @@ private struct WordDocumentWindow: View {
             status = error?.localizedDescription ?? ""
             if error != nil { NSSound.beep() }
         }
+    }
+}
+
+private struct WordFootnotesPane: View {
+    let notes: [Int: String]
+    @Binding var expanded: Bool
+    let focused: Int?
+    let navigate: (Int) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                expanded.toggle()
+            } label: {
+                Label("脚注（\(notes.count)）", systemImage: expanded ? "chevron.down" : "chevron.right")
+                    .font(.callout.weight(.semibold))
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            if expanded {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(notes.keys.sorted(), id: \.self) { number in
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    Button("\(number)") { navigate(number) }
+                                        .buttonStyle(.link)
+                                        .help("转到正文脚注标记")
+                                        .accessibilityLabel("转到脚注 \(number) 的正文位置")
+                                        .frame(minWidth: 18, alignment: .trailing)
+                                    Text(notes[number, default: ""]).textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .id(number)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 8)
+                    }
+                    .frame(maxHeight: 108)
+                    .onChange(of: focused, initial: true) {
+                        if let focused { proxy.scrollTo(focused, anchor: .center) }
+                    }
+                    .onChange(of: notes) {
+                        if let focused { proxy.scrollTo(focused, anchor: .center) }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.bar)
+        .accessibilityIdentifier("word-editor-footnotes")
     }
 }
 
