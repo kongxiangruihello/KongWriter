@@ -28,6 +28,7 @@ struct FormatBar: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(nsColor: .controlBackgroundColor))
         .buttonStyle(.borderless)
+        .menuStyle(.borderlessButton)
         .disabled(editor == nil)
         .popover(item: $customColor, arrowEdge: .bottom) { role in
             let selection = colorSelection(role)
