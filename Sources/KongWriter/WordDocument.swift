@@ -94,7 +94,8 @@ final class KongWriterWordDocument: NSDocument {
     override func makeWindowControllers() {
         let view = WordDocumentWindow(model: model, save: { [weak self] in self?.save(nil) },
                                       edit: { [weak self] value, proposed in try self?.editText(value, proposed: proposed) },
-                                      format: { [weak self] command, range in try self?.apply(command, to: range) })
+                                      format: { [weak self] command, range in try self?.apply(command, to: range) },
+                                      cite: { [weak self] source, range in try self?.insertCitation(source, at: range) })
         let window = NSWindow(contentViewController: NSHostingController(rootView: view))
         window.styleMask.insert([.titled, .closable, .miniaturizable, .resizable])
         window.setContentSize(NSSize(width: 850, height: 680))
@@ -120,15 +121,24 @@ final class KongWriterWordDocument: NSDocument {
         let imported = try DocxTransfer.openOriginal(output)
         guard let revised = imported.original else { throw WordTransferError.malformed }
         revised.inheritBaseline(from: original)
-        replaceContent(revised)
+        replaceContent(revised, actionName: "Word 格式")
     }
 
-    private func replaceContent(_ content: WordOriginalFile) {
+    func insertCitation(_ source: String, at selection: NSRange) throws {
+        guard let original = model.content else { return }
+        let output = try original.encoded(selection: selection, citation: source)
+        let imported = try DocxTransfer.openOriginal(output)
+        guard let revised = imported.original else { throw WordTransferError.malformed }
+        revised.inheritBaseline(from: original)
+        replaceContent(revised, actionName: "插入引用脚注")
+    }
+
+    private func replaceContent(_ content: WordOriginalFile, actionName: String) {
         if let previous = model.content {
             undoManager?.registerUndo(withTarget: self) { document in
-                MainActor.assumeIsolated { document.replaceContent(previous) }
+                MainActor.assumeIsolated { document.replaceContent(previous, actionName: actionName) }
             }
-            undoManager?.setActionName("Word 格式")
+            undoManager?.setActionName(actionName)
         }
         model.content = content
         recordChange()
@@ -178,6 +188,8 @@ private struct WordDocumentWindow: View {
     let save: () -> Void
     let edit: (String, WordTextReplacement?) throws -> Void
     let format: (WordFormat, NSRange) throws -> Void
+    let cite: (String, NSRange) throws -> Void
+    @State private var citationRequest: CitationRequest?
     @State private var editor: WordBodyTextView?
     @State private var selection = NSRange(location: 0, length: 0)
     @State private var status = ""
@@ -188,7 +200,7 @@ private struct WordDocumentWindow: View {
         VStack(spacing: 0) {
             if editing {
                 WordEditorToolbar(editor: editor, text: model.content?.text, selection: selection, save: save, preview: toggleEditor,
-                                  format: applyFormat)
+                                  citation: requestCitation, format: applyFormat)
                 Divider()
             } else {
                 HStack {
@@ -213,6 +225,19 @@ private struct WordDocumentWindow: View {
             }
         }
         .dropDestination(for: URL.self) { urls, _ in KongWriterWordDocument.openDropped(urls) }
+        .sheet(item: $citationRequest) { request in
+            WordCitationSheet { source in try cite(source, request.range) }
+        }
+    }
+
+    private struct CitationRequest: Identifiable {
+        let range: NSRange
+        var id: NSRange { range }
+    }
+
+    private func requestCitation() {
+        guard let editor, !editor.hasMarkedText() else { return }
+        citationRequest = CitationRequest(range: editor.selectedRange())
     }
 
     private func toggleEditor() {
@@ -230,6 +255,42 @@ private struct WordDocumentWindow: View {
             status = error?.localizedDescription ?? ""
             if error != nil { NSSound.beep() }
         }
+    }
+}
+
+private struct WordCitationSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Bool
+    @State private var source = ""
+    @State private var error: String?
+    let insert: (String) throws -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("插入引用脚注").font(.headline)
+            TextField("出处（作者、书名或篇名、出版信息、页码）", text: $source, axis: .vertical)
+                .lineLimit(4...10)
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+            if let error { Text(error).font(.callout).foregroundStyle(.red) }
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("插入脚注") {
+                    do {
+                        try insert(source)
+                        dismiss()
+                    } catch {
+                        self.error = error.localizedDescription
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 465)
+        .onAppear { focused = true }
     }
 }
 

@@ -83,8 +83,7 @@ enum WordTransferError: LocalizedError {
 enum DocxTransfer {
     static let wordNamespace = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
     static let officeRelationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-    private static let packageRelationships = "http://schemas.openxmlformats.org/package/2006/relationships"
-    private static let maxPartBytes = 16 * 1024 * 1024
+    private static let packageRelationships = WordPackage.relationshipsNamespace
 
     static func read(_ url: URL) throws -> DocxImport {
         let metadata = try url.resourceValues(forKeys: [.fileSizeKey])
@@ -105,17 +104,8 @@ enum DocxTransfer {
             entries[entry.path] = entry
         }
         func readPart(_ name: String) throws -> XMLDocument {
-            guard let entry = entries[name], entry.type == .file else { throw WordTransferError.malformed }
-            guard entry.uncompressedSize <= UInt64(maxPartBytes) else { throw WordTransferError.tooLarge }
-            var data = Data()
-            let crc = try archive.extract(entry) { chunk in
-                guard chunk.count <= maxPartBytes - data.count else { throw WordTransferError.tooLarge }
-                data.append(chunk)
-            }
-            guard crc == entry.checksum, let source = String(data: data, encoding: .utf8),
-                  !source.localizedCaseInsensitiveContains("<!DOCTYPE"),
-                  !source.localizedCaseInsensitiveContains("<!ENTITY") else { throw WordTransferError.malformed }
-            return try XMLDocument(data: data, options: [.nodeLoadExternalEntitiesNever])
+            guard let entry = entries[name] else { throw WordTransferError.malformed }
+            return try WordPackage.readXML(archive, entry: entry)
         }
         let rootRelationships = try readPart("_rels/.rels")
         let documentLinks = elements(rootRelationships.rootElement()).filter {

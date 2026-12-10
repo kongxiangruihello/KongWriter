@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
     paths:
-      - .github/releases/personal-alpha.23.md
+      - .github/releases/personal-alpha.24.md
   workflow_dispatch:
     inputs:
       version:
@@ -30,6 +30,7 @@ on:
           - v0.1.0-alpha.21
           - v0.1.0-alpha.22
           - v0.1.0-alpha.23
+          - v0.1.0-alpha.24
 
 permissions:
   contents: read
@@ -69,5 +70,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           KONGWRITER_SPARKLE_PRIVATE_KEY: ${{ secrets.KONGWRITER_SPARKLE_PRIVATE_KEY }}
-          VERSION: ${{ github.event_name == 'push' && 'v0.1.0-alpha.23' || inputs.version }}
+          VERSION: ${{ github.event_name == 'push' && 'v0.1.0-alpha.24' || inputs.version }}
         run: bash Tools/publish-personal-update.sh "$VERSION"

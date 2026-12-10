@@ -1,6 +1,7 @@
 """Independent WordprocessingML fixtures for the native Swift DOCX implementation."""
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -19,6 +20,71 @@ from docx.opc.packuri import PackURI
 from docx.opc.part import Part
 from docx.shared import Pt
 from Tools.docx_probe import Manuscript, Paragraph, Run, export_bytes, import_bytes
+
+
+def scramble_word_central_directory(path):
+    """Move the main part first in the ZIP index while keeping its local record in place."""
+    data = path.read_bytes()
+    end = data.rindex(b"PK\x05\x06")
+    start = struct.unpack_from("<I", data, end + 16)[0]
+    records = []
+    cursor = start
+    while cursor < end:
+        assert data[cursor:cursor + 4] == b"PK\x01\x02"
+        name_size, extra_size, comment_size = struct.unpack_from("<HHH", data, cursor + 28)
+        stop = cursor + 46 + name_size + extra_size + comment_size
+        name = data[cursor + 46:cursor + 46 + name_size]
+        records.append((name, data[cursor:stop]))
+        cursor = stop
+    assert cursor == end
+    main = b"word/document.xml"
+    records.sort(key=lambda item: item[0] != main)
+    path.write_bytes(data[:start] + b"".join(record for _, record in records) + data[end:])
+    with ZipFile(path) as package:
+        entries = package.infolist()
+        assert entries[0].filename == main.decode()
+        assert entries[0].header_offset > min(entry.header_offset for entry in entries[1:])
+        assert package.testzip() is None
+
+
+def verify_citation(executable, source, directory, *, existing_notes):
+    edited = directory / ("附脚注引用.docx" if existing_notes else "新脚注引用.docx")
+    copyfile(source, edited)
+    subprocess.run([executable, "--verify-word-citation", edited], check=True)
+    word = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    changed = {"word/document.xml", "word/footnotes.xml"}
+    if not existing_notes:
+        changed.update({"[Content_Types].xml", "word/_rels/document.xml.rels"})
+
+    with ZipFile(source) as original, ZipFile(edited) as saved:
+        assert saved.testzip() is None
+        for name in original.namelist():
+            if name not in changed:
+                assert original.read(name) == saved.read(name), name
+        body = ElementTree.fromstring(saved.read("word/document.xml"))
+        notes = ElementTree.fromstring(saved.read("word/footnotes.xml"))
+        paragraph = body.find(f".//{word}p")
+        text_before, marker, text_after = paragraph.findall(word + "r")
+        assert len(text_before.find(word + "t").text) == 1
+        assert text_after.find(word + "t") is not None
+        reference = marker.find(word + "footnoteReference")
+        note_id = reference.attrib[word + "id"]
+        new_note = next(note for note in notes if note.attrib[word + "id"] == note_id)
+        assert ["".join(p.itertext()).strip() for p in new_note.findall(word + "p")] == [
+            "某某：《引文出处》，第 29 页。", "版本说明。"
+        ]
+        if existing_notes:
+            previous = ElementTree.fromstring(original.read("word/footnotes.xml"))
+            def canonical(note):
+                return ElementTree.canonicalize(ElementTree.tostring(note), strip_text=True)
+
+            assert {canonical(note) for note in previous} <= {canonical(note) for note in notes}
+        else:
+            relations = ElementTree.fromstring(saved.read("word/_rels/document.xml.rels"))
+            assert any(item.get("Type", "").endswith("/footnotes") and item.get("Target") == "footnotes.xml"
+                       for item in relations)
+            types = ElementTree.fromstring(saved.read("[Content_Types].xml"))
+            assert any(item.get("PartName") == "/word/footnotes.xml" for item in types)
 
 
 def verify_word_preview(executable, directory):
@@ -84,6 +150,7 @@ def verify_word_preview(executable, directory):
     second.paragraph_format.page_break_before = True
     source = directory / "论文排版.docx"
     word.save(source)
+    scramble_word_central_directory(source)
     before = sha256(source.read_bytes()).hexdigest()
     subprocess.run([executable, "--verify-docx-preview", source], check=True)
     assert sha256(source.read_bytes()).hexdigest() == before
@@ -110,6 +177,7 @@ def verify_word_preview(executable, directory):
     assert reopened.paragraphs[1]._p.find(".//" + qn("w:footnoteReference")) is not None
     assert reopened.paragraphs[2].text == "Second page\n另起一行"
     assert reopened.paragraphs[2].paragraph_format.page_break_before
+    verify_citation(executable, source, directory, existing_notes=True)
 
 
 def main(executable):
@@ -133,6 +201,7 @@ def main(executable):
         assert result.paragraphs[1].runs[0].bold
         assert result.paragraphs[1].runs[1].italic
         assert sha256(source.read_bytes()).hexdigest() == before
+        verify_citation(executable, source, directory, existing_notes=False)
 
         annotated = directory / "附注講稿.docx"
         annotated.write_bytes(export_bytes(Manuscript(

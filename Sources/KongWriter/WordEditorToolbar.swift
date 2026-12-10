@@ -8,6 +8,7 @@ struct WordEditorToolbar: View {
     let selection: NSRange
     let save: () -> Void
     let preview: () -> Void
+    let citation: () -> Void
     let format: (WordFormat) -> Void
 
     var body: some View {
@@ -39,14 +40,18 @@ struct WordEditorToolbar: View {
                     .disabled(editor == nil)
                 Button("重做", systemImage: "arrow.uturn.forward") { editor?.undoManager?.redo() }
                     .disabled(editor == nil)
+                Button("查找", systemImage: "magnifyingglass", action: find)
+                    .disabled(editor == nil)
             }
-            Button("查找", systemImage: "magnifyingglass", action: find)
+            Button("引用", systemImage: "quote.opening", action: citation)
+                .help("插入引用脚注")
                 .disabled(editor == nil)
             Button(action: preview) { Label("分页预览", systemImage: "doc.richtext") }
             if compact {
                 Menu {
                     Button("撤销") { editor?.undoManager?.undo() }
                     Button("重做") { editor?.undoManager?.redo() }
+                    Button("查找", action: find)
                 } label: { Label("更多", systemImage: "ellipsis.circle") }
                 .disabled(editor == nil)
             }
