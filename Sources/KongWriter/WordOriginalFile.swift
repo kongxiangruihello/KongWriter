@@ -128,8 +128,9 @@ final class WordOriginalFile {
         baseline = original.baseline
     }
 
-    func encoded(format: WordFormat? = nil, selection: NSRange = NSRange(location: 0, length: 0)) throws -> Data {
-        guard hasChanges || format != nil else { return bytes }
+    func encoded(format: WordFormat? = nil, selection: NSRange = NSRange(location: 0, length: 0),
+                 citation: String? = nil) throws -> Data {
+        guard hasChanges || format != nil || citation != nil else { return bytes }
         guard let clone = document.copy() as? XMLDocument, let root = clone.rootElement() else {
             throw WordTransferError.malformed
         }
@@ -179,26 +180,70 @@ final class WordOriginalFile {
                 }
             }
         }
+        let archive = try Archive(data: bytes, accessMode: .read)
+        var parts: [String: Data] = [:]
+        if let citation {
+            guard format == nil, selection.location >= 0, selection.location <= storage.length,
+                  selection.length >= 0, selection.length <= storage.length - selection.location else {
+                throw Self.restrictedEdit
+            }
+            let insertion = NSMaxRange(selection)
+            guard let span = spans.last(where: { $0.range.location < insertion && insertion <= NSMaxRange($0.range) })
+                ?? spans.first(where: { $0.range.location == insertion }) else {
+                throw WordTransferError.incompatible("请在正文文字处插入引用。")
+            }
+            let element = try target(of: span)
+            let note = try WordCitation.add(citation, in: archive, documentPath: entry, main: root)
+            try Self.insertCitation(note.id, in: element, value: span.value, offset: insertion - span.range.location)
+            formatted.insert(ObjectIdentifier(element))
+            parts = note.parts
+        }
         for (target, value) in changed where !formatted.contains(ObjectIdentifier(target)) {
             try Self.write(value, to: target)
         }
-        let xml = clone.xmlData
-        guard xml.count <= 16 * 1024 * 1024 else { throw WordTransferError.tooLarge }
-
-        let archive = try Archive(data: bytes, accessMode: .update)
-        guard let original = archive[entry] else { throw WordTransferError.malformed }
-        try archive.remove(original)
-        try archive.addEntry(with: entry, type: .file, uncompressedSize: Int64(xml.count), compressionMethod: .deflate) {
-            offset, count in
-            let start = Int(offset)
-            return xml.subdata(in: start..<(start + count))
-        }
-        guard let data = archive.data, data.count <= 128 * 1024 * 1024 else { throw WordTransferError.tooLarge }
-        return data
+        parts[entry] = clone.xmlData
+        return try WordPackage.rewrite(archive, replacing: parts)
     }
 
     private static var restrictedEdit: WordTransferError {
         .incompatible("可修改段落中的普通文字。跨段选区、脚注标记和 Word 域需要分别编辑。")
+    }
+
+    private static func insertCitation(_ id: Int, in element: XMLElement, value: String, offset: Int) throws {
+        let reference = try WordCitation.reference(id)
+        if element.localName == "p" {
+            let text = XMLElement(name: "w:t", uri: DocxTransfer.wordNamespace)
+            let run = XMLElement(name: "w:r", uri: DocxTransfer.wordNamespace)
+            run.addChild(text)
+            element.addChild(run)
+            if !value.isEmpty { try write(value, to: text) }
+            element.addChild(reference)
+            return
+        }
+        guard element.localName == "t", let run = element.parent as? XMLElement,
+              let paragraph = run.parent as? XMLElement,
+              DocxTransfer.elements(run).allSatisfy({ $0.localName == "rPr" || $0 === element }),
+              let index = paragraph.children?.firstIndex(where: { $0 === run }),
+              let point = Range(NSRange(location: offset, length: 0), in: value)?.lowerBound else {
+            throw WordTransferError.incompatible("请在普通正文文字或段末插入引用。")
+        }
+        let right = String(value[point...])
+        let left = String(value[..<point])
+        if left.isEmpty {
+            paragraph.insertChild(reference, at: index)
+            try write(value, to: element)
+        } else {
+            if !right.isEmpty {
+                guard let tail = run.copy() as? XMLElement,
+                      let text = DocxTransfer.wordChildren(tail, named: "t").first else {
+                    throw WordTransferError.malformed
+                }
+                try write(right, to: text)
+                paragraph.insertChild(tail, at: index + 1)
+            }
+            try write(left, to: element)
+            paragraph.insertChild(reference, at: index + 1)
+        }
     }
 
     private static func writeFormatting(_ format: WordFormat, value: String, range: NSRange,

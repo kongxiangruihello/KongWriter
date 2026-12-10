@@ -67,6 +67,23 @@ struct KongWriterLauncher {
             print("Saved the directly opened DOCX in its original package")
             return
         }
+        if arguments.first == "--verify-word-citation", arguments.count == 2 {
+            _ = NSApplication.shared
+            let url = URL(fileURLWithPath: arguments[1])
+            let document = try KongWriterWordDocument.open(url)
+            defer { document.close() }
+            guard let text = document.verificationText(), let first = text.first else {
+                throw WordTransferError.malformed
+            }
+            try document.insertCitation("某某：《引文出处》，第 29 页。\n版本说明。",
+                                        at: NSRange(location: 0, length: String(first).utf16.count))
+            try document.writeSafely(to: url, ofType: UTType.wordOpenXML.identifier, for: .saveOperation)
+            let reopened = try DocxTransfer.read(url)
+            guard reopened.notes.contains(where: { $0.text.contains("引文出处") && $0.text.contains("版本说明") }) else {
+                throw WordTransferError.incompatible("新脚注未能重新读取。")
+            }
+            return
+        }
         if arguments.first == "--roundtrip-docx", arguments.count == 3 {
             _ = NSApplication.shared
             let result = try DocxTransfer.read(URL(fileURLWithPath: arguments[1]))
