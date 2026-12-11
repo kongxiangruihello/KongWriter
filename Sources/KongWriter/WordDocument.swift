@@ -193,10 +193,17 @@ final class KongWriterWordDocument: NSDocument {
               clickedNumber == number, clickedAnchor == anchor else {
             throw WordTransferError.incompatible("单击正文上标未打开对应脚注。")
         }
-        editor.setSelectedRange(NSRange(location: 0, length: 0))
-        guard editor.navigateToFootnote(number, in: content, preferred: clickedAnchor),
-              editor.selectedRange() == anchor else {
-            throw WordTransferError.incompatible("点击脚注后未能返回正文上标。")
+        // Exercise the pane's return action with a different row, then switch back.
+        let other = content.footnotes.keys.sorted().first { $0 != number }
+        for target in [other, number].compactMap({ $0 }) {
+            let preferred = target == number ? anchor : nil
+            clickedNumber = nil
+            clickedAnchor = nil
+            guard let expected = content.footnoteRange(for: target, preferred: preferred),
+                  editor.navigateToFootnote(target, in: content, preferred: preferred),
+                  editor.selectedRange() == expected, clickedNumber == target, clickedAnchor == expected else {
+                throw WordTransferError.incompatible("点击脚注后，列表高亮与正文上标未同步。")
+            }
         }
     }
 
@@ -284,6 +291,7 @@ private struct WordDocumentWindow: View {
                         WordFootnotesPane(notes: content.footnotes, expanded: $showingFootnotes,
                                           jump: footnoteJump, edit: { number in
                             guard editor?.hasMarkedText() != true, let text = content.footnotes[number] else { return }
+                            if footnoteJump?.number != number { showFootnote(number, nil) }
                             citationRequest = .edit(number, text)
                         }) { number in
                             let anchor = footnoteJump?.number == number ? footnoteJump?.anchor : nil
@@ -675,6 +683,7 @@ final class WordBodyTextView: WordDropTextView {
         window?.makeFirstResponder(self)
         setSelectedRange(range)
         scrollRangeToVisible(range)
+        followFootnote?(number, range)
         return true
     }
 
