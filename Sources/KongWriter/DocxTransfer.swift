@@ -338,7 +338,7 @@ enum DocxTransfer {
         let original = originalBytes.flatMap { bytes in
             preview.map { WordOriginalFile(bytes: bytes, document: document, entry: documentPath,
                                                stylesEntry: relatedPath("styles").flatMap { entries[$0] == nil ? nil : $0 },
-                                               preview: $0) }
+                                               footnotesEntry: relatedPath("footnotes"), preview: $0) }
         }
         return DocxImport(text: text, unsupported: findings.sorted(by: { $0.key < $1.key })
             .map { "\($0.key)（\($0.value)）" }, notes: orderedNotes, changes: changes, preview: preview, original: original)

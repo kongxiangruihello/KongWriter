@@ -11,7 +11,7 @@ enum WordCitation {
         let parts: [String: Data]
     }
 
-    static func add(_ source: String, in archive: Archive, documentPath: String, main: XMLElement) throws -> Insertion {
+    static func lines(_ source: String) throws -> [String] {
         let citation = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !citation.isEmpty,
               citation.unicodeScalars.allSatisfy({ ($0.value >= 0x20 && $0.value != 0xfffe && $0.value != 0xffff) ||
@@ -19,6 +19,12 @@ enum WordCitation {
             throw WordTransferError.incompatible("请填写可保存为脚注的引用出处。")
         }
 
+        return citation.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\u{2028}", with: "\n").components(separatedBy: "\n")
+    }
+
+    static func add(_ source: String, in archive: Archive, documentPath: String, main: XMLElement) throws -> Insertion {
+        let lines = try Self.lines(source)
         let components = documentPath.split(separator: "/")
         guard let filename = components.last else { throw WordTransferError.malformed }
         let directory = components.dropLast().map { String($0) + "/" }.joined()
@@ -87,19 +93,97 @@ enum WordCitation {
         let nodes = DocxTransfer.wordChildren(root, named: "footnote") + references
         let used = Set(nodes.compactMap { DocxTransfer.attribute("id", of: $0).flatMap(Int.init) })
         guard let id = (1...used.count + 1).first(where: { !used.contains($0) }) else { throw WordTransferError.malformed }
-        let lines = citation.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-            .components(separatedBy: "\n")
-        let paragraphs = lines.enumerated().map { index, line in
-            let prefix = index == 0 ? superscript("<w:footnoteRef/>") : ""
-            let value = DocxTransfer.wordText((index == 0 ? " " : "") + line)
-            return #"<w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr>"# + prefix + "<w:r>\(value)</w:r></w:p>"
-        }.joined()
+        let paragraphs = Self.paragraphs(lines, includeMarker: true)
         let note = try XMLElement(xmlString: """
         <w:footnote xmlns:w="\(namespace)" w:id="\(id)">\(paragraphs)</w:footnote>
         """)
         root.addChild(note)
         parts[path] = footnotes.xmlData
         return Insertion(id: id, parts: parts)
+    }
+
+    private static func paragraphs(_ lines: [String], includeMarker: Bool) -> String {
+        lines.enumerated().map { index, line in
+            let prefix = includeMarker && index == 0 ? superscript("<w:footnoteRef/>") : ""
+            let value = DocxTransfer.wordText((includeMarker && index == 0 ? " " : "") + line)
+            return #"<w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr>"# + prefix + "<w:r>\(value)</w:r></w:p>"
+        }.joined()
+    }
+
+    static func update(_ note: XMLElement, lines: [String]) throws {
+        let unsupported = WordTransferError.incompatible("脚注含有域、修订或其他复杂内容，无法安全修改。")
+        let existing = DocxTransfer.wordChildren(note, named: "p")
+        guard existing.count == DocxTransfer.elements(note).count, !existing.isEmpty else { throw unsupported }
+        for (index, paragraph) in existing.enumerated() {
+            var texts: [XMLElement] = []
+            var separators: [XMLElement] = []
+            var old = ""
+            for run in DocxTransfer.elements(paragraph) {
+                guard run.uri == namespace else { throw unsupported }
+                if run.localName == "pPr" { continue }
+                guard run.localName == "r" else { throw unsupported }
+                for item in DocxTransfer.elements(run) {
+                    guard item.uri == namespace else { throw unsupported }
+                    switch item.localName {
+                    case "rPr", "lastRenderedPageBreak": continue
+                    case "footnoteRef" where index == 0: continue
+                    case "t":
+                        texts.append(item)
+                        old += item.stringValue ?? ""
+                    case "tab", "br", "cr":
+                        guard DocxTransfer.attribute("type", of: item) == nil else { throw unsupported }
+                        separators.append(item)
+                        old += item.localName == "tab" ? "\t" : "\n"
+                    default: throw unsupported
+                    }
+                }
+            }
+            guard index < lines.count else {
+                paragraph.detach()
+                continue
+            }
+            let lead = index == 0 ? String(old.prefix(while: { $0 == " " || $0 == "\t" })) : ""
+            let value = lead + lines[index]
+            if old == value { continue }
+            if texts.isEmpty {
+                for separator in separators { separator.detach() }
+                try WordOriginalFile.write(value, to: paragraph)
+            } else if separators.isEmpty {
+                // Keep unchanged runs and their formatting on both sides of an edit.
+                let prefix = zip(old, value).prefix { $0 == $1 }.count
+                let oldLength = old.count
+                let suffix = zip(old.dropFirst(prefix).reversed(), value.dropFirst(prefix).reversed())
+                    .prefix { $0 == $1 }.count
+                let middle = String(value.dropFirst(prefix).dropLast(suffix))
+                var start = 0
+                var inserted = false
+                for text in texts {
+                    let original = text.stringValue ?? ""
+                    let end = start + original.count
+                    var replacement = String(original.prefix(max(0, prefix - start)))
+                    if !inserted && (end > prefix || text === texts.last) {
+                        replacement += middle
+                        inserted = true
+                    }
+                    replacement += original.suffix(max(0, end - (oldLength - suffix)))
+                    if replacement != original { try WordOriginalFile.write(replacement, to: text) }
+                    start = end
+                }
+            } else {
+                let keepTab = lead == "\t" && separators.first?.localName == "tab"
+                for separator in separators.dropFirst(keepTab ? 1 : 0) { separator.detach() }
+                try WordOriginalFile.write(keepTab ? lines[index] : value, to: texts[0])
+                for text in texts.dropFirst() { text.stringValue = "" }
+            }
+        }
+        if lines.count > existing.count {
+            let extra = paragraphs(Array(lines.dropFirst(existing.count)), includeMarker: false)
+            let wrapper = try XMLElement(xmlString: "<w:footnote xmlns:w=\"\(namespace)\">\(extra)</w:footnote>")
+            for child in DocxTransfer.elements(wrapper) {
+                child.detach()
+                note.addChild(child)
+            }
+        }
     }
 
     static func reference(_ id: Int) throws -> XMLElement {
