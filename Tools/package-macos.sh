@@ -28,7 +28,7 @@ rm -r "$iconset"
 cp "$binary_directory/KongWriter" "$app/Contents/MacOS/KongWriter"
 cp Tools/Info.plist "$app/Contents/Info.plist"
 if [[ -n "${KONGWRITER_RELEASE_TAG:-}" ]]; then
-    [[ "$KONGWRITER_RELEASE_TAG" =~ ^v0\.1\.0-alpha\.([5-9]|1[0-9]|2[0-7])$ ]]
+    [[ "$KONGWRITER_RELEASE_TAG" =~ ^v0\.1\.0-alpha\.([5-9]|1[0-9]|2[0-8])$ ]]
     /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BASH_REMATCH[1]}" \
         -c "Set :KongWriterReleaseTag $KONGWRITER_RELEASE_TAG" "$app/Contents/Info.plist"
 fi
