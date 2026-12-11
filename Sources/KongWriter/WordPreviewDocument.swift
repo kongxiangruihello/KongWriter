@@ -29,6 +29,7 @@ struct WordPreviewDocument {
 
     let sections: [Section]
     let notes: [Int: NSAttributedString]
+    let footnoteIDs: [Int: Int]
     let editableSpans: [WordEditableSpan]
 
     @MainActor
@@ -207,6 +208,7 @@ struct WordPreviewDocument {
         }
         self.sections = sections
         notes = orderedNotes
+        footnoteIDs = Dictionary(uniqueKeysWithValues: footnoteNumbers.map { ($0.value, $0.key) })
         editableSpans = spans
     }
 

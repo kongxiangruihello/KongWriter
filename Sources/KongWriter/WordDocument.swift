@@ -95,7 +95,8 @@ final class KongWriterWordDocument: NSDocument {
         let view = WordDocumentWindow(model: model, save: { [weak self] in self?.save(nil) },
                                       edit: { [weak self] value, proposed in try self?.editText(value, proposed: proposed) },
                                       format: { [weak self] command, range in try self?.apply(command, to: range) },
-                                      cite: { [weak self] source, range in try self?.insertCitation(source, at: range) })
+                                      cite: { [weak self] source, range in try self?.insertCitation(source, at: range) },
+                                      revise: { [weak self] number, source in try self?.editFootnote(number, source: source) })
         let window = NSWindow(contentViewController: NSHostingController(rootView: view))
         window.styleMask.insert([.titled, .closable, .miniaturizable, .resizable])
         window.setContentSize(NSSize(width: 850, height: 680))
@@ -133,6 +134,13 @@ final class KongWriterWordDocument: NSDocument {
         revised.inheritBaseline(from: original)
         replaceContent(revised, actionName: "插入引用脚注")
         return revised.footnoteNumber(at: NSMaxRange(selection))
+    }
+
+    func editFootnote(_ number: Int, source: String) throws {
+        guard let original = model.content else { throw WordTransferError.malformed }
+        guard original.footnotes[number] != source else { return }
+        let revised = try original.editingFootnote(number, source: source)
+        replaceContent(revised, actionName: "编辑脚注")
     }
 
     private func replaceContent(_ content: WordOriginalFile, actionName: String) {
@@ -240,6 +248,7 @@ private struct WordDocumentWindow: View {
     let edit: (String, WordTextReplacement?) throws -> Void
     let format: (WordFormat, NSRange) throws -> Void
     let cite: (String, NSRange) throws -> Int?
+    let revise: (Int, String) throws -> Void
     @State private var showingFootnotes = true
     @State private var footnoteJump: WordFootnoteJump?
     @State private var citationRequest: CitationRequest?
@@ -273,7 +282,10 @@ private struct WordDocumentWindow: View {
                     if !content.footnotes.isEmpty {
                         Divider()
                         WordFootnotesPane(notes: content.footnotes, expanded: $showingFootnotes,
-                                          jump: footnoteJump) { number in
+                                          jump: footnoteJump, edit: { number in
+                            guard editor?.hasMarkedText() != true, let text = content.footnotes[number] else { return }
+                            citationRequest = .edit(number, text)
+                        }) { number in
                             let anchor = footnoteJump?.number == number ? footnoteJump?.anchor : nil
                             editor?.navigateToFootnote(number, in: content, preferred: anchor)
                         }
@@ -294,9 +306,15 @@ private struct WordDocumentWindow: View {
             }
         }
         .sheet(item: $citationRequest) { request in
-            WordCitationSheet { source in
-                if let number = try cite(source, request.range) {
-                    showFootnote(number, nil)
+            switch request {
+            case .insert(let range):
+                WordCitationSheet { source in
+                    if let number = try cite(source, range) { showFootnote(number, nil) }
+                }
+            case .edit(let number, let text):
+                WordCitationSheet(number: number, initial: text) { source in
+                    try revise(number, source)
+                    showFootnote(number, footnoteJump?.number == number ? footnoteJump?.anchor : nil)
                 }
             }
         }
@@ -319,14 +337,15 @@ private struct WordDocumentWindow: View {
         paragraphRequest = ParagraphRequest(range: range, initial: content.paragraphSettings(at: range.location), sample: sample)
     }
 
-    private struct CitationRequest: Identifiable {
-        let range: NSRange
-        var id: NSRange { range }
+    private enum CitationRequest: Identifiable, Hashable {
+        case insert(NSRange)
+        case edit(Int, String)
+        var id: Self { self }
     }
 
     private func requestCitation() {
         guard let editor, !editor.hasMarkedText() else { return }
-        citationRequest = CitationRequest(range: editor.selectedRange())
+        citationRequest = .insert(editor.selectedRange())
     }
 
     private func showFootnote(_ number: Int, _ anchor: NSRange?) {
@@ -357,6 +376,7 @@ private struct WordFootnotesPane: View {
     let notes: [Int: String]
     @Binding var expanded: Bool
     let jump: WordFootnoteJump?
+    let edit: (Int) -> Void
     let navigate: (Int) -> Void
 
     var body: some View {
@@ -375,28 +395,34 @@ private struct WordFootnotesPane: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(notes.keys.sorted(), id: \.self) { number in
-                                Button {
-                                    navigate(number)
-                                } label: {
-                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                        Text("\(number)")
-                                            .foregroundStyle(Color.accentColor)
-                                            .frame(minWidth: 18, alignment: .trailing)
-                                        Text(notes[number, default: ""])
-                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    Button {
+                                        navigate(number)
+                                    } label: {
+                                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                            Text("\(number)")
+                                                .foregroundStyle(Color.accentColor)
+                                                .frame(minWidth: 18, alignment: .trailing)
+                                            Text(notes[number, default: ""])
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                        }
+                                        .padding(.vertical, 2)
+                                        .contentShape(Rectangle())
                                     }
-                                    .padding(.vertical, 2)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .background(jump?.number == number ? Color.accentColor.opacity(0.12) : .clear,
-                                            in: RoundedRectangle(cornerRadius: 4))
-                                .help("返回正文脚注标记")
-                                .contextMenu {
-                                    Button("复制脚注正文") {
-                                        NSPasteboard.general.clearContents()
-                                        NSPasteboard.general.setString(notes[number, default: ""], forType: .string)
+                                    .buttonStyle(.plain)
+                                    .background(jump?.number == number ? Color.accentColor.opacity(0.12) : .clear,
+                                                in: RoundedRectangle(cornerRadius: 4))
+                                    .help("返回正文脚注标记")
+                                    .contextMenu {
+                                        Button("编辑脚注") { edit(number) }
+                                        Button("复制脚注正文") {
+                                            NSPasteboard.general.clearContents()
+                                            NSPasteboard.general.setString(notes[number, default: ""], forType: .string)
+                                        }
                                     }
+                                    Button("编辑") { edit(number) }
+                                        .controlSize(.small)
+                                        .accessibilityLabel("编辑脚注 \(number)")
                                 }
                                 .id(number)
                             }
@@ -423,13 +449,20 @@ private struct WordFootnotesPane: View {
 private struct WordCitationSheet: View {
     @Environment(\.dismiss) private var dismiss
     @FocusState private var focused: Bool
-    @State private var source = ""
+    @State private var source: String
     @State private var error: String?
-    let insert: (String) throws -> Void
+    let number: Int?
+    let submit: (String) throws -> Void
+
+    init(number: Int? = nil, initial: String = "", submit: @escaping (String) throws -> Void) {
+        self.number = number
+        _source = State(initialValue: initial)
+        self.submit = submit
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("插入引用脚注").font(.headline)
+            Text(number.map { "编辑脚注 \($0)" } ?? "插入引用脚注").font(.headline)
             TextField("出处（作者、书名或篇名、出版信息、页码）", text: $source, axis: .vertical)
                 .lineLimit(4...10)
                 .textFieldStyle(.roundedBorder)
@@ -438,9 +471,9 @@ private struct WordCitationSheet: View {
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("插入脚注") {
+                Button(number == nil ? "插入脚注" : "保存修改") {
                     do {
-                        try insert(source)
+                        try submit(source)
                         dismiss()
                     } catch {
                         self.error = error.localizedDescription

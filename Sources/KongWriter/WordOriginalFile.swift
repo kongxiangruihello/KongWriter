@@ -34,6 +34,8 @@ final class WordOriginalFile {
     private let document: XMLDocument
     private let entry: String
     private let stylesEntry: String?
+    private let footnotesEntry: String?
+    private let footnoteIDs: [Int: Int]
     private var spans: [WordEditableSpan]
     private let storage = NSMutableAttributedString(string: "")
     private(set) var baseline = SaveBaseline()
@@ -44,11 +46,14 @@ final class WordOriginalFile {
     var canSetParagraphDefaults: Bool { stylesEntry != nil }
     var hasChanges: Bool { spans.contains { $0.value != $0.original } }
 
-    init(bytes: Data, document: XMLDocument, entry: String, stylesEntry: String?, preview: WordPreviewDocument) {
+    init(bytes: Data, document: XMLDocument, entry: String, stylesEntry: String?,
+         footnotesEntry: String?, preview: WordPreviewDocument) {
         self.bytes = bytes
         self.document = document
         self.entry = entry
         self.stylesEntry = stylesEntry
+        self.footnotesEntry = footnotesEntry
+        footnoteIDs = preview.footnoteIDs
         spans = preview.editableSpans
         footnotes = preview.notes.mapValues { note in
             let plain = note.string as NSString
@@ -169,6 +174,27 @@ final class WordOriginalFile {
 
     func inheritBaseline(from original: WordOriginalFile) {
         baseline = original.baseline
+    }
+
+    func editingFootnote(_ number: Int, source: String) throws -> WordOriginalFile {
+        guard let path = footnotesEntry, let id = footnoteIDs[number] else { throw WordTransferError.malformed }
+        let archive = try Archive(data: encoded(), accessMode: .read)
+        guard let part = archive[path] else { throw WordTransferError.malformed }
+        let notes = try WordPackage.readXML(archive, entry: part)
+        let matches = DocxTransfer.wordChildren(notes.rootElement(), named: "footnote").filter {
+            DocxTransfer.attribute("id", of: $0).flatMap(Int.init) == id
+        }
+        guard matches.count == 1 else { throw WordTransferError.malformed }
+        let lines = try WordCitation.lines(source)
+        try WordCitation.update(matches[0], lines: lines)
+        let output = try WordPackage.rewrite(archive, replacing: [path: notes.xmlData])
+        guard let revised = try DocxTransfer.openOriginal(output).original,
+              revised.footnoteIDs[number] == id,
+              revised.footnotes[number] == lines.joined(separator: "\n") else {
+            throw WordTransferError.incompatible("无法完整保存这条脚注，已保留原文。")
+        }
+        revised.inheritBaseline(from: self)
+        return revised
     }
 
     func encoded(format: WordFormat? = nil, selection: NSRange = NSRange(location: 0, length: 0),
@@ -343,7 +369,7 @@ final class WordOriginalFile {
         run.detach()
     }
 
-    private static func write(_ value: String, to element: XMLElement) throws {
+    static func write(_ value: String, to element: XMLElement) throws {
         let prefix = element.prefix.flatMap { $0.isEmpty ? nil : $0 + ":" } ?? ""
         let namespace = DocxTransfer.wordNamespace
         func wordElement(_ name: String) -> XMLElement {

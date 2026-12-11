@@ -71,18 +71,35 @@ struct KongWriterLauncher {
             _ = NSApplication.shared
             let url = URL(fileURLWithPath: arguments[1])
             let document = try KongWriterWordDocument.open(url)
-            defer { document.close() }
             guard let text = document.verificationText(), let first = text.first else {
                 throw WordTransferError.malformed
             }
             try document.verifyEditorWindow()
-            let source = "某某：《引文出处》，第 29 页。\n版本说明。"
+            let source = "某某：《引文出处》，第 10 页。\n初版。"
             guard let number = try document.insertCitation(source, at: NSRange(location: 0, length: String(first).utf16.count)),
                   document.verificationFootnote(number) == source else {
                 throw WordTransferError.incompatible("编辑状态未显示刚插入的脚注正文。")
             }
             try document.verifyFootnoteNavigation(number)
-            guard let data = try document.verificationPreview(), let pdf = PDFDocument(data: data),
+            let body = document.verificationText()
+            try document.editFootnote(number, source: "某某：《引文出处》，第 20 页。")
+            guard document.verificationFootnote(number) == "某某：《引文出处》，第 20 页。" else {
+                throw WordTransferError.incompatible("首次修改脚注失败。")
+            }
+            try document.writeSafely(to: url, ofType: UTType.wordOpenXML.identifier, for: .saveOperation)
+            document.close()
+            let saved = try KongWriterWordDocument.open(url)
+            guard saved !== document, saved.verificationFootnote(number) == "某某：《引文出处》，第 20 页。" else {
+                throw WordTransferError.incompatible("未能重新读取修改后的脚注。")
+            }
+            defer { saved.close() }
+            let revision = "某某：《引文出处》，第 29 页。\n版本说明。"
+            try saved.editFootnote(number, source: revision)
+            guard saved.verificationFootnote(number) == revision, saved.verificationText() == body else {
+                throw WordTransferError.incompatible("重新打开后修改脚注失败。")
+            }
+            try saved.verifyFootnoteNavigation(number)
+            guard let data = try saved.verificationPreview(), let pdf = PDFDocument(data: data),
                   let firstPage = pdf.page(at: 0), firstPage.string?.contains("版本说明") == true,
                   pdf.findString("29", withOptions: []).contains(where: { selection in
                       selection.pages.first == firstPage &&
@@ -90,7 +107,7 @@ struct KongWriterLauncher {
                   }) else {
                 throw WordTransferError.incompatible("新脚注未显示在引用页的页底。")
             }
-            try document.writeSafely(to: url, ofType: UTType.wordOpenXML.identifier, for: .saveOperation)
+            try saved.writeSafely(to: url, ofType: UTType.wordOpenXML.identifier, for: .saveOperation)
             let reopened = try DocxTransfer.read(url)
             guard reopened.notes.contains(where: { $0.text.contains("引文出处") && $0.text.contains("版本说明") }) else {
                 throw WordTransferError.incompatible("新脚注未能重新读取。")
