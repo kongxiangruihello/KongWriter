@@ -14,7 +14,9 @@ struct SourceEditor: View {
     @State private var editor: NSTextView?
     @State private var preview: [SourcePreviewBlock] = []
     @State private var showPreview = false
-    @State private var immersive = false
+    @StateObject private var writing = ImmersiveWriting()
+    @AppStorage("markdownFocusParagraph") private var focusParagraph = false
+    private var immersive: Bool { writing.active }
     @State private var showTags = false
     @State private var trackedURL: URL?
     @State private var originalChanged = false
@@ -35,7 +37,7 @@ struct SourceEditor: View {
             if originalChanged { conflictNotice }
             HSplitView {
                 SourceTextView(text: $document.text, view: $editor, pointSize: CGFloat(pointSize.wrappedValue),
-                               markdown: kind == .markdown, immersive: immersive, toggleFocus: toggleFocus,
+                               markdown: kind == .markdown, immersive: immersive, focusParagraph: focusParagraph, toggleFocus: toggleFocus,
                                initialCaret: fileURL.flatMap { workspace.entry(for: $0)?.caret } ?? (fileURL == nil && kind == .html ? MarkupTools.bodyStart(in: document.text) : nil),
                                selectionChanged: { caret in
                                    if let fileURL { workspace.remember(fileURL, chapter: nil, caret: caret) }
@@ -48,11 +50,7 @@ struct SourceEditor: View {
             }
             .overlay(alignment: .topTrailing) {
                 if immersive {
-                    Button(action: toggleFocus) {
-                        Image(systemName: "arrow.down.right.and.arrow.up.left")
-                            .padding(7).background(.regularMaterial, in: Circle())
-                    }.buttonStyle(.plain).padding(12).help("退出沉浸写作（Esc 或 ⌘D）")
-                        .accessibilityLabel("退出沉浸写作")
+                    ImmersiveWritingControls(focusParagraph: $focusParagraph, exit: toggleFocus)
                 }
             }
             if !immersive { Divider() }
@@ -115,9 +113,8 @@ struct SourceEditor: View {
     }
 
     private func toggleFocus() {
-        guard kind == .markdown, editor?.hasMarkedText() != true else { return }
-        immersive.toggle()
-        if let editor { editor.window?.makeFirstResponder(editor) }
+        guard kind == .markdown, let md = editor as? MarkdownTextView else { return }
+        writing.toggle(md)
     }
 
     private struct PreviewRequest: Hashable {
@@ -166,7 +163,7 @@ struct SourceEditor: View {
             }
             if kind == .html { previewButton }
             if kind == .markdown {
-                tool("沉浸写作（⌘D）", symbol: "arrow.up.left.and.arrow.down.right", action: toggleFocus)
+                tool("沉浸式写作（⌘D）", symbol: "arrow.up.left.and.arrow.down.right", action: toggleFocus)
             }
             moreMenu(hidden: optionalCommands.dropFirst(visibleCount))
         }
@@ -201,6 +198,9 @@ struct SourceEditor: View {
                 Divider()
             }
             if kind == .markdown {
+                Button("沉浸式写作（⌘D）", action: toggleFocus)
+                Toggle("沉浸式写作时聚焦当前段落", isOn: $focusParagraph)
+                Divider()
                 Button("文章大纲…") { showOutline = true }
                 paragraphMenu
             }
@@ -292,7 +292,7 @@ struct SourceEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("\(kind.title) 语法参考").font(.headline)
             if kind == .markdown {
-                Text("⌘B 粗体　⌘I 斜体　⌘K 链接　⇧⌘C 行内代码\n⌘1–6 标题　⌘0 正文　⇧⌘J 引用\n⇧⌘U 无序列表　⇧⌘O 有序列表　⇧⌘T 任务\n⌘D 沉浸写作　Esc 退出沉浸写作")
+                Text("⌘B 粗体　⌘I 斜体　⌘K 链接　⇧⌘C 行内代码\n⌘1–6 标题　⌘0 正文　⇧⌘J 引用\n⇧⌘U 无序列表　⇧⌘O 有序列表　⇧⌘T 任务\n⌘D 沉浸式写作　Esc 退出沉浸式写作\n移到右上角可切换段落聚焦或退出全屏写作")
                     .lineSpacing(5)
                 Divider()
             }
@@ -494,6 +494,7 @@ private struct SourceTextView: NSViewRepresentable {
     let pointSize: CGFloat
     let markdown: Bool
     let immersive: Bool
+    let focusParagraph: Bool
     let toggleFocus: () -> Void
     let initialCaret: Int?
     let selectionChanged: (Int) -> Void
@@ -531,7 +532,7 @@ private struct SourceTextView: NSViewRepresentable {
         scroll.documentView = editor
         if let md = editor as? MarkdownTextView {
             md.toggleFocus = toggleFocus
-            md.presentation.configure(md, size: pointSize, immersive: immersive)
+            md.presentation.configure(md, size: pointSize, immersive: immersive, focusParagraph: focusParagraph)
         }
         let output = $view
         Task { @MainActor in
@@ -553,7 +554,7 @@ private struct SourceTextView: NSViewRepresentable {
         guard let editor = scroll.documentView as? NSTextView, !editor.hasMarkedText() else { return }
         if let md = editor as? MarkdownTextView {
             md.toggleFocus = toggleFocus
-            md.presentation.configure(md, size: pointSize, immersive: immersive)
+            md.presentation.configure(md, size: pointSize, immersive: immersive, focusParagraph: focusParagraph)
         } else if editor.font?.pointSize != pointSize {
             editor.font = .monospacedSystemFont(ofSize: pointSize, weight: .regular)
         }
@@ -562,7 +563,7 @@ private struct SourceTextView: NSViewRepresentable {
         editor.string = text
         editor.setSelectedRange(NSRange(location: min(old, text.utf16.count), length: 0))
         if let md = editor as? MarkdownTextView {
-            md.presentation.configure(md, size: pointSize, immersive: immersive, reset: true)
+            md.presentation.configure(md, size: pointSize, immersive: immersive, focusParagraph: focusParagraph, reset: true)
         }
     }
 

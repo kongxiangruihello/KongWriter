@@ -34,10 +34,11 @@ final class MarkdownPresentation {
         }
     }
 
-    func configure(_ view: MarkdownTextView, size: CGFloat, immersive: Bool, reset: Bool = false) {
-        guard reset || size != self.size || focused != immersive else { return }
+    func configure(_ view: MarkdownTextView, size: CGFloat, immersive: Bool, focusParagraph: Bool = false, reset: Bool = false) {
+        let dimOthers = immersive && focusParagraph
+        guard reset || size != self.size || view.immersive != immersive || focused != dimOthers else { return }
         self.size = size
-        focused = immersive
+        focused = dimOthers
         view.immersive = immersive
         view.updateMargins()
         full = true
