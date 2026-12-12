@@ -94,7 +94,7 @@ final class MarkdownTextView: WordDropTextView {
             case "b": applyMarkdown(.bold)
             case "i": applyMarkdown(.italic)
             case "k": applyMarkdown(.link)
-            case "d": toggleFocus?()
+            case "d": if !event.isARepeat { toggleFocus?() }
             case "0", "1", "2", "3", "4", "5", "6": applyMarkdown(.heading(Int(key) ?? 0))
             default: return false
             }
@@ -135,6 +135,17 @@ final class MarkdownTextView: WordDropTextView {
 // other document types and unhandled keys on the standard responder chain.
 @MainActor
 final class SourceDocumentNSWindow: NSWindow {
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, event.keyCode == 53, attachedSheet == nil,
+           event.modifierFlags.intersection([.command, .option, .shift, .control]).isEmpty,
+           let editor = firstResponder as? MarkdownTextView, editor.immersive,
+           !editor.hasMarkedText(), editor.enclosingScrollView?.isFindBarVisible != true {
+            if !event.isARepeat { editor.cancelOperation(nil) }
+            return
+        }
+        super.sendEvent(event)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if attachedSheet == nil, let editor = firstResponder as? MarkdownTextView,
            editor.handleMarkdownKey(event) { return true }

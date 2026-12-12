@@ -179,6 +179,7 @@ final class KongWriterSourceDocument: NSDocument {
         }
         let window = SourceDocumentNSWindow(contentViewController: NSHostingController(rootView: view))
         window.styleMask.insert([.titled, .closable, .miniaturizable, .resizable])
+        if model.kind == .markdown { window.collectionBehavior.insert(.fullScreenPrimary) }
         window.setContentSize(NSSize(width: 880, height: 580))
         window.minSize = NSSize(width: 420, height: 420)
         window.center()

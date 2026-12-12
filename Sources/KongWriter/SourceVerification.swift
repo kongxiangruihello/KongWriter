@@ -84,12 +84,17 @@ enum SourceVerification {
         }
         view.presentation.configure(view, size: 16, immersive: true)
         let last = ns.range(of: "末段").location
+        guard view.immersive, view.textContainerInset.width >= 100,
+              storage.attribute(.foregroundColor, at: last, effectiveRange: nil) as? NSColor == NSColor.textColor else {
+            throw WordTransferError.incompatible("沉浸式写作默认应清晰显示全文。")
+        }
+        view.presentation.configure(view, size: 16, immersive: true, focusParagraph: true)
         let dimmed = storage.attribute(.foregroundColor, at: last, effectiveRange: nil) as? NSColor
         view.setSelectedRange(NSRange(location: last, length: 0))
         view.presentation.refresh(view)
         guard view.immersive, view.textContainerInset.width >= 100,
               dimmed != storage.attribute(.foregroundColor, at: last, effectiveRange: nil) as? NSColor,
-              view.string == source else { throw WordTransferError.incompatible("沉浸写作段落聚焦错误。") }
+              view.string == source else { throw WordTransferError.incompatible("沉浸式写作段落聚焦错误。") }
         view.presentation.configure(view, size: 16, immersive: false)
         view.setSelectedRange(selected)
         view.applyMarkdown(.bold)
@@ -191,6 +196,7 @@ enum SourceWindowVerification {
                 results.append("open-" + openedKind.rawValue)
                 let editor = try opened.verificationEditor()
                 let before = editor.string
+                let originalFrame = editor.window?.frame
                 if kind == .markdown {
                     guard let md = editor as? MarkdownTextView, let window = md.window,
                           window.makeFirstResponder(md) else { throw CocoaError(.fileReadUnknown) }
@@ -208,10 +214,12 @@ enum SourceWindowVerification {
                     try await Task.sleep(for: .milliseconds(80))
                     guard md.string.hasPrefix("**Kong**") else { throw CocoaError(.fileWriteUnknown) }
                     try command("b", code: 11)
+                    let originalSelection = md.selectedRange()
                     try command("d", code: 2)
-                    try await Task.sleep(for: .milliseconds(120))
-                    guard md.immersive, md.string == before, try opened.verificationEditor() === md else {
-                        throw WordTransferError.incompatible("进入沉浸写作后编辑状态未保留。")
+                    try await waitForScreen(window, full: true)
+                    guard md.immersive, md.string == before, md.selectedRange() == originalSelection,
+                          try opened.verificationEditor() === md else {
+                        throw WordTransferError.incompatible("进入沉浸式写作后编辑状态未保留。")
                     }
                 }
                 let caret = min(4, before.utf16.count)
@@ -225,10 +233,20 @@ enum SourceWindowVerification {
                     try await Task.sleep(for: .milliseconds(100))
                 }
                 guard try String(contentsOf: url, encoding: .utf8) == expected else { throw CocoaError(.fileWriteUnknown) }
-                if let md = editor as? MarkdownTextView {
-                    md.cancelOperation(nil)
-                    try await Task.sleep(for: .milliseconds(100))
-                    guard !md.immersive, md.string == expected else { throw CocoaError(.fileWriteUnknown) }
+                if let md = editor as? MarkdownTextView, let window = md.window, let originalFrame {
+                    let selection = md.selectedRange()
+                    guard let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                                        timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                        characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                                                        isARepeat: false, keyCode: 53) else { throw CocoaError(.fileReadUnknown) }
+                    window.sendEvent(escape)
+                    try await waitForScreen(window, full: false)
+                    guard !md.immersive, md.string == expected, md.selectedRange() == selection,
+                          abs(window.frame.width - originalFrame.width) < 2,
+                          abs(window.frame.height - originalFrame.height) < 2 else {
+                        throw WordTransferError.incompatible("退出沉浸式写作后窗口大小或选区未恢复。")
+                    }
+                    log("Immersive writing entered full screen, autosaved, and restored the window and selection on Escape.")
                 }
                 editor.setSelectedRange(NSRange(location: caret, length: 0))
                 WriterWorkspace.shared.persist()
@@ -244,6 +262,17 @@ enum SourceWindowVerification {
             try Data(results.joined(separator: "\n").utf8).write(to: receipt, options: .atomic)
         } catch {
             try? Data(error.localizedDescription.utf8).write(to: receipt, options: .atomic)
+        }
+    }
+
+    private static func waitForScreen(_ window: NSWindow, full: Bool) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while window.styleMask.contains(.fullScreen) != full && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try await Task.sleep(for: .milliseconds(900))
+        guard window.styleMask.contains(.fullScreen) == full else {
+            throw WordTransferError.incompatible(full ? "未能进入全屏写作。" : "未能退出全屏写作。")
         }
     }
 
