@@ -137,7 +137,13 @@ final class MarkdownPresentation {
         if boundary || previous != nil {
             attributes[.font] = NSFont.monospacedSystemFont(ofSize: size * 0.94, weight: .regular)
             attributes[.backgroundColor] = NSColor.quaternaryLabelColor.withAlphaComponent(0.09)
-            if boundary { attributes[.foregroundColor] = dim ? ink : NSColor.secondaryLabelColor }
+            if boundary {
+                attributes[.foregroundColor] = dim ? ink : NSColor.secondaryLabelColor
+                if !NSLocationInRange(selection.location, range) && NSMaxRange(range) != selection.location {
+                    attributes[.foregroundColor] = NSColor.clear
+                    attributes[.font] = NSFont.systemFont(ofSize: 3)
+                }
+            }
             storage.setAttributes(attributes, range: range)
             return fence
         }
@@ -151,6 +157,14 @@ final class MarkdownPresentation {
             } else {
                 storage.addAttributes([.foregroundColor: NSColor.clear, .font: NSFont.systemFont(ofSize: 0.1)], range: marker)
             }
+        }
+        if count >= 3, let first = content.first, "-*_".contains(first),
+           content.allSatisfy({ $0 == first }) {
+            attributes[.foregroundColor] = dim ? ink : NSColor.separatorColor
+            attributes[.kern] = size * 0.65
+            attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+            storage.setAttributes(attributes, range: range)
+            return nil
         }
         let level = content.prefix { $0 == "#" }.count
         var prefix = 0
@@ -200,6 +214,11 @@ final class MarkdownPresentation {
                 storage.addAttributes([.foregroundColor: accent, .underlineStyle: NSUnderlineStyle.single.rawValue], range: inside)
             } else {
                 let symbol = (body as NSString).substring(with: match.range(at: 6))
+                if symbol.first == "_", let span = Range(match.range, in: body),
+                   span.lowerBound > body.startIndex, span.upperBound < body.endIndex,
+                   body[body.index(before: span.lowerBound)].isLetter, body[span.upperBound].isLetter {
+                    continue
+                }
                 if symbol == "~~" {
                     storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: inside)
                 } else {

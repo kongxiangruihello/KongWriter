@@ -191,6 +191,29 @@ enum SourceWindowVerification {
                 results.append("open-" + openedKind.rawValue)
                 let editor = try opened.verificationEditor()
                 let before = editor.string
+                if kind == .markdown {
+                    guard let md = editor as? MarkdownTextView, let window = md.window,
+                          window.makeFirstResponder(md) else { throw CocoaError(.fileReadUnknown) }
+                    func command(_ key: String, code: UInt16) throws {
+                        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                                          timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                          characters: key, charactersIgnoringModifiers: key,
+                                                          isARepeat: false, keyCode: code),
+                              window.performKeyEquivalent(with: event) else {
+                            throw WordTransferError.incompatible("快捷键未送达 Markdown 编辑区。")
+                        }
+                    }
+                    md.setSelectedRange(NSRange(location: 0, length: 4))
+                    try command("b", code: 11)
+                    try await Task.sleep(for: .milliseconds(80))
+                    guard md.string.hasPrefix("**Kong**") else { throw CocoaError(.fileWriteUnknown) }
+                    try command("b", code: 11)
+                    try command("d", code: 2)
+                    try await Task.sleep(for: .milliseconds(120))
+                    guard md.immersive, md.string == before, try opened.verificationEditor() === md else {
+                        throw WordTransferError.incompatible("进入沉浸写作后编辑状态未保留。")
+                    }
+                }
                 let caret = min(4, before.utf16.count)
                 editor.setSelectedRange(NSRange(location: caret, length: 0))
                 editor.insertText("续写𠮷", replacementRange: editor.selectedRange())
@@ -202,6 +225,11 @@ enum SourceWindowVerification {
                     try await Task.sleep(for: .milliseconds(100))
                 }
                 guard try String(contentsOf: url, encoding: .utf8) == expected else { throw CocoaError(.fileWriteUnknown) }
+                if let md = editor as? MarkdownTextView {
+                    md.cancelOperation(nil)
+                    try await Task.sleep(for: .milliseconds(100))
+                    guard !md.immersive, md.string == expected else { throw CocoaError(.fileWriteUnknown) }
+                }
                 editor.setSelectedRange(NSRange(location: caret, length: 0))
                 WriterWorkspace.shared.persist()
                 opened.close()

@@ -83,10 +83,10 @@ final class MarkdownTextView: WordDropTextView {
     @objc func toggleWriterBold(_ sender: Any?) { applyMarkdown(.bold) }
     @objc func toggleWriterItalic(_ sender: Any?) { applyMarkdown(.italic) }
 
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    func handleMarkdownKey(_ event: NSEvent) -> Bool {
         guard window?.firstResponder === self, !hasMarkedText(),
               let key = event.charactersIgnoringModifiers?.lowercased() else {
-            return super.performKeyEquivalent(with: event)
+            return false
         }
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if flags == .command {
@@ -96,7 +96,7 @@ final class MarkdownTextView: WordDropTextView {
             case "k": applyMarkdown(.link)
             case "d": toggleFocus?()
             case "0", "1", "2", "3", "4", "5", "6": applyMarkdown(.heading(Int(key) ?? 0))
-            default: return super.performKeyEquivalent(with: event)
+            default: return false
             }
             return true
         }
@@ -107,11 +107,11 @@ final class MarkdownTextView: WordDropTextView {
             case "o": applyMarkdown(.ordered)
             case "t": applyMarkdown(.task)
             case "j": applyMarkdown(.quote)
-            default: return super.performKeyEquivalent(with: event)
+            default: return false
             }
             return true
         }
-        return super.performKeyEquivalent(with: event)
+        return false
     }
 
     override func cancelOperation(_ sender: Any?) {
@@ -128,5 +128,16 @@ final class MarkdownTextView: WordDropTextView {
         let inset = NSSize(width: max(20, (bounds.width - (immersive ? 680 : 840)) / 2),
                            height: immersive ? 52 : 20)
         if textContainerInset != inset { textContainerInset = inset }
+    }
+}
+
+// Dispatch before SwiftUI menus claim e.g. ⌘B. Leave sheets, search fields,
+// other document types and unhandled keys on the standard responder chain.
+@MainActor
+final class SourceDocumentNSWindow: NSWindow {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if attachedSheet == nil, let editor = firstResponder as? MarkdownTextView,
+           editor.handleMarkdownKey(event) { return true }
+        return super.performKeyEquivalent(with: event)
     }
 }

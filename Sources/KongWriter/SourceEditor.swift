@@ -55,9 +55,10 @@ struct SourceEditor: View {
                         .accessibilityLabel("退出沉浸写作")
                 }
             }
+            if !immersive { Divider() }
+            // Keep the autosave task mounted and surface save failures even in focus mode.
+            WritingSaveStatus(editor: editor, url: fileURL, copy: saveCopy, quiet: immersive)
             if !immersive {
-                Divider()
-                WritingSaveStatus(editor: editor, url: fileURL, copy: saveCopy)
                 HStack {
                     Text("\(kind.title) · .\(kind.suffix)")
                     if let fileURL {
@@ -533,8 +534,17 @@ private struct SourceTextView: NSViewRepresentable {
             md.presentation.configure(md, size: pointSize, immersive: immersive)
         }
         let output = $view
-        Task { @MainActor in output.wrappedValue = editor }
+        Task { @MainActor in
+            output.wrappedValue = editor
+            if markdown, let window = editor.window, !(window.firstResponder is NSTextView) {
+                window.makeFirstResponder(editor)
+            }
+        }
         return scroll
+    }
+
+    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+        if let md = scroll.documentView as? MarkdownTextView { md.toggleFocus = nil }
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
