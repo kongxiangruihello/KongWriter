@@ -14,6 +14,8 @@ struct SourceEditor: View {
     @State private var editor: NSTextView?
     @State private var preview: [SourcePreviewBlock] = []
     @State private var showPreview = false
+    @State private var immersive = false
+    @State private var showTags = false
     @State private var trackedURL: URL?
     @State private var originalChanged = false
     @State private var failure = ""
@@ -29,32 +31,52 @@ struct SourceEditor: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            sourceToolbar
+            if !immersive { sourceToolbar }
             if originalChanged { conflictNotice }
             HSplitView {
                 SourceTextView(text: $document.text, view: $editor, pointSize: CGFloat(pointSize.wrappedValue),
+                               markdown: kind == .markdown, immersive: immersive, toggleFocus: toggleFocus,
                                initialCaret: fileURL.flatMap { workspace.entry(for: $0)?.caret } ?? (fileURL == nil && kind == .html ? MarkupTools.bodyStart(in: document.text) : nil),
                                selectionChanged: { caret in
                                    if let fileURL { workspace.remember(fileURL, chapter: nil, caret: caret) }
                                })
                     .frame(minWidth: 220, maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityLabel("\(kind.title) 源码")
-                if showPreview && kind != .plain {
+                    .accessibilityLabel(kind == .markdown ? "Markdown 正文" : "\(kind.title) 源码")
+                if showPreview && kind == .html {
                     SourcePreviewPane(blocks: preview).frame(minWidth: 162, maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            Divider()
-            WritingSaveStatus(editor: editor, url: fileURL, copy: saveCopy)
-            HStack {
-                Text("\(kind.title) · .\(kind.suffix)")
-                Spacer()
-                Text("\(document.text.count) 字符").monospacedDigit()
-            }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 14).padding(.vertical, 6)
+            .overlay(alignment: .topTrailing) {
+                if immersive {
+                    Button(action: toggleFocus) {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            .padding(7).background(.regularMaterial, in: Circle())
+                    }.buttonStyle(.plain).padding(12).help("退出沉浸写作（Esc 或 ⌘D）")
+                        .accessibilityLabel("退出沉浸写作")
+                }
+            }
+            if !immersive { Divider() }
+            // Keep the autosave task mounted and surface save failures even in focus mode.
+            WritingSaveStatus(editor: editor, url: fileURL, copy: saveCopy, quiet: immersive)
+            if !immersive {
+                HStack {
+                    Text("\(kind.title) · .\(kind.suffix)")
+                    if let fileURL {
+                        let tags = workspace.entry(for: fileURL)?.tagNames ?? []
+                        Button { showTags = true } label: {
+                            Label(tags.isEmpty ? "标签" : tags.joined(separator: " · "), systemImage: "tag")
+                                .lineLimit(1)
+                        }.buttonStyle(.plain).help("编辑标签…")
+                    }
+                    Spacer()
+                    Text("\(document.text.count) 字符").monospacedDigit()
+                }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 14).padding(.vertical, 6)
+            }
         }
         .frame(minWidth: 400, minHeight: 380)
         .onAppear {
             track(fileURL)
-            showPreview = kind != .plain
+            showPreview = kind == .html
         }
         .onChange(of: document.text) { old, _ in
             if let fileURL { workspace.edited(fileURL, chapterName: kind.title, historyID: sessionID) }
@@ -73,7 +95,7 @@ struct SourceEditor: View {
         .onChange(of: phase) { if phase == .active { inspectOriginal() } }
         .onDisappear { if historyTask != nil { historyTask?.cancel(); record(document) }; workspace.persist(); if let trackedURL { workspace.closed(trackedURL) } }
         .task(id: PreviewRequest(text: document.text, enabled: showPreview)) {
-            guard showPreview, kind != .plain else { return }
+            guard showPreview, kind == .html else { return }
             do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
             let source = document.text
             let format = kind
@@ -88,7 +110,14 @@ struct SourceEditor: View {
         .sheet(item: $pasteReview) { review in
             PlainTextPasteSheet(text: review.text, allowLineJoining: kind != .html) { applyPaste($0, review: review) }
         }
+        .sheet(isPresented: $showTags) { if let fileURL { FileTagSheet(url: fileURL) } }
         .sheet(isPresented: $showSyntax) { syntaxReference }
+    }
+
+    private func toggleFocus() {
+        guard kind == .markdown, editor?.hasMarkedText() != true else { return }
+        immersive.toggle()
+        if let editor { editor.window?.makeFirstResponder(editor) }
     }
 
     private struct PreviewRequest: Hashable {
@@ -135,7 +164,10 @@ struct SourceEditor: View {
             ForEach(formatCommands.filter(visible.contains), id: \.self) { command in
                 toolbarCommand(command, inMenu: false)
             }
-            if kind != .plain { previewButton }
+            if kind == .html { previewButton }
+            if kind == .markdown {
+                tool("沉浸写作（⌘D）", symbol: "arrow.up.left.and.arrow.down.right", action: toggleFocus)
+            }
             moreMenu(hidden: optionalCommands.dropFirst(visibleCount))
         }
     }
@@ -176,7 +208,7 @@ struct SourceEditor: View {
                 Button("整理粘贴…", action: preparePaste)
                 Button("导出 PDF…") { exportSource(.pdf) }
                 Button("导出 Word…") { exportSource(.word) }
-                Button("语法参考…") { showSyntax = true }
+                Button(kind == .markdown ? "快捷键与语法参考…" : "语法参考…") { showSyntax = true }
                 Divider()
             }
             Button("另存副本…", action: saveCopy)
@@ -210,6 +242,7 @@ struct SourceEditor: View {
 
     private var headingMenu: some View {
         Menu("标题") {
+            if kind == .markdown { Button("正文（⌘0）") { insertMarkup(.heading(0)) } }
             ForEach(1...6, id: \.self) { level in
                 Button("标题 \(level)") { insertMarkup(.heading(level)) }
             }
@@ -258,6 +291,11 @@ struct SourceEditor: View {
     private var syntaxReference: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("\(kind.title) 语法参考").font(.headline)
+            if kind == .markdown {
+                Text("⌘B 粗体　⌘I 斜体　⌘K 链接　⇧⌘C 行内代码\n⌘1–6 标题　⌘0 正文　⇧⌘J 引用\n⇧⌘U 无序列表　⇧⌘O 有序列表　⇧⌘T 任务\n⌘D 沉浸写作　Esc 退出沉浸写作")
+                    .lineSpacing(5)
+                Divider()
+            }
             Text(verbatim: MarkupTools.syntaxExample(for: kind))
                 .font(.system(.body, design: .monospaced)).textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -391,6 +429,7 @@ struct SourceEditor: View {
     }
 
     private func insertMarkup(_ command: MarkupTools.Command) {
+        if let editor = editor as? MarkdownTextView { editor.applyMarkdown(command); return }
         guard let editor, !editor.hasMarkedText(),
               let edit = MarkupTools.edit(command, kind: kind, source: editor.string,
                                           selection: editor.selectedRange()) else { return }
@@ -453,6 +492,9 @@ private struct SourceTextView: NSViewRepresentable {
     @Binding var text: String
     @Binding var view: NSTextView?
     let pointSize: CGFloat
+    let markdown: Bool
+    let immersive: Bool
+    let toggleFocus: () -> Void
     let initialCaret: Int?
     let selectionChanged: (Int) -> Void
 
@@ -462,7 +504,8 @@ private struct SourceTextView: NSViewRepresentable {
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
-        let editor = WordDropTextView(usingTextLayoutManager: true)
+        let editor: WordDropTextView = markdown ? MarkdownTextView(usingTextLayoutManager: true)
+            : WordDropTextView(usingTextLayoutManager: true)
         editor.registerForDraggedTypes([.fileURL])
         editor.isRichText = false
         editor.importsGraphics = false
@@ -486,34 +529,60 @@ private struct SourceTextView: NSViewRepresentable {
         }
         editor.delegate = context.coordinator
         scroll.documentView = editor
+        if let md = editor as? MarkdownTextView {
+            md.toggleFocus = toggleFocus
+            md.presentation.configure(md, size: pointSize, immersive: immersive)
+        }
         let output = $view
-        Task { @MainActor in output.wrappedValue = editor }
+        Task { @MainActor in
+            output.wrappedValue = editor
+            if markdown, let window = editor.window, !(window.firstResponder is NSTextView) {
+                window.makeFirstResponder(editor)
+            }
+        }
         return scroll
+    }
+
+    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+        if let md = scroll.documentView as? MarkdownTextView { md.toggleFocus = nil }
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.text = $text
         context.coordinator.selectionChanged = selectionChanged
         guard let editor = scroll.documentView as? NSTextView, !editor.hasMarkedText() else { return }
-        if editor.font?.pointSize != pointSize {
+        if let md = editor as? MarkdownTextView {
+            md.toggleFocus = toggleFocus
+            md.presentation.configure(md, size: pointSize, immersive: immersive)
+        } else if editor.font?.pointSize != pointSize {
             editor.font = .monospacedSystemFont(ofSize: pointSize, weight: .regular)
         }
         guard editor.string != text else { return }
         let old = editor.selectedRange().location
         editor.string = text
         editor.setSelectedRange(NSRange(location: min(old, text.utf16.count), length: 0))
+        if let md = editor as? MarkdownTextView {
+            md.presentation.configure(md, size: pointSize, immersive: immersive, reset: true)
+        }
     }
 
     @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
         var selectionChanged: ((Int) -> Void)?
         func textViewDidChangeSelection(_ notification: Notification) {
             guard let editor = notification.object as? NSTextView, editor.selectedRange().location != NSNotFound else { return }
+            if let md = editor as? MarkdownTextView { md.presentation.schedule(md) }
             selectionChanged?(editor.selectedRange().location)
         }
         var text: Binding<String>
         init(_ text: Binding<String>) { self.text = text }
 
+        func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
+            (textView as? MarkdownTextView)?.presentation.willEdit(range, replacement: replacementString)
+            return true
+        }
+
         func textDidChange(_ notification: Notification) {
+            if let md = notification.object as? MarkdownTextView { md.presentation.schedule(md, changed: true) }
             guard let editor = notification.object as? NSTextView, !editor.hasMarkedText(),
                   text.wrappedValue != editor.string else { return }
             text.wrappedValue = editor.string

@@ -118,14 +118,17 @@ struct WritingSaveStatus: View {
     let editor: NSTextView?
     let url: URL?
     let copy: () -> Void
+    var quiet = false
     @State private var status = ""
     @State private var failed = false
 
     var body: some View {
         HStack {
-            Text(status).foregroundStyle(failed ? Color.red : Color.secondary)
-            if failed { Button("另存副本…", action: copy) }
-            Spacer()
+            if !quiet || failed {
+                Text(status).foregroundStyle(failed ? Color.red : Color.secondary)
+                if failed { Button("另存副本…", action: copy) }
+                Spacer()
+            }
         }.font(.caption).padding(.horizontal, 14)
         .task(id: url) {
             failed = false
