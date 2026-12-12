@@ -24,6 +24,7 @@ enum WorkspaceVerification {
         guard let saved = reopened.entry(for: url), saved.favorite, saved.opened != nil,
               saved.edited != nil, saved.chapterName == "第二章", saved.chapter == chapter, saved.caret == 8 else { throw CocoaError(.fileReadCorruptFile) }
         reopened.organize([saved.id], group: "书稿")
+        reopened.setTags(" 课程，論語、课程, Draft; draft ", for: saved.id)
         let moved = root.appendingPathComponent("移動後.kongwriter")
         try Data().write(to: moved)
         reopened.replaceMissing(saved.id, with: moved)
@@ -34,6 +35,16 @@ enum WorkspaceVerification {
         guard reopened.entry(for: moved)?.favorite == true, reopened.entry(for: moved)?.opened == nil else {
             throw CocoaError(.fileReadCorruptFile)
         }
+        reopened.removeFavorites([moved.standardizedFileURL.resolvingSymlinksInPath()])
+        let tagged = WriterWorkspace(defaults: defaults)
+        guard let entry = tagged.entry(for: moved), entry.tagNames == ["课程", "論語", "Draft"],
+              !entry.favorite, entry.opened == nil, tagged.allTags.count == 3,
+              HomeLocation.tag("课程").entries(tagged.entries, matching: "論語") == [entry],
+              HomeLocation.tag("其他").entries(tagged.entries, matching: "").isEmpty else {
+            throw WordTransferError.incompatible("文稿标签保存、重新定位或筛选失败。")
+        }
+        tagged.setTags("", for: moved)
+        guard tagged.allTags.isEmpty else { throw CocoaError(.fileWriteUnknown) }
         let notes = root.appendingPathComponent("讲稿笔记.md")
         let outline = root.appendingPathComponent("讲稿提纲.txt")
         let entries = [

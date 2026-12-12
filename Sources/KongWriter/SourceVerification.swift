@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import PDFKit
 
@@ -54,7 +55,52 @@ enum SourceVerification {
         }
         try verifyPlainTextTools()
         try verifyMarkupTools()
+        try verifyLiveMarkdown()
         print("Source format encoding, safe markup preview and headings passed.")
+    }
+
+    @MainActor
+    private static func verifyLiveMarkdown() throws {
+        let source = "# 論語\r\n**經學𠮷** *修己* [出處](https://example.org)\n~~~\n# 原樣\n~~~\n末段"
+        let ns = source as NSString
+        let view = MarkdownTextView(usingTextLayoutManager: true)
+        view.isRichText = false
+        view.frame = NSRect(x: 0, y: 0, width: 1000, height: 600)
+        view.string = source
+        let selected = ns.range(of: "經學𠮷")
+        view.setSelectedRange(selected)
+        view.presentation.configure(view, size: 16, immersive: false)
+        guard let storage = view.textStorage else { throw CocoaError(.fileReadUnknown) }
+        func size(_ token: String) -> CGFloat {
+            (storage.attribute(.font, at: ns.range(of: token).location, effectiveRange: nil) as? NSFont)?.pointSize ?? -1
+        }
+        guard view.string.utf8.elementsEqual(source.utf8), view.selectedRange() == selected,
+              size("論語") > 16, size("#") < 1, size("**") < 1, size("https") < 1,
+              size("# 原樣") > 10, size("末段") == 16,
+              storage.attribute(.obliqueness, at: ns.range(of: "修己").location, effectiveRange: nil) != nil,
+              let bold = storage.attribute(.font, at: selected.location, effectiveRange: nil) as? NSFont,
+              NSFontManager.shared.traits(of: bold).contains(.boldFontMask) else {
+            throw WordTransferError.incompatible("Markdown 原位排版或选区有误。")
+        }
+        view.presentation.configure(view, size: 16, immersive: true)
+        let last = ns.range(of: "末段").location
+        let dimmed = storage.attribute(.foregroundColor, at: last, effectiveRange: nil) as? NSColor
+        view.setSelectedRange(NSRange(location: last, length: 0))
+        view.presentation.refresh(view)
+        guard view.immersive, view.textContainerInset.width >= 100,
+              dimmed != storage.attribute(.foregroundColor, at: last, effectiveRange: nil) as? NSColor,
+              view.string == source else { throw WordTransferError.incompatible("沉浸写作段落聚焦错误。") }
+        view.presentation.configure(view, size: 16, immersive: false)
+        view.setSelectedRange(selected)
+        view.applyMarkdown(.bold)
+        guard view.string == source.replacingOccurrences(of: "**", with: "") else { throw CocoaError(.fileWriteUnknown) }
+        view.applyMarkdown(.bold)
+        guard view.string == source, view.selectedRange() == selected,
+              MarkupTools.edit(.heading(2), kind: .markdown, source: source, selection: ns.range(of: "論語"))?.text == "## 論語\r\n",
+              MarkupTools.edit(.heading(0), kind: .markdown, source: source, selection: ns.range(of: "論語"))?.text == "論語\r\n" else {
+            throw WordTransferError.incompatible("Markdown 快捷命令未保留正文。")
+        }
+        print("Live Markdown styling, focus movement, source integrity and formatting toggles passed.")
     }
 
     @MainActor

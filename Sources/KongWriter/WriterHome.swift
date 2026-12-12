@@ -11,6 +11,9 @@ final class WriterWorkspace: ObservableObject {
         var opened: Date?
         var favorite = false
         var group: String?
+        // Optional so that workspaces written before tags still decode.
+        var tags: [String]?
+        var tagNames: [String] { tags ?? [] }
         var chapter: UUID?
         var caret = 0
         var id: URL { url }
@@ -63,6 +66,19 @@ final class WriterWorkspace: ObservableObject {
         persist()
     }
 
+    var allTags: [String] {
+        Set(entries.flatMap(\.tagNames)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    func setTags(_ value: String, for url: URL) {
+        let known = allTags
+        let tags = FileTags.parse(value).map { tag in
+            known.first { $0.lowercased() == tag.lowercased() } ?? tag
+        }
+        modify(normalized(url)) { $0.tags = tags.isEmpty ? nil : tags }
+        persist()
+    }
+
     func organize(_ ids: Set<URL>, group: String) {
         let name = group.trimmingCharacters(in: .whitespacesAndNewlines)
         for index in entries.indices where ids.contains(entries[index].id) {
@@ -84,6 +100,8 @@ final class WriterWorkspace: ObservableObject {
         modify(location) {
             $0.favorite = $0.favorite || previous.favorite
             $0.group = $0.group ?? previous.group
+            let merged = FileTags.parse(($0.tagNames + previous.tagNames).joined(separator: ","))
+            $0.tags = merged.isEmpty ? nil : merged
             if $0.opened == nil || ($0.opened ?? .distantPast) < (previous.opened ?? .distantPast) {
                 $0.opened = previous.opened
                 $0.chapter = previous.chapter
@@ -150,7 +168,7 @@ final class WriterWorkspace: ObservableObject {
         pendingSave = nil
         let recent = entries.filter { $0.opened != nil }.sorted { ($0.opened ?? .distantPast) > ($1.opened ?? .distantPast) }
         let retained = Set(recent.prefix(60).map(\.id)).union(activeFiles)
-        let saved = entries.filter { $0.favorite || retained.contains($0.id) }
+        let saved = entries.filter { $0.favorite || !$0.tagNames.isEmpty || retained.contains($0.id) }
         if saved != entries { entries = saved }
         if let data = try? JSONEncoder().encode(entries) { defaults.set(data, forKey: Self.entriesKey) }
     }
@@ -169,13 +187,13 @@ final class WriterWorkspace: ObservableObject {
 }
 
 enum HomeLocation: Hashable {
-    case recent, favorites, group(String), recovery
+    case recent, favorites, group(String), tag(String), recovery
 
     var title: String {
         switch self {
         case .recent: "最近打开"
         case .favorites: "收藏"
-        case .group(let name): name
+        case .group(let name), .tag(let name): name
         case .recovery: "恢复检查点"
         }
     }
@@ -185,6 +203,7 @@ enum HomeLocation: Hashable {
         case .recent: "clock"
         case .favorites: "star"
         case .group: "folder"
+        case .tag: "tag"
         case .recovery: "clock.arrow.circlepath"
         }
     }
@@ -196,6 +215,7 @@ enum HomeLocation: Hashable {
             case .recent: entry.opened != nil
             case .favorites: entry.favorite
             case .group(let name): entry.group == name
+            case .tag(let name): entry.tagNames.contains(name)
             case .recovery: false
             }
         }
@@ -203,6 +223,7 @@ enum HomeLocation: Hashable {
             term.isEmpty || entry.name.localizedStandardContains(term)
                 || entry.url.path.localizedStandardContains(term)
                 || entry.group?.localizedStandardContains(term) == true
+                || entry.tagNames.contains { $0.localizedStandardContains(term) }
         }.sorted { lhs, rhs in
             if self == .recent, lhs.opened != rhs.opened {
                 return (lhs.opened ?? .distantPast) > (rhs.opened ?? .distantPast)
@@ -220,6 +241,7 @@ struct WriterHome: View {
     @State private var query = ""
     @State private var location: HomeLocation = .recent
     @State private var selected = Set<URL>()
+    @State private var tagging: WriterWorkspace.Entry?
     @State private var showOrganizer = false
     @State private var groupName = ""
     @State private var failure = ""
@@ -281,18 +303,21 @@ struct WriterHome: View {
         .background(Color.white)
         .environment(\.colorScheme, .light)
         .sheet(isPresented: $historyVisible) { WritingHistorySheet() }
+        .sheet(item: $tagging) { FileTagSheet(url: $0.url) }
         .sheet(isPresented: $showOrganizer) { organizer }
         .dropDestination(for: URL.self) { urls, _ in
             let supported = urls.filter { $0.isFileURL && ["kongwriter", "rtf", "docx", "txt", "md", "markdown", "html", "htm"].contains($0.pathExtension.lowercased()) }
             for url in supported { open(url) }
             return !supported.isEmpty
         }
+        .onChange(of: workspace.allTags) { if case .tag(let name) = location, !workspace.allTags.contains(name) { select(.recent) } }
         .onChange(of: groups) { if case .group(let name) = location, !groups.contains(name) { select(.recent) } }
         .task {
             workspace.importSystemRecents()
             refreshCheckpoints()
             if location == .recent && !workspace.entries.contains(where: { $0.opened != nil }) {
                 if workspace.entries.contains(where: \.favorite) { select(.favorites) }
+                else if let first = workspace.allTags.first { select(.tag(first)) }
                 else if !checkpoints.isEmpty { select(.recovery) }
             }
             let arguments = CommandLine.arguments
@@ -360,6 +385,11 @@ struct WriterHome: View {
                 sidebarItem(.recent)
                 sidebarItem(.favorites)
                 if !checkpoints.isEmpty { sidebarItem(.recovery) }
+                if !workspace.allTags.isEmpty {
+                    Text("标签").font(.caption).foregroundStyle(.secondary)
+                        .padding(.leading, 10).padding(.top, 13).padding(.bottom, 2)
+                    ForEach(workspace.allTags, id: \.self) { sidebarItem(.tag($0)) }
+                }
                 if !groups.isEmpty {
                     Text("分组").font(.caption).foregroundStyle(.secondary)
                         .padding(.leading, 10).padding(.top, 13).padding(.bottom, 2)
@@ -390,13 +420,16 @@ struct WriterHome: View {
                 .tint(location == .recent ? accent : nil)
             Button { select(.favorites) } label: { Label("收藏", systemImage: "star") }
                 .tint(location == .favorites ? accent : nil)
-            if !groups.isEmpty || !checkpoints.isEmpty {
+            if !groups.isEmpty || !checkpoints.isEmpty || !workspace.allTags.isEmpty {
                 Menu {
                     if !checkpoints.isEmpty { Button("恢复检查点") { select(.recovery) } }
+                    ForEach(workspace.allTags, id: \.self) { tag in
+                        Button { select(.tag(tag)) } label: { Label(tag, systemImage: "tag") }
+                    }
                     ForEach(groups, id: \.self) { name in
                         Button(name) { select(.group(name)) }
                     }
-                } label: { Label("分组与恢复", systemImage: "folder") }
+                } label: { Label("分类与恢复", systemImage: "folder") }
             }
             Spacer(minLength: 0)
         }.padding(.horizontal, 16).padding(.vertical, 9)
@@ -423,7 +456,7 @@ struct WriterHome: View {
             if location != .recovery {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                    TextField(location == .recent ? "搜索最近文稿" : location == .favorites ? "搜索收藏" : "搜索当前分组",
+                    TextField("搜索名称或标签",
                               text: $query)
                         .textFieldStyle(.plain).accessibilityLabel("搜索当前列表")
                     if !query.isEmpty {
@@ -482,6 +515,7 @@ struct WriterHome: View {
         case .recent: "暂无最近文稿"
         case .favorites: "还没有收藏"
         case .group: "这个分组暂无文稿"
+        case .tag: "这个标签暂无文稿"
         case .recovery: "暂无检查点"
         }
     }
@@ -586,6 +620,10 @@ struct WriterHome: View {
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(entry.name).font(.body.weight(.medium)).lineLimit(1)
+                        if !entry.tagNames.isEmpty {
+                            Text(entry.tagNames.map { "#" + $0 }.joined(separator: "   "))
+                                .font(.caption).foregroundStyle(accent).lineLimit(1)
+                        }
                         Text(exists
                              ? "\(suffix.uppercased())  ·  \(entry.url.deletingLastPathComponent().lastPathComponent)"
                              : "文件已移动或暂时不可用")
@@ -602,6 +640,10 @@ struct WriterHome: View {
                 Text(date.formatted(date: .abbreviated, time: .shortened))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
+            Button { tagging = entry } label: {
+                Image(systemName: entry.tagNames.isEmpty ? "tag" : "tag.fill")
+                    .foregroundStyle(entry.tagNames.isEmpty ? Color.secondary : accent)
+            }.buttonStyle(.borderless).help("编辑标签…").accessibilityLabel("编辑标签")
             Button { workspace.toggleFavorite(entry.url) } label: {
                 Image(systemName: entry.favorite ? "star.fill" : "star")
                     .foregroundStyle(entry.favorite ? Color.orange : Color.secondary)
@@ -612,6 +654,7 @@ struct WriterHome: View {
         }
         .padding(.horizontal, 5).padding(.vertical, 8)
         .contextMenu {
+            Button("编辑标签…") { tagging = entry }
             if exists {
                 Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([entry.url]) }
             } else { Button("重新定位文件…") { relink(entry) } }

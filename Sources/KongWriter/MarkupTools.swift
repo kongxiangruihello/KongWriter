@@ -48,6 +48,9 @@ enum MarkupTools {
         let text = source as NSString
         guard kind != .plain, selection.location >= 0, selection.location <= text.length,
               selection.length >= 0, selection.length <= text.length - selection.location else { return nil }
+        if kind == .markdown, let edit = markdownToggle(command, source: source, selection: selection) {
+            return edit
+        }
         let selected = text.substring(with: selection)
         let value = selected.isEmpty ? "文字" : selected
         let newline = source.range(of: #"\r\n|\r|\n"#, options: .regularExpression).map { String(source[$0]) } ?? "\n"
@@ -163,7 +166,7 @@ enum MarkupTools {
     @MainActor
     static func exportText(_ source: String, kind: WriterSourceKind) throws -> NSAttributedString {
         guard source.utf8.count <= SourceMarkup.previewLimit else {
-            throw WordTransferError.incompatible("文档太长，无法从格式预览导出。")
+            throw WordTransferError.incompatible("文档太长，无法按格式导出。")
         }
         let output = NSMutableAttributedString(string: "")
         for block in SourceMarkup.blocks(source, kind: kind) {
