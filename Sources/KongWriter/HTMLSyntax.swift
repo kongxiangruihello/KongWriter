@@ -25,6 +25,8 @@ enum HTMLSyntax {
         var tokens = [Token]()
         var stack = [String]()
         var partial: Partial?
+        var javascriptStart: Int?
+        var priorScripts: [NSRange] = []
     }
 
     private static let tags = """
@@ -40,6 +42,15 @@ enum HTMLSyntax {
     private static let raw: Set<String> = ["script", "style", "textarea", "title"]
     private static let common = ["class","id","style","title","lang","dir","role","aria-label","aria-hidden",
                                  "data-","tabindex","hidden","contenteditable","draggable"]
+    private static let events = [
+        "onclick", "oninput", "onchange", "onsubmit", "onload", "onkeydown", "onkeyup", "onfocus", "onblur",
+        "onmouseover", "onmouseout", "onmouseenter", "onmouseleave", "onmousedown", "onmouseup", "onmousemove",
+        "onpointerdown", "onpointerup", "ontouchstart", "ontouchend", "ondblclick", "onerror", "onreset",
+        "onresize", "onscroll", "onwheel", "onplay", "onpause", "onended", "ondragstart", "ondrop", "oncontextmenu"
+    ]
+    private static let scriptTypes: Set<String> = [
+        "", "module", "text/javascript", "application/javascript", "text/ecmascript", "application/ecmascript"
+    ]
     private static let attributes = [
         "a": ["href","target","rel","download"], "img": ["src","alt","width","height","loading","srcset"],
         "link": ["rel","href","type","media"], "script": ["src","type","defer","async"],
@@ -66,6 +77,8 @@ enum HTMLSyntax {
 
     private static func scan(_ text: NSString, end: Int, color: Bool) -> Scan {
         var output = Scan()
+        var scriptStart: Int?
+        var module = false
         var i = 0
         func at(_ index: Int) -> unichar { index < end ? text.character(at: index) : 0 }
         func token(_ kind: Kind, _ start: Int, _ stop: Int) {
@@ -89,10 +102,16 @@ enum HTMLSyntax {
                     let tail = text.range(of: "</", options: .backwards, range: NSRange(location: i, length: end - i))
                     if !color, tail.location != NSNotFound, target.hasPrefix(substring(tail.location, end).lowercased()) {
                         output.partial = Partial(name: substring(NSMaxRange(tail), end), closing: true, nameStart: NSMaxRange(tail))
+                    } else if !color, last == "script" {
+                        output.javascriptStart = scriptStart
                     }
                     break
                 }
                 if nameChar(at(NSMaxRange(found))) { i = NSMaxRange(found); continue }
+                if let start = scriptStart, last == "script", !module {
+                    output.priorScripts.append(NSRange(location: start, length: found.location - start))
+                }
+                scriptStart = nil
                 i = found.location
             }
             let start = i
@@ -121,6 +140,7 @@ enum HTMLSyntax {
             let lower = name.lowercased()
             token(.tag, nameStart, i)
             var tag = Partial(name: name, closing: closing, nameStart: nameStart)
+            var scriptType = ""
             if i == end { output.partial = tag; break }
             while i < end {
                 skipSpaces()
@@ -137,6 +157,11 @@ enum HTMLSyntax {
                         if let match = output.stack.lastIndex(of: lower) { output.stack.removeSubrange(match...) }
                     } else if !slash && !voids.contains(lower) {
                         output.stack.append(lower)
+                        if !color, lower == "script", !tag.attributes.contains("src"), scriptTypes.contains(scriptType) {
+                            scriptStart = i
+                            module = scriptType == "module"
+                            if i == end { output.javascriptStart = i }
+                        }
                     }
                     break
                 }
@@ -145,7 +170,8 @@ enum HTMLSyntax {
                 if key == i { i += 1; continue }
                 token(.attribute, key, i)
                 if i == end { tag.attributeStart = key; output.partial = tag; break }
-                tag.attributes.insert(substring(key, i).lowercased())
+                let attribute = substring(key, i).lowercased()
+                tag.attributes.insert(attribute)
                 skipSpaces()
                 if i == end { tag.attributeStart = i; output.partial = tag; break }
                 if at(i) != 61 { continue }
@@ -158,13 +184,25 @@ enum HTMLSyntax {
                 if quote == 34 || quote == 39 {
                     i += 1
                     while i < end && at(i) != quote { i += 1 }
-                    if i == end { token(.value, value, i); break }
+                    if i == end {
+                        token(.value, value, i)
+                        if !color, events.contains(attribute) { output.javascriptStart = value + 1 }
+                        break
+                    }
                     i += 1
                 } else {
                     while i < end, at(i) > 32, at(i) != 62, at(i) != 60 { i += 1 }
                 }
                 token(.value, value, i)
-                if i == end { tag.attributeStart = nil; output.partial = tag }
+                let quoted = quote == 34 || quote == 39
+                if lower == "script", attribute == "type" {
+                    let valueText = substring(value + (quoted ? 1 : 0), i - (quoted ? 1 : 0))
+                    scriptType = valueText.components(separatedBy: ";")[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                }
+                if i == end {
+                    if !color, !quoted, events.contains(attribute) { output.javascriptStart = value }
+                    else { tag.attributeStart = nil; output.partial = tag }
+                }
             }
         }
         return output
@@ -186,10 +224,14 @@ enum HTMLSyntax {
         return "</\(tag.name)>"
     }
 
-    static func suggestions(_ source: String, at caret: Int) -> [Suggestion] {
+    static func suggestions(_ source: String, at caret: Int, manual: Bool = false) -> [Suggestion] {
         let text = source as NSString
         guard (1...1_000_000).contains(caret), caret <= text.length else { return [] }
         let result = scan(text, end: caret, color: false)
+        if let start = result.javascriptStart {
+            return JavaScriptCompletion.suggestions(in: text, from: start, caret: caret,
+                                                    previous: result.priorScripts, manual: manual)
+        }
         guard let tag = result.partial else { return [] }
         let attribute = tag.attributeStart != nil
         let start = tag.attributeStart ?? tag.nameStart
@@ -201,7 +243,7 @@ enum HTMLSyntax {
         let range = NSRange(location: start, length: end - start)
         var names: [String]
         if attribute {
-            names = ((attributes[tag.name.lowercased()] ?? []) + common).filter { !tag.attributes.contains($0) }
+            names = ((attributes[tag.name.lowercased()] ?? []) + common + events).filter { !tag.attributes.contains($0) }
         } else if tag.closing {
             names = Array(result.stack.reversed()) + tags
         } else { names = tags }

@@ -302,7 +302,7 @@ struct SourceEditor: View {
                 Divider()
             }
             if kind == .html {
-                Text("输入 < 或属性名前缀可查看建议，⌥Esc 可手动唤出。\n↑ ↓ 选择，Tab 或回车确认，Esc 关闭。输入 > 自动闭合普通标签。")
+                Text("HTML 输入 < 或属性名前缀可查看建议，输入 > 自动配对。\\nJavaScript 在 <script> 或 onclick 等事件中输入 document.、console. 或变量名前缀即可补全。\\n⌥Esc 手动唤出，↑ ↓ 选择，Tab 或回车确认，Esc 关闭。")
                     .lineSpacing(5)
                 Divider()
             }
