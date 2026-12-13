@@ -178,6 +178,7 @@ enum SourceWindowVerification {
         let receipt = directory.appendingPathComponent("source-windows.txt")
         do {
             try await Task.sleep(for: .milliseconds(350))
+            try await verifySoftwareUpdateMenu()
             var results: [String] = []
             for kind in WriterSourceKind.allCases {
                 log("Creating " + kind.rawValue)
@@ -270,6 +271,36 @@ enum SourceWindowVerification {
         } catch {
             try? Data(error.localizedDescription.utf8).write(to: receipt, options: .atomic)
         }
+    }
+
+    private static func verifySoftwareUpdateMenu() async throws {
+        func chooseUpdate() throws {
+            guard let menu = NSApp.mainMenu?.items.first?.submenu else { throw CocoaError(.fileReadUnknown) }
+            menu.update()
+            let entries = menu.items.filter { !$0.isHidden && ($0.title.hasPrefix("检查更新") || $0.title.hasPrefix("软件更新")) }
+            guard entries.count == 1, let item = entries.first, item.title == "软件更新…", item.isEnabled else {
+                log("App menu titles: " + menu.items.map(\.title).joined(separator: " / "))
+                throw WordTransferError.incompatible("应用菜单应只有一个可用的软件更新入口。")
+            }
+            menu.performActionForItem(at: menu.index(of: item))
+        }
+        func updateWindows() -> [NSWindow] {
+            NSApp.windows.filter { $0.isVisible && $0.title.contains("软件更新") }
+        }
+        try chooseUpdate()
+        let deadline = Date().addingTimeInterval(4)
+        while updateWindows().isEmpty && Date() < deadline { try await Task.sleep(for: .milliseconds(100)) }
+        guard let window = updateWindows().first else {
+            log("Visible windows: " + NSApp.windows.filter(\.isVisible).map(\.title).joined(separator: " / "))
+            throw WordTransferError.incompatible("软件更新窗口未打开。")
+        }
+        defer { window.close() }
+        try chooseUpdate()
+        try await Task.sleep(for: .milliseconds(250))
+        guard updateWindows().count == 1, updateWindows().first === window else {
+            throw WordTransferError.incompatible("重复选择软件更新打开了多个窗口。")
+        }
+        log("One software-update menu command opened and reused the same settings window.")
     }
 
     private static func waitForScreen(_ window: NSWindow, full: Bool) async throws {

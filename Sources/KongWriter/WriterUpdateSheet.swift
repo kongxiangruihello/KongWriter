@@ -1,16 +1,21 @@
 import SwiftUI
 
 struct WriterUpdateCommands: Commands {
-    @Environment(\.openWindow) private var openWindow
-    @ObservedObject private var updater = InlineUpdater.shared
-
     var body: some Commands {
         CommandGroup(after: .appInfo) {
-            Button("检查更新…") {
-                if updater.ready { updater.check() }
-                else { openWindow(id: WriterUpdateSheet.windowID) }
-            }.disabled(updater.ready && !updater.canCheck)
-            Button("软件更新设置…") { openWindow(id: WriterUpdateSheet.windowID) }
+            WriterUpdateMenuItem()
+        }
+    }
+}
+
+/// Always allow access to preferences, even while a check is running.
+struct WriterUpdateMenuItem: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("软件更新…") {
+            openWindow(id: WriterUpdateSheet.windowID)
+            InlineUpdater.shared.checkForInformation()
         }
     }
 }
@@ -24,36 +29,51 @@ struct WriterUpdateSheet: View {
     @AppStorage("writerCheckUpdatesOnLaunch") private var automaticChecks = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("KongWriter 软件更新").font(.title2)
-            LabeledContent("当前版本", value: InlineUpdateConfiguration.currentVersion)
-            LabeledContent("可用版本", value: updater.availableVersion ?? "—")
-            if let status = updater.status { Text(status).foregroundStyle(.secondary).textSelection(.enabled) }
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 14) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable().frame(width: 56, height: 56).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("KongWriter").font(.title2.weight(.semibold))
+                    Text("当前版本 \(InlineUpdateConfiguration.currentVersion)").foregroundStyle(.secondary)
+                    if let version = updater.availableVersion {
+                        Text("可用版本 \(version)").foregroundStyle(Color.accentColor)
+                    }
+                }
+                Spacer()
+                if updater.checkingInformation {
+                    ProgressView().controlSize(.small).accessibilityLabel("正在检查更新")
+                }
+                Button(updater.canRetry ? "重试" : "检查更新", action: updater.checkForInformation)
+                    .disabled(!updater.canProbe)
+            }
+            Text(updater.status ?? updater.startupFailure ??
+                 (updater.ready ? "可在此检查并安装更新。" : "此构建尚未配置已签名的更新源。"))
+                .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            Divider()
             Picker("更新渠道", selection: $includePrereleases) {
                 Text("稳定版").tag(false)
                 Text("预发行版（含稳定版）").tag(true)
-            }.disabled(!updater.ready)
+            }
+            .disabled(!updater.canProbe)
+            .onChange(of: includePrereleases) { _, _ in updater.checkForInformation() }
             Toggle("自动检查更新", isOn: $automaticChecks).disabled(!updater.ready)
             Toggle("后台准备更新并在退出时安装", isOn: $prepareUpdates)
                 .disabled(!updater.ready || !automaticChecks)
-            if updater.ready {
-                Text("发现新版本后，可在 KongWriter 中安装并重启。").foregroundStyle(.secondary)
-            } else if let failure = updater.startupFailure {
-                Text(failure).foregroundStyle(.secondary).textSelection(.enabled)
-            } else {
-                Text("此构建尚未配置已签名的更新源。").foregroundStyle(.secondary)
-            }
+            Divider()
             HStack {
-                if updater.canInstallPrepared {
-                    Button("立即安装并重新启动", action: updater.installPrepared)
-                    Button("退出时安装") { dismissWindow(id: Self.windowID) }
-                }
-                Button(updater.canRetry ? "重试" : "检查更新…") { updater.check() }.disabled(!updater.canCheck)
                 Spacer()
-                Button("关闭") { dismissWindow(id: Self.windowID) }
+                Button("关闭") { dismissWindow(id: Self.windowID) }.keyboardShortcut(.cancelAction)
+                if updater.canInstallPrepared {
+                    Button("退出时安装") { dismissWindow(id: Self.windowID) }
+                    Button("立即安装并重新启动", action: updater.installPrepared)
+                } else if updater.availableVersion != nil {
+                    Button("查看并安装…", action: updater.reviewUpdate).disabled(!updater.canCheck)
+                }
             }
         }
-        .padding(18).frame(minWidth: 460)
+        .padding(22).frame(width: 480)
         .onChange(of: prepareUpdates) { _, enabled in updater.setAutomaticPreparation(enabled) }
         .onChange(of: automaticChecks) { _, enabled in updater.setAutomaticChecks(enabled) }
     }

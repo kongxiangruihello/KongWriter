@@ -363,7 +363,7 @@ struct DraftWindow: View {
                         workspace.toggleFavorite(url)
                     }
                 }
-                Button("软件更新…") { openWindow(id: WriterUpdateSheet.windowID) }
+                WriterUpdateMenuItem()
                 Button("恢复文稿检查点…", action: openRecovery)
             } label: { Label("更多", systemImage: "ellipsis.circle") }
             .help("更多文稿操作")

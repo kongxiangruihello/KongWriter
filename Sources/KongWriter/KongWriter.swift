@@ -416,6 +416,6 @@ struct KongWriterApp: App {
         }
         Window("KongWriter 软件更新", id: WriterUpdateSheet.windowID) {
             WriterUpdateSheet()
-        }.defaultPosition(.center)
+        }.windowResizability(.contentSize).defaultPosition(.center)
     }
 }
