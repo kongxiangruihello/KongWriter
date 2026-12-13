@@ -187,17 +187,7 @@ enum SourceWindowVerification {
                 try await Task.sleep(for: .milliseconds(300))
                 let createdKind = try created.verifyVisibleEditor()
                 results.append("new-" + createdKind.rawValue)
-                if kind == .html {
-                    guard let html = try created.verificationEditor() as? HTMLTextView else {
-                        throw CocoaError(.fileReadUnknown)
-                    }
-                    let preview = try await html.openBrowserPreview(activate: false)
-                    guard created.fileURL == nil, !created.isDocumentEdited,
-                          try SourceBytes.decode(Data(contentsOf: preview)).0 == WriterSourceKind.html.initialText else {
-                        throw WordTransferError.incompatible("未命名 HTML 浏览器预览改变了文稿状态。")
-                    }
-                    log("Default browser accepted the untitled HTML preview without changing document state.")
-                }
+                if kind == .html { try await verifyBrowserLaunch(created) }
                 created.close()
 
                 let url = directory.appendingPathComponent("sample." + kind.suffix)
@@ -289,6 +279,29 @@ enum SourceWindowVerification {
         } catch {
             try? Data(error.localizedDescription.utf8).write(to: receipt, options: .atomic)
         }
+    }
+
+    private static func verifyBrowserLaunch(_ document: KongWriterSourceDocument) async throws {
+        guard let html = try document.verificationEditor() as? HTMLTextView else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        var failure: String?
+        let target = try await html.openBrowserPreview(activate: false) { failure = $0 }
+        guard document.fileURL == nil, !document.isDocumentEdited,
+              try SourceBytes.decode(Data(contentsOf: target.page)).0 == WriterSourceKind.html.initialText,
+              let browserID = Bundle(url: target.browser)?.bundleIdentifier else {
+            throw WordTransferError.incompatible("未命名 HTML 浏览器预览改变了文稿状态或未找到浏览器。")
+        }
+        // On a fresh Mac the browser can be waiting for first-run setup.
+        for _ in 0..<50 {
+            try await Task.sleep(for: .milliseconds(200))
+            if let failure { throw WordTransferError.incompatible(failure) }
+            if !NSRunningApplication.runningApplications(withBundleIdentifier: browserID).isEmpty {
+                log("Default browser launched for untitled HTML without changing document state: " + browserID)
+                return
+            }
+        }
+        throw WordTransferError.incompatible("默认浏览器未启动。")
     }
 
     private static func verifySoftwareUpdateMenu() async throws {

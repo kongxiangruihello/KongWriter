@@ -48,6 +48,17 @@ def verify_source_windows(binary, scratch):
     for suffix, kind in source_windows.items():
         (scratch / f"sample.{suffix}").write_text("KongWriter 《論語》𠮷", encoding="utf-8")
         expected += [f"new-{kind}", f"open-{kind}"]
+    (scratch / "page.css").write_text(".note { color: rgb(12, 34, 56); }", encoding="utf-8")
+    with (scratch / "sample.html").open("a", encoding="utf-8") as page:
+        page.write("""
+        <meta charset="utf-8"><link rel="stylesheet" href="./page.css">
+        <script>
+        window.addEventListener("load", () => {
+            const style = getComputedStyle(document.querySelector(".note"));
+            document.body.dataset.preview = style.display + "|" + style.color;
+        });
+        </script>
+        """)
     with subprocess.Popen([binary, "--home-launch-test", home_receipt]) as home:
         try:
             wait_until(home_receipt.exists, timeout=30)
@@ -59,6 +70,14 @@ def verify_source_windows(binary, scratch):
         finally:
             home.terminate()
             home.wait(timeout=10)
+    chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    if chrome.is_file():
+        rendered = run(chrome, "--headless", "--no-first-run", "--no-default-browser-check",
+                       f"--user-data-dir={scratch / 'browser-profile'}", "--dump-dom",
+                       (scratch / "sample.html").as_uri(), timeout=30, capture_output=True, encoding="utf-8")
+        assert 'data-preview="flex|rgb(12, 34, 56)"' in rendered.stdout, rendered.stdout
+        assert "浏览器预览𠮷" in rendered.stdout, rendered.stdout
+        print("Chrome rendered the latest HTML, JavaScript, embedded and relative CSS.", flush=True)
     print("The packaged app created and opened TXT, Markdown, and HTML in their source editor.", flush=True)
 
 

@@ -57,7 +57,8 @@ extension HTMLTextView {
     }
 
     @discardableResult
-    func openBrowserPreview(activate: Bool = true) async throws -> URL {
+    func openBrowserPreview(activate: Bool = true, onFailure: @escaping @MainActor @Sendable (String) -> Void)
+        async throws -> (page: URL, browser: URL) {
         // Resolve the browser by web scheme only. The .html handler may be KongWriter itself.
         let workspace = NSWorkspace.shared
         guard let scheme = URL(string: "https://example.invalid/"),
@@ -69,13 +70,13 @@ extension HTMLTextView {
         let config = NSWorkspace.OpenConfiguration()
         config.activates = activate
         config.addsToRecentItems = false
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            workspace.open([page], withApplicationAt: browser, configuration: config) { app, error in
-                if let error { continuation.resume(throwing: error) }
-                else if app == nil { continuation.resume(throwing: CocoaError(.fileReadUnknown)) }
-                else { continuation.resume() }
-            }
+        // A first-launch setup window may delay the reply indefinitely.
+        // Only the save and handoff need to keep the toolbar button busy.
+        workspace.open([page], withApplicationAt: browser, configuration: config) { app, error in
+            guard error != nil || app == nil else { return }
+            let message = error?.localizedDescription ?? "默认浏览器未能打开页面。"
+            Task { @MainActor in onFailure(message) }
         }
-        return page
+        return (page, browser)
     }
 }

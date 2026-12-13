@@ -289,7 +289,11 @@ struct SourceEditor: View {
             openingBrowser = true
             Task { @MainActor in
                 defer { openingBrowser = false }
-                do { try await html.openBrowserPreview() }
+                do {
+                    try await html.openBrowserPreview { message in
+                        failure = "无法打开浏览器预览。\n" + message
+                    }
+                }
                 catch { failure = "无法打开浏览器预览。\n" + error.localizedDescription }
             }
         } label: {
