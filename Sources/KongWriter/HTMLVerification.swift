@@ -52,7 +52,25 @@ enum HTMLVerification {
         }
         try verifyJavaScript()
         try verifyCSS()
+        try verifyBrowserFile()
         print("Plain text literal markers, HTML token colors, tag pairing and attribute suggestions passed.")
+    }
+
+    private static func verifyBrowserFile() throws {
+        let first = HTMLPreviewFile()
+        let other = HTMLPreviewFile()
+        let source = "<style>p{color:red}</style>\r\n<p>孔子𠮷</p><script>document.title='经学'</script>"
+        let page = try first.write(source)
+        let secondPage = try other.write("另一窗口")
+        let updated = source + "<p>新内容</p>"
+        guard page.isFileURL, page.pathExtension == "html", page != secondPage,
+              try Data(contentsOf: page) == SourceBytes.encode(source, as: .utf8BOM),
+              try first.write(updated) == page,
+              try SourceBytes.decode(Data(contentsOf: page)).0 == updated,
+              try SourceBytes.decode(Data(contentsOf: secondPage)).0 == "另一窗口" else {
+            throw WordTransferError.incompatible("浏览器预览未正确保留 HTML 源码或隔离不同文稿。")
+        }
+        print("HTML browser snapshots preserve scripts, CSS, Unicode and per-window updates.")
     }
 
     private static func verifyCSS() throws {

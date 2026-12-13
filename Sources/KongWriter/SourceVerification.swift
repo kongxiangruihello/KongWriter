@@ -187,6 +187,17 @@ enum SourceWindowVerification {
                 try await Task.sleep(for: .milliseconds(300))
                 let createdKind = try created.verifyVisibleEditor()
                 results.append("new-" + createdKind.rawValue)
+                if kind == .html {
+                    guard let html = try created.verificationEditor() as? HTMLTextView else {
+                        throw CocoaError(.fileReadUnknown)
+                    }
+                    let preview = try await html.openBrowserPreview(activate: false)
+                    guard created.fileURL == nil, !created.isDocumentEdited,
+                          try SourceBytes.decode(Data(contentsOf: preview)).0 == WriterSourceKind.html.initialText else {
+                        throw WordTransferError.incompatible("未命名 HTML 浏览器预览改变了文稿状态。")
+                    }
+                    log("Default browser accepted the untitled HTML preview without changing document state.")
+                }
                 created.close()
 
                 let url = directory.appendingPathComponent("sample." + kind.suffix)
@@ -232,6 +243,13 @@ enum SourceWindowVerification {
                 if kind == .html {
                     guard let html = editor as? HTMLTextView else { throw CocoaError(.fileReadUnknown) }
                     try await HTMLVerification.verifyWindow(html)
+                    html.insertText("<p>浏览器预览𠮷</p>", replacementRange: html.selectedRange())
+                    let preview = try await html.browserPreviewURL()
+                    guard preview.standardizedFileURL == url.standardizedFileURL.resolvingSymlinksInPath(),
+                          try String(contentsOf: preview, encoding: .utf8) == html.string else {
+                        throw WordTransferError.incompatible("浏览器预览未使用最新 HTML 内容或原始路径。")
+                    }
+                    log("Saved HTML browser preview uses the original URL with the latest edits.")
                 }
                 let expected = editor.string
                 guard expected != before else { throw CocoaError(.fileWriteUnknown) }

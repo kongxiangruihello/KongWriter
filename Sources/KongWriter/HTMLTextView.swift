@@ -3,6 +3,7 @@ import SwiftUI
 
 @MainActor
 final class HTMLTextView: WordDropTextView {
+    let browserFile = HTMLPreviewFile()
     private var coloring: Task<Void, Never>?
     private var applyingColor = false
     private var popup: NSHostingView<HTMLCompletionList>?
