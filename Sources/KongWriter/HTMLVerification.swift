@@ -53,7 +53,34 @@ enum HTMLVerification {
         try verifyJavaScript()
         try verifyCSS()
         try verifyBrowserFile()
+        try verifyBrowserCompletion()
         print("Plain text literal markers, HTML token colors, tag pairing and attribute suggestions passed.")
+    }
+
+    private static func verifyBrowserCompletion() throws {
+        // Exercise the actual handler after launch, even if the system browser
+        // is waiting for first-run setup and never replies during the window test.
+        var failures: [String] = []
+        let completion = HTMLTextView.browserOpenCompletion { message in
+            MainActor.assertIsolated()
+            failures.append(message)
+        }
+        let queue = DispatchQueue(label: "com.kongwriter.tests.browser-open")
+        queue.async {
+            dispatchPrecondition(condition: .notOnQueue(.main))
+            completion(NSRunningApplication.current, nil)
+            completion(nil, NSError(domain: "BrowserPreviewTest", code: 1,
+                                    userInfo: [NSLocalizedDescriptionKey: "测试打开失败"]))
+            completion(nil, nil)
+        }
+        let deadline = Date().addingTimeInterval(3)
+        while failures.count < 2 && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+        guard failures.sorted() == ["测试打开失败", "默认浏览器未能打开页面。"].sorted() else {
+            throw WordTransferError.incompatible("浏览器后台回调或主线程错误提示异常。")
+        }
+        print("Browser preview background callbacks passed: success, failed launch, missing app and main actor error reporting.")
     }
 
     private static func verifyBrowserFile() throws {

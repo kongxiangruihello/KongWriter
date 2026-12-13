@@ -72,11 +72,20 @@ extension HTMLTextView {
         config.addsToRecentItems = false
         // A first-launch setup window may delay the reply indefinitely.
         // Only the save and handoff need to keep the toolbar button busy.
-        workspace.open([page], withApplicationAt: browser, configuration: config) { app, error in
+        workspace.open([page], withApplicationAt: browser, configuration: config,
+                       completionHandler: Self.browserOpenCompletion(onFailure: onFailure))
+        return (page, browser)
+    }
+
+    // LaunchServices calls this block on a background queue. Construct it outside
+    // the text view's main actor so even entry into the block is safe there.
+    nonisolated static func browserOpenCompletion(
+        onFailure: @escaping @MainActor @Sendable (String) -> Void
+    ) -> @Sendable (NSRunningApplication?, Error?) -> Void {
+        return { @Sendable app, error in
             guard error != nil || app == nil else { return }
             let message = error?.localizedDescription ?? "默认浏览器未能打开页面。"
             Task { @MainActor in onFailure(message) }
         }
-        return (page, browser)
     }
 }
