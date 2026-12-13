@@ -22,7 +22,7 @@ final class MarkdownPresentation {
         dirty = NSRange(location: range.location, length: replacement?.utf16.count ?? 0)
     }
 
-    func schedule(_ view: MarkdownTextView, changed: Bool = false) {
+    func schedule(_ view: WritingTextView, changed: Bool = false) {
         guard !changing else { return }
         if changed && dirty == nil { full = true }
         guard !queued else { return }
@@ -34,7 +34,7 @@ final class MarkdownPresentation {
         }
     }
 
-    func configure(_ view: MarkdownTextView, size: CGFloat, immersive: Bool, focusParagraph: Bool = false, reset: Bool = false) {
+    func configure(_ view: WritingTextView, size: CGFloat, immersive: Bool, focusParagraph: Bool = false, reset: Bool = false) {
         let dimOthers = immersive && focusParagraph
         guard reset || size != self.size || view.immersive != immersive || focused != dimOthers else { return }
         self.size = size
@@ -46,19 +46,24 @@ final class MarkdownPresentation {
         view.scrollRangeToVisible(view.selectedRange())
     }
 
-    func refresh(_ view: MarkdownTextView) {
+    func refresh(_ view: WritingTextView) {
         guard !changing, !view.hasMarkedText(), let storage = view.textStorage, size > 0 else { return }
         let selection = view.selectedRange()
         guard selection.location != NSNotFound, NSMaxRange(selection) <= storage.length else { return }
         guard full || dirty != nil || selection != previousSelection else { return }
+        if !(view is MarkdownTextView), !focused, !full, dirty == nil { return }
         changing = true
         defer { changing = false }
         let text = storage.string as NSString
         let active = text.lineRange(for: selection)
-        let base = NSFont.systemFont(ofSize: size)
+        let markdown = view is MarkdownTextView
+        let plainLayout = !markdown && !view.immersive
+        let base = plainLayout ? NSFont.monospacedSystemFont(ofSize: size, weight: .regular) : NSFont.systemFont(ofSize: size)
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = size * 0.35
-        paragraph.paragraphSpacing = size * 0.28
+        if !plainLayout {
+            paragraph.lineSpacing = size * 0.35
+            paragraph.paragraphSpacing = size * 0.28
+        }
         let normal: [NSAttributedString.Key: Any] = [
             .font: base, .foregroundColor: NSColor.textColor, .paragraphStyle: paragraph
         ]
@@ -77,6 +82,21 @@ final class MarkdownPresentation {
         full = false
         dirty = nil
         storage.beginEditing()
+        // Plain text never goes through Markdown parsing or delimiter hiding.
+        if !markdown {
+            for scope in scopes where scope.length > 0 {
+                storage.setAttributes(normal, range: scope)
+                if focused {
+                    storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor.withAlphaComponent(0.52), range: scope)
+                }
+            }
+            if focused && active.length > 0 {
+                storage.addAttribute(.foregroundColor, value: NSColor.textColor, range: active)
+            }
+            storage.endEditing()
+            view.typingAttributes = normal
+            return
+        }
         var renderedThrough = 0
         for scope in scopes.sorted(by: { $0.location < $1.location }) {
             var start = max(scope.location, renderedThrough)

@@ -5,13 +5,13 @@ import SwiftUI
 @MainActor
 final class ImmersiveWriting: NSObject, ObservableObject {
     @Published private(set) var active = false
-    private weak var editor: MarkdownTextView?
+    private weak var editor: WritingTextView?
     private weak var window: NSWindow?
     private var ownsFullScreen = false
     private var entering = false
     private var exiting = false
 
-    func toggle(_ editor: MarkdownTextView) {
+    func toggle(_ editor: WritingTextView) {
         guard !editor.hasMarkedText(), let window = editor.window, window.attachedSheet == nil,
               !exiting else { return }
         window.makeFirstResponder(editor)
