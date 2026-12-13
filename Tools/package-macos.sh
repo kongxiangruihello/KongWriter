@@ -28,7 +28,7 @@ rm -r "$iconset"
 cp "$binary_directory/KongWriter" "$app/Contents/MacOS/KongWriter"
 cp Tools/Info.plist "$app/Contents/Info.plist"
 if [[ -n "${KONGWRITER_RELEASE_TAG:-}" ]]; then
-    [[ "$KONGWRITER_RELEASE_TAG" =~ ^v0\.1\.0-alpha\.([5-9]|1[0-9]|2[0-9]|3[0-4])$ ]]
+    [[ "$KONGWRITER_RELEASE_TAG" =~ ^v0\.1\.0-alpha\.([5-9]|1[0-9]|2[0-9]|3[0-5])$ ]]
     /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BASH_REMATCH[1]}" \
         -c "Set :KongWriterReleaseTag $KONGWRITER_RELEASE_TAG" "$app/Contents/Info.plist"
 fi
@@ -78,7 +78,18 @@ codesign --verify --deep --strict "$app"
 
 ditto -c -k --sequesterRsrc --keepParent "$app" "$destination/KongWriter-development.zip"
 hdiutil create -ov -format UDZO -volname KongWriter -srcfolder "$staging" "$destination/KongWriter-development.dmg"
-hdiutil verify "$destination/KongWriter-development.dmg"
+# macOS may briefly hold the image open after hdiutil create returns.
+for delay in 1 2 4 8 0; do
+    if verification=$(LC_ALL=C hdiutil verify "$destination/KongWriter-development.dmg" 2>&1); then
+        printf '%s\n' "$verification"
+        break
+    fi
+    printf '%s\n' "$verification" >&2
+    if [[ "$delay" == 0 || "$verification" != *"Resource temporarily unavailable"* ]]; then
+        exit 1
+    fi
+    sleep "$delay"
+done
 unzip -tq "$destination/KongWriter-development.zip"
 
 cd "$destination"

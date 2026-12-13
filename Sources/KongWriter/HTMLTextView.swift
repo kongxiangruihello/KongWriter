@@ -45,6 +45,11 @@ final class HTMLTextView: WordDropTextView {
             case .declaration: color = .systemPink
             case .entity: color = .systemOrange
             case .punctuation: color = .secondaryLabelColor
+            case .cssSelector: color = .systemIndigo
+            case .cssProperty: color = .systemPurple
+            case .cssValue: color = .systemTeal
+            case .cssNumber: color = .systemOrange
+            case .cssRule: color = .systemPink
             }
             storage.addAttribute(.foregroundColor, value: color, range: token.range)
         }
@@ -63,6 +68,16 @@ final class HTMLTextView: WordDropTextView {
         let direct = !hasMarkedText() && selection.length == 0 &&
             (replacementRange.location == NSNotFound || replacementRange == selection)
         dismissCompletion()
+        if direct, let input, ["{", "}", ";"].contains(input),
+           let pair = HTMLSyntax.cssPunctuation(self.string, at: selection.location, input: input) {
+            if !pair.isEmpty {
+                breakUndoCoalescing()
+                super.insertText(pair, replacementRange: selection)
+                breakUndoCoalescing()
+            }
+            setSelectedRange(NSRange(location: selection.location + 1, length: 0))
+            return
+        }
         if direct, input == ">", let suffix = HTMLSyntax.closingSuffix(self.string, at: selection.location) {
             breakUndoCoalescing()
             super.insertText(">" + suffix, replacementRange: selection)
@@ -72,7 +87,7 @@ final class HTMLTextView: WordDropTextView {
         }
         super.insertText(string, replacementRange: replacementRange)
         guard direct, let input, input.utf16.count == 1, let char = input.first,
-              char.isLetter || char.isNumber || "</ -:.$_".contains(char) else { return }
+              char.isLetter || char.isNumber || "</ -:.$_#@".contains(char) else { return }
         showCompletions()
     }
 
@@ -199,6 +214,6 @@ private struct HTMLCompletionList: View {
         .padding(5)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
         .overlay(RoundedRectangle(cornerRadius: 9).stroke(.secondary.opacity(0.3)))
-        .accessibilityLabel("HTML 与 JavaScript 代码补全")
+        .accessibilityLabel("HTML、CSS 与 JavaScript 代码补全")
     }
 }

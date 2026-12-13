@@ -1,4 +1,5 @@
 import AppKit
+import WebKit
 
 @MainActor
 enum HTMLVerification {
@@ -50,7 +51,44 @@ enum HTMLVerification {
             throw WordTransferError.incompatible("HTML 标签、属性或闭合识别错误。")
         }
         try verifyJavaScript()
+        try verifyCSS()
         print("Plain text literal markers, HTML token colors, tag pairing and attribute suggestions passed.")
+    }
+
+    private static func verifyCSS() throws {
+        func first(_ code: String, after: String = "", manual: Bool = false) -> HTMLSyntax.Suggestion? {
+            HTMLSyntax.suggestions(code + after, at: code.utf16.count, manual: manual).first
+        }
+        let style = "𠮷<STYLE type='text/css'>"
+        let rule = style + "@media screen { .note { "
+        let sample = rule + "color:#123abc; display: flex; } }</STYLE><p style='margin: 1em'>经学</p>"
+        let tokens = HTMLSyntax.tokens(sample)
+        func marked(_ word: String, _ kind: HTMLSyntax.Kind) -> Bool {
+            tokens.contains { $0.kind == kind && (sample as NSString).substring(with: $0.range) == word }
+        }
+        guard marked("@media", .cssRule), marked(".note", .cssSelector), marked("color", .cssProperty),
+              marked("#123abc", .cssNumber), marked("flex", .cssValue), marked("margin", .cssProperty),
+              marked("1em", .cssNumber), first(rule + "backg")?.insertion == "background-color: ;",
+              first(rule + "dis")?.cursor == 9, first(rule + "dis", after: "play: flex")?.insertion == "display",
+              first(rule + "display: gr")?.insertion == "grid", first(rule + "color: rgb")?.cursor == 4,
+              first(rule, manual: true)?.insertion == "color: ;", first(style + "@med")?.insertion == "media",
+              first(style + "a:hov")?.insertion == "hover", first("<p STYLE='font-s")?.insertion == "font-size: ;",
+              first("<p style=\"text-align: ce")?.insertion == "center",
+              first(style + ".no", after: "</style><p class='abc note'>")?.insertion == "note",
+              first("<p id='notes'>" + style + "#no")?.insertion == "notes",
+              first(style + "</st")?.insertion == "style>", first(sample + "<di")?.insertion == "div></div>",
+              first(rule + "/* dis") == nil, first(rule + "content: 'dis") == nil,
+              first("<style type='text/plain'>p { dis") == nil, first("<p title='dis") == nil else {
+            throw WordTransferError.incompatible("CSS 着色、属性、选择器或区域识别失败。")
+        }
+        let page = "<head><!-- </head> -->𠮷\r\n</head><body></body>"
+        let edit = CSSSyntax.styleInsertion(in: page)
+        let result = (page as NSString).replacingCharacters(in: edit.range, with: edit.text)
+        guard result.contains("𠮷\r\n<style>\r\n  \r\n</style>\r\n</head>"),
+              (result as NSString).substring(to: edit.selection.location).hasSuffix("<style>\r\n  ") else {
+            throw WordTransferError.incompatible("CSS 样式表插入位置错误。")
+        }
+        print("CSS syntax, nested rules, selectors, inline attributes, Unicode and CRLF insertion passed.")
     }
 
     private static func verifyJavaScript() throws {
@@ -143,6 +181,55 @@ enum HTMLVerification {
         type("\">")
         guard view.string.hasSuffix("\"></button>") else { throw CocoaError(.fileWriteUnknown) }
         FileHandle.standardError.write(Data("JavaScript popup, Tab, Return, Unicode, inline handler and HTML handoff passed.\n".utf8))
+        view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
+        type("<style>.note {dis")
+        try key("\t", 48)
+        type("fl")
+        try key("\r", 36)
+        type(";}")
+        guard view.string.hasSuffix("<style>.note {display: flex;}</style>") else {
+            throw WordTransferError.incompatible("CSS 属性补全或括号配对失败。")
+        }
+        view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
+        type("<span style=\"text-al")
+        try key("\t", 48)
+        type("ce")
+        try key("\r", 36)
+        type(";\">")
+        guard view.string.hasSuffix("<span style=\"text-align: center;\"></span>") else {
+            throw WordTransferError.incompatible("行内 CSS 补全失败。")
+        }
+        try await verifyPreview(window)
+        FileHandle.standardError.write(Data("CSS keyboard completion, computed flex layout, inline alignment and script removal passed.\n".utf8))
         print("HTML window Tab, Return, auto-close, Unicode and live color passed.")
+    }
+
+    private static func verifyPreview(_ window: NSWindow) async throws {
+        func findWebView(_ view: NSView) -> WKWebView? {
+            if let web = view as? WKWebView { return web }
+            for child in view.subviews {
+                if let web = findWebView(child) { return web }
+            }
+            return nil
+        }
+        let check = """
+        (() => {
+            const block = document.querySelector('div.note');
+            const span = document.querySelector('span[style*="text-align"]');
+            return !!block && !!span && getComputedStyle(block).display === 'flex' &&
+                getComputedStyle(span).textAlign === 'center' && !document.querySelector('script,[onclick]');
+        })()
+        """
+        for _ in 0..<40 {
+            try await Task.sleep(for: .milliseconds(150))
+            guard let root = window.contentView, let web = findWebView(root) else { continue }
+            let correct: Bool = await withCheckedContinuation { continuation in
+                web.evaluateJavaScript(check, in: nil, in: .defaultClient) { result in
+                    continuation.resume(returning: (try? result.get() as? Bool) == true)
+                }
+            }
+            if correct { return }
+        }
+        throw WordTransferError.incompatible("HTML 预览未正确应用内嵌和行内 CSS。")
     }
 }
