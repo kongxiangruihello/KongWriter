@@ -32,6 +32,13 @@ final class InlineUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     @Published private(set) var canCheck = false
     @Published private(set) var ready = false
+    @Published private(set) var checkingInformation = false
+    @Published private var sessionInProgress = false
+
+    var canProbe: Bool {
+        ready && canCheck && !sessionInProgress && !checkingInformation && !canInstallPrepared
+    }
+
     @Published private(set) var startupFailure: String?
     @Published private(set) var availableVersion: String?
     @Published private(set) var status: String?
@@ -64,16 +71,26 @@ final class InlineUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
                 catch { NSLog("KongWriter could not save a recovery checkpoint: %@", error.localizedDescription) }
             }
         }
+        controller.updater.publisher(for: \.sessionInProgress).assign(to: &$sessionInProgress)
         controller.updater.publisher(for: \.canCheckForUpdates).assign(to: &$canCheck)
         controller.updater.automaticallyChecksForUpdates = UserDefaults.standard.bool(forKey: "writerCheckUpdatesOnLaunch")
         controller.updater.automaticallyDownloadsUpdates = UserDefaults.standard.bool(forKey: "writerPrepareUpdates")
     }
 
-    func check() {
-        guard canCheck else { return }
+    // The unified window owns discovery and settings. Ask Sparkle to present
+    // its interactive installer only when the user chooses to review an update.
+    func checkForInformation() {
+        guard canProbe, let updater = controller?.updater, !updater.sessionInProgress else { return }
         availableVersion = nil
         canRetry = false
-        waitForServer("正在连接更新服务器…")
+        checkingInformation = true
+        waitForServer("正在检查更新…")
+        updater.checkForUpdateInformation()
+    }
+
+    func reviewUpdate() {
+        guard canCheck, !checkingInformation, !canInstallPrepared, availableVersion != nil else { return }
+        canRetry = false
         controller?.checkForUpdates(nil)
     }
 
@@ -108,7 +125,7 @@ final class InlineUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
         statusTimer = Task { @MainActor [weak self] in
             do {
                 try await Task.sleep(for: .seconds(25))
-                self?.status = "更新传输偏慢。可在更新窗口取消，连接恢复后再试。"
+                self?.status = "更新服务器响应较慢，请稍候。"
             } catch {}
         }
     }
@@ -136,6 +153,8 @@ final class InlineUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
     }
 
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        checkingInformation = false
+        canRetry = false
         let version = item.displayVersionString
         availableVersion = allowedChannels(for: updater).contains("prerelease") && version == "0.1.0"
             ? "v0.1.0-alpha.\(item.versionString)" : version
@@ -160,6 +179,13 @@ final class InlineUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
     }
 
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
+        checkingInformation = false
+        availableVersion = nil
+        if (error as NSError).userInfo[SPUNoUpdateFoundReasonKey] != nil {
+            canRetry = false
+            changeStatus("当前渠道暂无适用于此 Mac 的新版本。")
+            return
+        }
         preparedInstaller = nil
         canInstallPrepared = false
         canRetry = true
