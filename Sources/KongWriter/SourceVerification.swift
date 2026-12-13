@@ -187,8 +187,7 @@ enum SourceWindowVerification {
                 try await Task.sleep(for: .milliseconds(300))
                 let createdKind = try created.verifyVisibleEditor()
                 results.append("new-" + createdKind.rawValue)
-                if kind == .html { try await verifyBrowserLaunch(created) }
-                created.close()
+                if kind != .html { created.close() }
 
                 let url = directory.appendingPathComponent("sample." + kind.suffix)
                 log("Opening " + kind.rawValue)
@@ -274,6 +273,8 @@ enum SourceWindowVerification {
                     throw CocoaError(.fileReadCorruptFile)
                 }
                 resumed.close()
+                // Finish the editor checks before handing focus to a fresh browser.
+                if kind == .html { try await verifyBrowserLaunch(created) }
             }
             try Data(results.joined(separator: "\n").utf8).write(to: receipt, options: .atomic)
         } catch {
