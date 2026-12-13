@@ -346,13 +346,13 @@ struct WriterHome: View {
             Button(action: chooseDocument) { Label("打开…", systemImage: "folder") }
             Menu {
                 Button("KongWriter 文稿") { newDocument(DraftDocument()) }
+                Divider()
                 Button("Word 文档（.docx）") {
                     failure = ""
                     do { try KongWriterWordDocument.create() }
                     catch { failure = "无法新建 Word 文档。\(error.localizedDescription)" }
                 }
                 .accessibilityIdentifier("writer-home-new-docx")
-                Divider()
                 SourceNewButtons()
             } label: {
                 Label("新建", systemImage: "plus")
