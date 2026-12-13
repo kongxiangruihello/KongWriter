@@ -119,7 +119,7 @@ enum SourceMarkup {
     private static let ignored: Set<String> = ["script", "style", "head", "iframe", "object", "embed", "svg", "template", "noscript"]
 
     private static func html(_ source: String) -> [SourcePreviewBlock] {
-        // Parse into inert text blocks. App content is never passed to a browser or HTML document importer.
+        // Keep formatted exports and the fallback preview independent of WebKit.
         let expression = #"(?s)<!--.*?(?:-->|$)|<(?:[^"'<>]|"[^"]*"|'[^']*')*>|[^<]+|<"#
         guard let regex = try? NSRegularExpression(pattern: expression) else { return [] }
         let plain = source as NSString

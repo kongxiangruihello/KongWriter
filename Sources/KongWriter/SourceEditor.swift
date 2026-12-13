@@ -12,7 +12,7 @@ struct SourceEditor: View {
     @ObservedObject private var workspace = WriterWorkspace.shared
     @Environment(\.scenePhase) private var phase
     @State private var editor: NSTextView?
-    @State private var preview: [SourcePreviewBlock] = []
+    @State private var preview = ""
     @State private var showPreview = false
     @StateObject private var writing = ImmersiveWriting()
     @AppStorage("markdownFocusParagraph") private var focusParagraph = false
@@ -45,7 +45,7 @@ struct SourceEditor: View {
                     .frame(minWidth: 220, maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityLabel(kind == .html ? "HTML 源码" : "\(kind.title) 正文")
                 if showPreview && kind == .html {
-                    SourcePreviewPane(blocks: preview).frame(minWidth: 162, maxWidth: .infinity, maxHeight: .infinity)
+                    HTMLPreviewPane(source: preview).frame(minWidth: 162, maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .overlay(alignment: .topTrailing) {
@@ -95,12 +95,7 @@ struct SourceEditor: View {
         .task(id: PreviewRequest(text: document.text, enabled: showPreview)) {
             guard showPreview, kind == .html else { return }
             do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
-            let source = document.text
-            let format = kind
-            let rendered = await Task.detached(priority: .userInitiated) {
-                SourceMarkup.blocks(source, kind: format)
-            }.value
-            if !Task.isCancelled { preview = rendered }
+            if !Task.isCancelled { preview = document.text }
         }
         .alert("文件操作未完成", isPresented: Binding(get: { !failure.isEmpty }, set: { if !$0 { failure = "" } })) {
             Button("关闭", role: .cancel) { failure = "" }
@@ -256,6 +251,18 @@ struct SourceEditor: View {
 
     private var insertionMenu: some View {
         Menu("插入") {
+            if kind == .html {
+                Button("CSS 样式表") {
+                    guard let editor, !editor.hasMarkedText() else { return }
+                    let edit = CSSSyntax.styleInsertion(in: editor.string)
+                    editor.breakUndoCoalescing()
+                    editor.insertText(edit.text, replacementRange: edit.range)
+                    editor.setSelectedRange(edit.selection)
+                    editor.scrollRangeToVisible(edit.selection)
+                    editor.breakUndoCoalescing()
+                    editor.window?.makeFirstResponder(editor)
+                }
+            }
             ForEach(MarkupTools.Command.insertionItems(for: kind), id: \.self) { command in
                 Button(command.title) { insertMarkup(command) }
             }
@@ -302,7 +309,13 @@ struct SourceEditor: View {
                 Divider()
             }
             if kind == .html {
-                Text("HTML 输入 < 或属性名前缀可查看建议，输入 > 自动配对。\\nJavaScript 在 <script> 或 onclick 等事件中输入 document.、console. 或变量名前缀即可补全。\\n⌥Esc 手动唤出，↑ ↓ 选择，Tab 或回车确认，Esc 关闭。")
+                Text("""
+                HTML 输入 < 或属性名前缀可查看建议，输入 > 自动配对。
+                CSS 可用「插入」添加 <style>，也可在 style="" 内编写。输入属性名或值的开头即可补全。
+                JavaScript 在 <script> 或 onclick 等事件中输入 document.、console. 或变量名前缀即可补全。
+                ⌥Esc 手动唤出，↑ ↓ 选择，Tab 或回车确认，Esc 关闭。
+                预览仅显示文稿内的样式，不运行文稿脚本或加载外部资源。
+                """)
                     .lineSpacing(5)
                 Divider()
             }

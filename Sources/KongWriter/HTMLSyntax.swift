@@ -3,7 +3,7 @@ import Foundation
 /// HTML source only. No WebView, script execution, or resource loading.
 /// Both coloring and completions use UTF-16 offsets into the same source.
 enum HTMLSyntax {
-    enum Kind: Sendable { case declaration, comment, tag, attribute, value, entity, punctuation }
+    enum Kind: Sendable { case declaration, comment, tag, attribute, value, entity, punctuation, cssSelector, cssProperty, cssValue, cssNumber, cssRule }
     struct Token: Sendable {
         let kind: Kind
         let range: NSRange
@@ -25,6 +25,7 @@ enum HTMLSyntax {
         var tokens = [Token]()
         var stack = [String]()
         var partial: Partial?
+        var css: CSSSyntax.Region?
         var javascriptStart: Int?
         var priorScripts: [NSRange] = []
     }
@@ -77,6 +78,7 @@ enum HTMLSyntax {
 
     private static func scan(_ text: NSString, end: Int, color: Bool) -> Scan {
         var output = Scan()
+        var styleStart: Int?
         var scriptStart: Int?
         var module = false
         var i = 0
@@ -92,6 +94,11 @@ enum HTMLSyntax {
             let found = text.range(of: needle, options: [], range: NSRange(location: i, length: end - i))
             return found.location == NSNotFound ? end : NSMaxRange(found)
         }
+        func style(_ start: Int, _ stop: Int, inline: Bool, open: Bool) {
+            let region = CSSSyntax.Region(start: start, inline: inline)
+            if color { output.tokens += CSSSyntax.tokens(text, region: region, end: stop) }
+            else if open { output.css = region }
+        }
         while i < end {
             if Task.isCancelled { return output }
             if let last = output.stack.last, raw.contains(last) {
@@ -102,12 +109,18 @@ enum HTMLSyntax {
                     let tail = text.range(of: "</", options: .backwards, range: NSRange(location: i, length: end - i))
                     if !color, tail.location != NSNotFound, target.hasPrefix(substring(tail.location, end).lowercased()) {
                         output.partial = Partial(name: substring(NSMaxRange(tail), end), closing: true, nameStart: NSMaxRange(tail))
+                    } else if let styleStart, last == "style" {
+                        style(styleStart, end, inline: false, open: true)
                     } else if !color, last == "script" {
                         output.javascriptStart = scriptStart
                     }
                     break
                 }
                 if nameChar(at(NSMaxRange(found))) { i = NSMaxRange(found); continue }
+                if let start = styleStart, last == "style" {
+                    style(start, found.location, inline: false, open: false)
+                }
+                styleStart = nil
                 if let start = scriptStart, last == "script", !module {
                     output.priorScripts.append(NSRange(location: start, length: found.location - start))
                 }
@@ -140,7 +153,7 @@ enum HTMLSyntax {
             let lower = name.lowercased()
             token(.tag, nameStart, i)
             var tag = Partial(name: name, closing: closing, nameStart: nameStart)
-            var scriptType = ""
+            var contentType = ""
             if i == end { output.partial = tag; break }
             while i < end {
                 skipSpaces()
@@ -157,9 +170,13 @@ enum HTMLSyntax {
                         if let match = output.stack.lastIndex(of: lower) { output.stack.removeSubrange(match...) }
                     } else if !slash && !voids.contains(lower) {
                         output.stack.append(lower)
-                        if !color, lower == "script", !tag.attributes.contains("src"), scriptTypes.contains(scriptType) {
+                        if lower == "style", contentType.isEmpty || contentType == "text/css" {
+                            styleStart = i
+                            if i == end { style(i, i, inline: false, open: true) }
+                        }
+                        if !color, lower == "script", !tag.attributes.contains("src"), scriptTypes.contains(contentType) {
                             scriptStart = i
-                            module = scriptType == "module"
+                            module = contentType == "module"
                             if i == end { output.javascriptStart = i }
                         }
                     }
@@ -186,6 +203,7 @@ enum HTMLSyntax {
                     while i < end && at(i) != quote { i += 1 }
                     if i == end {
                         token(.value, value, i)
+                        if attribute == "style" { style(value + 1, i, inline: true, open: true) }
                         if !color, events.contains(attribute) { output.javascriptStart = value + 1 }
                         break
                     }
@@ -195,9 +213,12 @@ enum HTMLSyntax {
                 }
                 token(.value, value, i)
                 let quoted = quote == 34 || quote == 39
-                if lower == "script", attribute == "type" {
+                if attribute == "style" {
+                    style(value + (quoted ? 1 : 0), i - (quoted ? 1 : 0), inline: true, open: !quoted && i == end)
+                }
+                if (lower == "script" || lower == "style"), attribute == "type" {
                     let valueText = substring(value + (quoted ? 1 : 0), i - (quoted ? 1 : 0))
-                    scriptType = valueText.components(separatedBy: ";")[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    contentType = valueText.components(separatedBy: ";")[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 }
                 if i == end {
                     if !color, !quoted, events.contains(attribute) { output.javascriptStart = value }
@@ -214,6 +235,16 @@ enum HTMLSyntax {
             text.compare(value, options: .caseInsensitive, range: NSRange(location: offset, length: length)) == .orderedSame
     }
 
+    static func cssPunctuation(_ source: String, at caret: Int, input: String) -> String? {
+        let text = source as NSString
+        guard (1...1_000_000).contains(caret), caret <= text.length,
+              let region = scan(text, end: caret, color: false).css,
+              CSSSyntax.canPair(text, region: region, caret: caret) else { return nil }
+        if input == "{", !region.inline, !nextIs(text, caret, "}") { return "{}" }
+        if (input == "}" || input == ";"), nextIs(text, caret, input) { return "" }
+        return nil
+    }
+
     static func closingSuffix(_ source: String, at caret: Int) -> String? {
         let text = source as NSString
         guard (1...1_000_000).contains(caret), caret <= text.length,
@@ -228,6 +259,9 @@ enum HTMLSyntax {
         let text = source as NSString
         guard (1...1_000_000).contains(caret), caret <= text.length else { return [] }
         let result = scan(text, end: caret, color: false)
+        if let region = result.css {
+            return CSSSyntax.suggestions(text, region: region, caret: caret, manual: manual)
+        }
         if let start = result.javascriptStart {
             return JavaScriptCompletion.suggestions(in: text, from: start, caret: caret,
                                                     previous: result.priorScripts, manual: manual)
