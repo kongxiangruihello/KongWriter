@@ -9,6 +9,7 @@ final class HTMLTextView: WordDropTextView {
     private var anchor = NSNotFound
     private var choices: [HTMLSyntax.Suggestion] = []
     private var current = 0
+    private var manualCompletion = false
     var hasSuggestions: Bool { popup != nil }
 
     func scheduleColors() {
@@ -70,23 +71,24 @@ final class HTMLTextView: WordDropTextView {
             return
         }
         super.insertText(string, replacementRange: replacementRange)
-        guard direct, let input, input.utf16.count == 1, let char = input.first, char.isASCII,
-              char.isLetter || char.isNumber || "</ -:".contains(char) else { return }
+        guard direct, let input, input.utf16.count == 1, let char = input.first,
+              char.isLetter || char.isNumber || "</ -:.$_".contains(char) else { return }
         showCompletions()
     }
 
     func requestCompletion() {
         guard !hasMarkedText() else { return }
         window?.makeFirstResponder(self)
-        showCompletions()
+        showCompletions(manual: true)
     }
 
-    private func showCompletions() {
+    private func showCompletions(manual: Bool = false) {
         dismissCompletion()
         guard isEditable, let window, window.firstResponder === self,
               !hasMarkedText(), selectedRange().length == 0 else { return }
+        manualCompletion = manual
         anchor = selectedRange().location
-        choices = HTMLSyntax.suggestions(string, at: anchor)
+        choices = HTMLSyntax.suggestions(string, at: anchor, manual: manualCompletion)
         guard !choices.isEmpty else { return }
         current = 0
         displayChoices()
@@ -97,7 +99,7 @@ final class HTMLTextView: WordDropTextView {
         let caret = window.convertFromScreen(firstRect(forCharacterRange: selectedRange(), actualRange: nil))
         let area = scroll.convert(scroll.bounds, to: nil)
         let height = CGFloat(choices.count) * 25 + 10
-        let width = min(230, area.width - 8)
+        let width = min(285, area.width - 8)
         guard width > 60, area.height > height else { return }
         let x = max(area.minX + 4, min(caret.minX, area.maxX - width - 4))
         let y = caret.minY - height - 3 > area.minY ? caret.minY - height - 3 : min(caret.maxY + 3, area.maxY - height)
@@ -123,7 +125,7 @@ final class HTMLTextView: WordDropTextView {
     private func accept(_ index: Int) {
         guard choices.indices.contains(index), !hasMarkedText(), isEditable,
               selectedRange() == NSRange(location: anchor, length: 0),
-              HTMLSyntax.suggestions(string, at: anchor) == choices else { dismissCompletion(); return }
+              HTMLSyntax.suggestions(string, at: anchor, manual: manualCompletion) == choices else { dismissCompletion(); return }
         let item = choices[index]
         dismissCompletion()
         breakUndoCoalescing()
@@ -197,6 +199,6 @@ private struct HTMLCompletionList: View {
         .padding(5)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
         .overlay(RoundedRectangle(cornerRadius: 9).stroke(.secondary.opacity(0.3)))
-        .accessibilityLabel("HTML 代码补全")
+        .accessibilityLabel("HTML 与 JavaScript 代码补全")
     }
 }

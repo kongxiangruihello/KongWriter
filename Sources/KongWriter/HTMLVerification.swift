@@ -49,7 +49,49 @@ enum HTMLVerification {
               HTMLSyntax.closingSuffix("<div</div>", at: 4) == nil else {
             throw WordTransferError.incompatible("HTML 标签、属性或闭合识别错误。")
         }
+        try verifyJavaScript()
         print("Plain text literal markers, HTML token colors, tag pairing and attribute suggestions passed.")
+    }
+
+    private static func verifyJavaScript() throws {
+        func first(_ code: String, after: String = "", manual: Bool = false) -> HTMLSyntax.Suggestion? {
+            HTMLSyntax.suggestions(code + after, at: code.utf16.count, manual: manual).first
+        }
+        let script = "𠮷<script>"
+        guard first(script + "console.lo")?.insertion == "log()",
+              first(script + "console.lo")?.cursor == 4,
+              first(script + "console.lo", after: "g('原文')")?.insertion == "log",
+              first(script + "console.lo", after: "g('原文')")?.range.length == 3,
+              first(script + "document.getEl")?.insertion == "getElementById()",
+              first(script + "document.querySelector('#a')?.classL")?.insertion == "classList",
+              first(script + "const node = document.getElementById('id'); node.addE")?.insertion == "addEventListener()",
+              first(script + "const rows = [1,2]; rows.ma")?.insertion == "map()",
+              first(script + "const config = { title: '经学', count: 1 }; config.ti")?.insertion == "title",
+              first(script + "let 课程名称 = '经学'; 课程")?.insertion == "课程名称",
+              first(script + "function renderNotes(){} ren")?.insertion == "renderNotes()",
+              first(script + "const note = 1; " + "</script><script>not")?.insertion == "note",
+              first("<script type='module'>JSON.str")?.insertion == "stringify()",
+              first("<button onclick=\"event.pre")?.insertion == "preventDefault()",
+              first("<input oninput='this.val")?.insertion == "value",
+              first("<button oncli")?.insertion == "onclick=\"\"",
+              first(script + "const title = `书名 ${document.ti")?.insertion == "title",
+              first(script + " ", manual: true) != nil,
+              first(script + "console.")?.insertion == "log()" else {
+            throw WordTransferError.incompatible("JavaScript 上下文、对象成员或替换范围错误。")
+        }
+        for code in [script + "// console.lo", script + "/* document.qu", script + "let a = 'console.lo",
+                     script + "`document.qu", script + "let r = /console.lo", "<p>console.lo",
+                     "<style>console.lo", "<script type='application/ld+json'>console.lo",
+                     "<script src='external.js'>console.lo", "<div title='console.lo", "<!-- <script>console.lo",
+                     script + "/* const phantom = 1 */ pha", script + "const str = 'let phantom'; pha",
+                     script + "</script>console.lo"] {
+            guard first(code) == nil else { throw WordTransferError.incompatible("非脚本区域触发了 JavaScript 补全。") }
+        }
+        guard first(script + "</sc")?.insertion == "script>",
+              first(script + "console.log(1)</script><di")?.insertion == "div></div>" else {
+            throw WordTransferError.incompatible("脚本结束后未切回 HTML 补全。")
+        }
+        print("JavaScript globals, DOM, members, local names, event handlers and suppression checks passed.")
     }
 
     static func verifyWindow(_ view: HTMLTextView) async throws {
@@ -82,6 +124,25 @@ enum HTMLVerification {
         guard view.string.hasSuffix("<div class=\"note\">中文𠮷</div><p></p>"), tag.location != NSNotFound,
               view.textStorage?.attribute(.foregroundColor, at: tag.location, effectiveRange: nil) as? NSColor == .systemBlue
             else { throw WordTransferError.incompatible("HTML 窗口代码着色、标签补全或属性补全失败。") }
+        view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
+        type("<script>console.lo")
+        guard view.hasSuggestions else { throw WordTransferError.incompatible("脚本补全列表未显示。") }
+        try key("\t", 48)
+        type("'讲稿𠮷'")
+        guard view.string.hasSuffix("<script>console.log('讲稿𠮷')</script>") else {
+            throw WordTransferError.incompatible("JavaScript 补全后光标未进入括号。")
+        }
+        view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
+        type("<button onclick=\"document.que")
+        try key("\r", 36)
+        type("'#notes'")
+        guard view.string.hasSuffix("<button onclick=\"document.querySelector('#notes')") else {
+            throw WordTransferError.incompatible("行内事件的函数补全失败。")
+        }
+        view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
+        type("\">")
+        guard view.string.hasSuffix("\"></button>") else { throw CocoaError(.fileWriteUnknown) }
+        FileHandle.standardError.write(Data("JavaScript popup, Tab, Return, Unicode, inline handler and HTML handoff passed.\n".utf8))
         print("HTML window Tab, Return, auto-close, Unicode and live color passed.")
     }
 }
