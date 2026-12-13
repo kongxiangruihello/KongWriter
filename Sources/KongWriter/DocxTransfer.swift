@@ -344,16 +344,20 @@ enum DocxTransfer {
             .map { "\($0.key)（\($0.value)）" }, notes: orderedNotes, changes: changes, preview: preview, original: original)
     }
 
+    static func blankDocument() throws -> Data {
+        try packageData([NSAttributedString(string: "")], notes: [], restartPerSection: false)
+    }
+
     static func write(_ text: NSAttributedString, notes: [WriterNote] = [], to url: URL) throws {
-        try writeParts([text], notes: notes, restartPerSection: false, to: url)
+        try writeExclusive(packageData([text], notes: notes, restartPerSection: false), to: url)
     }
 
     static func writeSections(_ sections: [NSAttributedString], notes: [WriterNote], to url: URL) throws {
-        try writeParts(sections, notes: notes, restartPerSection: true, to: url)
+        try writeExclusive(packageData(sections, notes: notes, restartPerSection: true), to: url)
     }
 
-    private static func writeParts(_ sections: [NSAttributedString], notes: [WriterNote],
-                                   restartPerSection: Bool, to url: URL) throws {
+    private static func packageData(_ sections: [NSAttributedString], notes: [WriterNote],
+                                    restartPerSection: Bool) throws -> Data {
         let archive = try Archive(accessMode: .create)
         let lookup = Dictionary(uniqueKeysWithValues: notes.map { ($0.id, $0) })
         let footnoteSettings = restartPerSection ? #"<w:footnotePr><w:numRestart w:val="eachSect"/></w:footnotePr>"# : ""
@@ -429,7 +433,7 @@ enum DocxTransfer {
             }
         }
         guard let data = archive.data else { throw WordTransferError.malformed }
-        try writeExclusive(data, to: url)
+        return data
     }
 
     static func writeExclusive(_ data: Data, to url: URL) throws {
@@ -447,6 +451,11 @@ enum DocxTransfer {
     }
 
     private static func paragraphs(from text: NSAttributedString, references: [Int: Int]) throws -> String {
+        // Give the first typed characters a real run for formatting and citations
+        // without inserting any visible placeholder into a blank document.
+        if text.length == 0 {
+            return #"<w:p><w:pPr><w:pStyle w:val="Normal"/></w:pPr><w:r><w:t xml:space="preserve"/></w:r></w:p>"#
+        }
         let plain = text.string as NSString
         guard validXML(text.string) else { throw WordTransferError.incompatible("文稿有 DOCX 不支持的控制字符。") }
         var chunks: [String] = []
