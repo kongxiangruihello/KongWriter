@@ -37,13 +37,13 @@ struct SourceEditor: View {
             if originalChanged { conflictNotice }
             HSplitView {
                 SourceTextView(text: $document.text, view: $editor, pointSize: CGFloat(pointSize.wrappedValue),
-                               markdown: kind == .markdown, immersive: immersive, focusParagraph: focusParagraph, toggleFocus: toggleFocus,
+                               kind: kind, immersive: immersive, focusParagraph: focusParagraph, toggleFocus: toggleFocus,
                                initialCaret: fileURL.flatMap { workspace.entry(for: $0)?.caret } ?? (fileURL == nil && kind == .html ? MarkupTools.bodyStart(in: document.text) : nil),
                                selectionChanged: { caret in
                                    if let fileURL { workspace.remember(fileURL, chapter: nil, caret: caret) }
                                })
                     .frame(minWidth: 220, maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityLabel(kind == .markdown ? "Markdown 正文" : "\(kind.title) 源码")
+                    .accessibilityLabel(kind == .html ? "HTML 源码" : "\(kind.title) 正文")
                 if showPreview && kind == .html {
                     SourcePreviewPane(blocks: preview).frame(minWidth: 162, maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -113,7 +113,7 @@ struct SourceEditor: View {
     }
 
     private func toggleFocus() {
-        guard kind == .markdown, let md = editor as? MarkdownTextView else { return }
+        guard let md = editor as? WritingTextView else { return }
         writing.toggle(md)
     }
 
@@ -162,7 +162,7 @@ struct SourceEditor: View {
                 toolbarCommand(command, inMenu: false)
             }
             if kind == .html { previewButton }
-            if kind == .markdown {
+            if kind != .html {
                 tool("沉浸式写作（⌘D）", symbol: "arrow.up.left.and.arrow.down.right", action: toggleFocus)
             }
             moreMenu(hidden: optionalCommands.dropFirst(visibleCount))
@@ -197,10 +197,15 @@ struct SourceEditor: View {
                 ForEach(hidden, id: \.self) { command in toolbarCommand(command, inMenu: true) }
                 Divider()
             }
-            if kind == .markdown {
+            if kind != .html {
                 Button("沉浸式写作（⌘D）", action: toggleFocus)
                 Toggle("沉浸式写作时聚焦当前段落", isOn: $focusParagraph)
                 Divider()
+            } else {
+                Button("代码补全（⌥Esc）") { (editor as? HTMLTextView)?.requestCompletion() }
+                Divider()
+            }
+            if kind == .markdown {
                 Button("文章大纲…") { showOutline = true }
                 paragraphMenu
             }
@@ -293,6 +298,11 @@ struct SourceEditor: View {
             Text("\(kind.title) 语法参考").font(.headline)
             if kind == .markdown {
                 Text("⌘B 粗体　⌘I 斜体　⌘K 链接　⇧⌘C 行内代码\n⌘1–6 标题　⌘0 正文　⇧⌘J 引用\n⇧⌘U 无序列表　⇧⌘O 有序列表　⇧⌘T 任务\n⌘D 沉浸式写作　Esc 退出沉浸式写作\n移到右上角可切换段落聚焦或退出全屏写作")
+                    .lineSpacing(5)
+                Divider()
+            }
+            if kind == .html {
+                Text("输入 < 或属性名前缀可查看建议，⌥Esc 可手动唤出。\n↑ ↓ 选择，Tab 或回车确认，Esc 关闭。输入 > 自动闭合普通标签。")
                     .lineSpacing(5)
                 Divider()
             }
@@ -492,7 +502,7 @@ private struct SourceTextView: NSViewRepresentable {
     @Binding var text: String
     @Binding var view: NSTextView?
     let pointSize: CGFloat
-    let markdown: Bool
+    let kind: WriterSourceKind
     let immersive: Bool
     let focusParagraph: Bool
     let toggleFocus: () -> Void
@@ -505,8 +515,12 @@ private struct SourceTextView: NSViewRepresentable {
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
-        let editor: WordDropTextView = markdown ? MarkdownTextView(usingTextLayoutManager: true)
-            : WordDropTextView(usingTextLayoutManager: true)
+        let editor: WordDropTextView
+        switch kind {
+        case .markdown: editor = MarkdownTextView(usingTextLayoutManager: true)
+        case .plain: editor = WritingTextView(usingTextLayoutManager: true)
+        case .html: editor = HTMLTextView(usingTextLayoutManager: true)
+        }
         editor.registerForDraggedTypes([.fileURL])
         editor.isRichText = false
         editor.importsGraphics = false
@@ -530,14 +544,15 @@ private struct SourceTextView: NSViewRepresentable {
         }
         editor.delegate = context.coordinator
         scroll.documentView = editor
-        if let md = editor as? MarkdownTextView {
+        if let md = editor as? WritingTextView {
             md.toggleFocus = toggleFocus
             md.presentation.configure(md, size: pointSize, immersive: immersive, focusParagraph: focusParagraph)
         }
+        if let html = editor as? HTMLTextView { html.scheduleColors() }
         let output = $view
         Task { @MainActor in
             output.wrappedValue = editor
-            if markdown, let window = editor.window, !(window.firstResponder is NSTextView) {
+            if let window = editor.window, !(window.firstResponder is NSTextView) {
                 window.makeFirstResponder(editor)
             }
         }
@@ -545,24 +560,27 @@ private struct SourceTextView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
-        if let md = scroll.documentView as? MarkdownTextView { md.toggleFocus = nil }
+        (scroll.documentView as? HTMLTextView)?.stopEditingHTML()
+        if let md = scroll.documentView as? WritingTextView { md.toggleFocus = nil }
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.text = $text
         context.coordinator.selectionChanged = selectionChanged
         guard let editor = scroll.documentView as? NSTextView, !editor.hasMarkedText() else { return }
-        if let md = editor as? MarkdownTextView {
+        if let md = editor as? WritingTextView {
             md.toggleFocus = toggleFocus
             md.presentation.configure(md, size: pointSize, immersive: immersive, focusParagraph: focusParagraph)
         } else if editor.font?.pointSize != pointSize {
             editor.font = .monospacedSystemFont(ofSize: pointSize, weight: .regular)
+            (editor as? HTMLTextView)?.scheduleColors()
         }
         guard editor.string != text else { return }
         let old = editor.selectedRange().location
         editor.string = text
+        (editor as? HTMLTextView)?.scheduleColors()
         editor.setSelectedRange(NSRange(location: min(old, text.utf16.count), length: 0))
-        if let md = editor as? MarkdownTextView {
+        if let md = editor as? WritingTextView {
             md.presentation.configure(md, size: pointSize, immersive: immersive, focusParagraph: focusParagraph, reset: true)
         }
     }
@@ -571,19 +589,21 @@ private struct SourceTextView: NSViewRepresentable {
         var selectionChanged: ((Int) -> Void)?
         func textViewDidChangeSelection(_ notification: Notification) {
             guard let editor = notification.object as? NSTextView, editor.selectedRange().location != NSNotFound else { return }
-            if let md = editor as? MarkdownTextView { md.presentation.schedule(md) }
+            if let md = editor as? WritingTextView { md.presentation.schedule(md) }
+            (editor as? HTMLTextView)?.checkCompletionPosition()
             selectionChanged?(editor.selectedRange().location)
         }
         var text: Binding<String>
         init(_ text: Binding<String>) { self.text = text }
 
         func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
-            (textView as? MarkdownTextView)?.presentation.willEdit(range, replacement: replacementString)
+            (textView as? WritingTextView)?.presentation.willEdit(range, replacement: replacementString)
             return true
         }
 
         func textDidChange(_ notification: Notification) {
-            if let md = notification.object as? MarkdownTextView { md.presentation.schedule(md, changed: true) }
+            (notification.object as? HTMLTextView)?.scheduleColors()
+            if let md = notification.object as? WritingTextView { md.presentation.schedule(md, changed: true) }
             guard let editor = notification.object as? NSTextView, !editor.hasMarkedText(),
                   text.wrappedValue != editor.string else { return }
             text.wrappedValue = editor.string

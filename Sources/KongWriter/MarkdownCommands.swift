@@ -65,11 +65,31 @@ extension MarkupTools {
 }
 
 @MainActor
-final class MarkdownTextView: WordDropTextView {
+class WritingTextView: WordDropTextView {
     var toggleFocus: (() -> Void)?
     var immersive = false
     let presentation = MarkdownPresentation()
 
+    override func cancelOperation(_ sender: Any?) {
+        if immersive && !hasMarkedText() && enclosingScrollView?.isFindBarVisible != true { toggleFocus?() }
+        else { super.cancelOperation(sender) }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        updateMargins()
+    }
+
+    func updateMargins() {
+        let inset = immersive || self is MarkdownTextView
+            ? NSSize(width: max(20, (bounds.width - (immersive ? 680 : 840)) / 2), height: immersive ? 52 : 20)
+            : NSSize(width: 20, height: 18)
+        if textContainerInset != inset { textContainerInset = inset }
+    }
+}
+
+@MainActor
+final class MarkdownTextView: WritingTextView {
     func applyMarkdown(_ command: MarkupTools.Command) {
         guard !hasMarkedText(), isEditable,
               let edit = MarkupTools.edit(command, kind: .markdown, source: string, selection: selectedRange()) else { return }
@@ -94,7 +114,6 @@ final class MarkdownTextView: WordDropTextView {
             case "b": applyMarkdown(.bold)
             case "i": applyMarkdown(.italic)
             case "k": applyMarkdown(.link)
-            case "d": if !event.isARepeat { toggleFocus?() }
             case "0", "1", "2", "3", "4", "5", "6": applyMarkdown(.heading(Int(key) ?? 0))
             default: return false
             }
@@ -114,21 +133,6 @@ final class MarkdownTextView: WordDropTextView {
         return false
     }
 
-    override func cancelOperation(_ sender: Any?) {
-        if immersive && !hasMarkedText() && enclosingScrollView?.isFindBarVisible != true { toggleFocus?() }
-        else { super.cancelOperation(sender) }
-    }
-
-    override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(newSize)
-        updateMargins()
-    }
-
-    func updateMargins() {
-        let inset = NSSize(width: max(20, (bounds.width - (immersive ? 680 : 840)) / 2),
-                           height: immersive ? 52 : 20)
-        if textContainerInset != inset { textContainerInset = inset }
-    }
 }
 
 // Dispatch before SwiftUI menus claim e.g. ⌘B. Leave sheets, search fields,
@@ -138,7 +142,7 @@ final class SourceDocumentNSWindow: NSWindow {
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, event.keyCode == 53, attachedSheet == nil,
            event.modifierFlags.intersection([.command, .option, .shift, .control]).isEmpty,
-           let editor = firstResponder as? MarkdownTextView, editor.immersive,
+           let editor = firstResponder as? WritingTextView, editor.immersive,
            !editor.hasMarkedText(), editor.enclosingScrollView?.isFindBarVisible != true {
             if !event.isARepeat { editor.cancelOperation(nil) }
             return
@@ -147,8 +151,14 @@ final class SourceDocumentNSWindow: NSWindow {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if attachedSheet == nil, let editor = firstResponder as? MarkdownTextView,
-           editor.handleMarkdownKey(event) { return true }
+        if attachedSheet == nil, let editor = firstResponder as? WritingTextView, !editor.hasMarkedText() {
+            if event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+               event.charactersIgnoringModifiers?.lowercased() == "d" {
+                if !event.isARepeat { editor.toggleFocus?() }
+                return true
+            }
+            if let md = editor as? MarkdownTextView, md.handleMarkdownKey(event) { return true }
+        }
         return super.performKeyEquivalent(with: event)
     }
 }

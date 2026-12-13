@@ -53,7 +53,7 @@ def verify_source_windows(binary, scratch):
             wait_until(home_receipt.exists, timeout=30)
             assert home_receipt.read_text() == "KongWriter home"
             print("The packaged app opened the writing home at launch.", flush=True)
-            wait_until(source_receipt.exists, timeout=35)
+            wait_until(source_receipt.exists, timeout=55)
             actual = source_receipt.read_text().splitlines()
             assert actual == expected, f"Source windows: {actual}"
         finally:

@@ -56,6 +56,7 @@ enum SourceVerification {
         try verifyPlainTextTools()
         try verifyMarkupTools()
         try verifyLiveMarkdown()
+        try HTMLVerification.run()
         print("Source format encoding, safe markup preview and headings passed.")
     }
 
@@ -197,8 +198,8 @@ enum SourceWindowVerification {
                 let editor = try opened.verificationEditor()
                 let before = editor.string
                 let originalFrame = editor.window?.frame
-                if kind == .markdown {
-                    guard let md = editor as? MarkdownTextView, let window = md.window,
+                if kind != .html {
+                    guard let md = editor as? WritingTextView, let window = md.window,
                           window.makeFirstResponder(md) else { throw CocoaError(.fileReadUnknown) }
                     func command(_ key: String, code: UInt16) throws {
                         guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
@@ -206,14 +207,16 @@ enum SourceWindowVerification {
                                                           characters: key, charactersIgnoringModifiers: key,
                                                           isARepeat: false, keyCode: code),
                               window.performKeyEquivalent(with: event) else {
-                            throw WordTransferError.incompatible("快捷键未送达 Markdown 编辑区。")
+                            throw WordTransferError.incompatible("快捷键未送达写作编辑区。")
                         }
                     }
                     md.setSelectedRange(NSRange(location: 0, length: 4))
-                    try command("b", code: 11)
-                    try await Task.sleep(for: .milliseconds(80))
-                    guard md.string.hasPrefix("**Kong**") else { throw CocoaError(.fileWriteUnknown) }
-                    try command("b", code: 11)
+                    if kind == .markdown {
+                        try command("b", code: 11)
+                        try await Task.sleep(for: .milliseconds(80))
+                        guard md.string.hasPrefix("**Kong**") else { throw CocoaError(.fileWriteUnknown) }
+                        try command("b", code: 11)
+                    } else if md is MarkdownTextView { throw CocoaError(.fileReadUnknown) }
                     let originalSelection = md.selectedRange()
                     try command("d", code: 2)
                     try await waitForScreen(window, full: true)
@@ -225,6 +228,10 @@ enum SourceWindowVerification {
                 let caret = min(4, before.utf16.count)
                 editor.setSelectedRange(NSRange(location: caret, length: 0))
                 editor.insertText("续写𠮷", replacementRange: editor.selectedRange())
+                if kind == .html {
+                    guard let html = editor as? HTMLTextView else { throw CocoaError(.fileReadUnknown) }
+                    try await HTMLVerification.verifyWindow(html)
+                }
                 let expected = editor.string
                 guard expected != before else { throw CocoaError(.fileWriteUnknown) }
                 let deadline = Date().addingTimeInterval(9)
@@ -233,7 +240,7 @@ enum SourceWindowVerification {
                     try await Task.sleep(for: .milliseconds(100))
                 }
                 guard try String(contentsOf: url, encoding: .utf8) == expected else { throw CocoaError(.fileWriteUnknown) }
-                if let md = editor as? MarkdownTextView, let window = md.window, let originalFrame {
+                if let md = editor as? WritingTextView, let window = md.window, let originalFrame {
                     let selection = md.selectedRange()
                     guard let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                                                         timestamp: 0, windowNumber: window.windowNumber, context: nil,
@@ -246,7 +253,7 @@ enum SourceWindowVerification {
                           abs(window.frame.height - originalFrame.height) < 2 else {
                         throw WordTransferError.incompatible("退出沉浸式写作后窗口大小或选区未恢复。")
                     }
-                    log("Immersive writing entered full screen, autosaved, and restored the window and selection on Escape.")
+                    log(kind.rawValue + " immersive writing entered full screen, autosaved, and restored the window and selection on Escape.")
                 }
                 editor.setSelectedRange(NSRange(location: caret, length: 0))
                 WriterWorkspace.shared.persist()
