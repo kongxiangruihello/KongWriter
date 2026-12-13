@@ -187,7 +187,7 @@ enum SourceWindowVerification {
                 try await Task.sleep(for: .milliseconds(300))
                 let createdKind = try created.verifyVisibleEditor()
                 results.append("new-" + createdKind.rawValue)
-                if kind != .html { created.close() }
+                created.close()
 
                 let url = directory.appendingPathComponent("sample." + kind.suffix)
                 log("Opening " + kind.rawValue)
@@ -232,7 +232,17 @@ enum SourceWindowVerification {
                 if kind == .html {
                     guard let html = editor as? HTMLTextView else { throw CocoaError(.fileReadUnknown) }
                     try await HTMLVerification.verifyWindow(html)
-                    html.insertText("<p>浏览器预览𠮷</p>", replacementRange: html.selectedRange())
+                    html.setSelectedRange(NSRange(location: html.string.utf16.count, length: 0))
+                    html.insertText("""
+                    <meta charset="utf-8"><link rel="stylesheet" href="./page.css">
+                    <p>浏览器预览𠮷</p>
+                    <script>
+                    window.addEventListener("load", () => {
+                        const style = getComputedStyle(document.querySelector(".note"));
+                        document.body.dataset.preview = style.display + "|" + style.color;
+                    });
+                    </script>
+                    """, replacementRange: html.selectedRange())
                     let preview = try await html.browserPreviewURL()
                     guard preview.standardizedFileURL == url.standardizedFileURL.resolvingSymlinksInPath(),
                           try String(contentsOf: preview, encoding: .utf8) == html.string else {
@@ -273,9 +283,11 @@ enum SourceWindowVerification {
                     throw CocoaError(.fileReadCorruptFile)
                 }
                 resumed.close()
-                // Finish the editor checks before handing focus to a fresh browser.
-                if kind == .html { try await verifyBrowserLaunch(created) }
             }
+            // Finish the editor checks before handing focus to a fresh browser.
+            let browserDocument = KongWriterSourceDocument.create(.html)
+            try await Task.sleep(for: .milliseconds(350))
+            try await verifyBrowserLaunch(browserDocument)
             try Data(results.joined(separator: "\n").utf8).write(to: receipt, options: .atomic)
         } catch {
             try? Data(error.localizedDescription.utf8).write(to: receipt, options: .atomic)

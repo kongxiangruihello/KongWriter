@@ -49,16 +49,6 @@ def verify_source_windows(binary, scratch):
         (scratch / f"sample.{suffix}").write_text("KongWriter 《論語》𠮷", encoding="utf-8")
         expected += [f"new-{kind}", f"open-{kind}"]
     (scratch / "page.css").write_text(".note { color: rgb(12, 34, 56); }", encoding="utf-8")
-    with (scratch / "sample.html").open("a", encoding="utf-8") as page:
-        page.write("""
-        <meta charset="utf-8"><link rel="stylesheet" href="./page.css">
-        <script>
-        window.addEventListener("load", () => {
-            const style = getComputedStyle(document.querySelector(".note"));
-            document.body.dataset.preview = style.display + "|" + style.color;
-        });
-        </script>
-        """)
     with subprocess.Popen([binary, "--home-launch-test", home_receipt]) as home:
         try:
             wait_until(home_receipt.exists, timeout=30)
