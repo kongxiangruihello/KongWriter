@@ -232,6 +232,23 @@ enum SourceWindowVerification {
                 if kind == .html {
                     guard let html = editor as? HTMLTextView else { throw CocoaError(.fileReadUnknown) }
                     try await HTMLVerification.verifyWindow(html)
+                    html.setSelectedRange(NSRange(location: html.string.utf16.count, length: 0))
+                    html.insertText("""
+                    <meta charset="utf-8"><link rel="stylesheet" href="./page.css">
+                    <p>浏览器预览𠮷</p>
+                    <script>
+                    window.addEventListener("load", () => {
+                        const style = getComputedStyle(document.querySelector(".note"));
+                        document.body.dataset.preview = style.display + "|" + style.color;
+                    });
+                    </script>
+                    """, replacementRange: html.selectedRange())
+                    let preview = try await html.browserPreviewURL()
+                    guard preview.standardizedFileURL == url.standardizedFileURL.resolvingSymlinksInPath(),
+                          try String(contentsOf: preview, encoding: .utf8) == html.string else {
+                        throw WordTransferError.incompatible("浏览器预览未使用最新 HTML 内容或原始路径。")
+                    }
+                    log("Saved HTML browser preview uses the original URL with the latest edits.")
                 }
                 let expected = editor.string
                 guard expected != before else { throw CocoaError(.fileWriteUnknown) }
@@ -267,10 +284,37 @@ enum SourceWindowVerification {
                 }
                 resumed.close()
             }
+            // Finish the editor checks before handing focus to a fresh browser.
+            let browserDocument = KongWriterSourceDocument.create(.html)
+            try await Task.sleep(for: .milliseconds(350))
+            try await verifyBrowserLaunch(browserDocument)
             try Data(results.joined(separator: "\n").utf8).write(to: receipt, options: .atomic)
         } catch {
             try? Data(error.localizedDescription.utf8).write(to: receipt, options: .atomic)
         }
+    }
+
+    private static func verifyBrowserLaunch(_ document: KongWriterSourceDocument) async throws {
+        guard let html = try document.verificationEditor() as? HTMLTextView else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        var failure: String?
+        let target = try await html.openBrowserPreview(activate: false) { failure = $0 }
+        guard document.fileURL == nil, !document.isDocumentEdited,
+              try SourceBytes.decode(Data(contentsOf: target.page)).0 == WriterSourceKind.html.initialText,
+              let browserID = Bundle(url: target.browser)?.bundleIdentifier else {
+            throw WordTransferError.incompatible("未命名 HTML 浏览器预览改变了文稿状态或未找到浏览器。")
+        }
+        // On a fresh Mac the browser can be waiting for first-run setup.
+        for _ in 0..<50 {
+            try await Task.sleep(for: .milliseconds(200))
+            if let failure { throw WordTransferError.incompatible(failure) }
+            if !NSRunningApplication.runningApplications(withBundleIdentifier: browserID).isEmpty {
+                log("Default browser launched for untitled HTML without changing document state: " + browserID)
+                return
+            }
+        }
+        throw WordTransferError.incompatible("默认浏览器未启动。")
     }
 
     private static func verifySoftwareUpdateMenu() async throws {

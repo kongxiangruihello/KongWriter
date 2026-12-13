@@ -52,7 +52,25 @@ enum HTMLVerification {
         }
         try verifyJavaScript()
         try verifyCSS()
+        try verifyBrowserFile()
         print("Plain text literal markers, HTML token colors, tag pairing and attribute suggestions passed.")
+    }
+
+    private static func verifyBrowserFile() throws {
+        let first = HTMLPreviewFile()
+        let other = HTMLPreviewFile()
+        let source = "<style>p{color:red}</style>\r\n<p>孔子𠮷</p><script>document.title='经学'</script>"
+        let page = try first.write(source)
+        let secondPage = try other.write("另一窗口")
+        let updated = source + "<p>新内容</p>"
+        guard page.isFileURL, page.pathExtension == "html", page != secondPage,
+              try Data(contentsOf: page) == SourceBytes.encode(source, as: .utf8BOM),
+              try first.write(updated) == page,
+              try SourceBytes.decode(Data(contentsOf: page)).0 == updated,
+              try SourceBytes.decode(Data(contentsOf: secondPage)).0 == "另一窗口" else {
+            throw WordTransferError.incompatible("浏览器预览未正确保留 HTML 源码或隔离不同文稿。")
+        }
+        print("HTML browser snapshots preserve scripts, CSS, Unicode and per-window updates.")
     }
 
     private static func verifyCSS() throws {
@@ -157,11 +175,16 @@ enum HTMLVerification {
         type("note")
         view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
         type("<p>")
-        try await Task.sleep(for: .milliseconds(350))
         let tag = (view.string as NSString).range(of: "div class")
-        guard view.string.hasSuffix("<div class=\"note\">中文𠮷</div><p></p>"), tag.location != NSNotFound,
-              view.textStorage?.attribute(.foregroundColor, at: tag.location, effectiveRange: nil) as? NSColor == .systemBlue
-            else { throw WordTransferError.incompatible("HTML 窗口代码着色、标签补全或属性补全失败。") }
+        guard view.string.hasSuffix("<div class=\"note\">中文𠮷</div><p></p>"), tag.location != NSNotFound else {
+            throw WordTransferError.incompatible("HTML 窗口标签或属性补全失败。")
+        }
+        // Highlighting is applied by a cancellable worker after the edit.
+        let colorDeadline = Date().addingTimeInterval(3)
+        while view.textStorage?.attribute(.foregroundColor, at: tag.location, effectiveRange: nil) as? NSColor != .systemBlue {
+            if Date() >= colorDeadline { throw WordTransferError.incompatible("HTML 窗口代码着色失败。") }
+            try await Task.sleep(for: .milliseconds(100))
+        }
         view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
         type("<script>console.lo")
         guard view.hasSuggestions else { throw WordTransferError.incompatible("脚本补全列表未显示。") }

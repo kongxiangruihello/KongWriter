@@ -14,6 +14,7 @@ struct SourceEditor: View {
     @State private var editor: NSTextView?
     @State private var preview = ""
     @State private var showPreview = false
+    @State private var openingBrowser = false
     @StateObject private var writing = ImmersiveWriting()
     @AppStorage("markdownFocusParagraph") private var focusParagraph = false
     private var immersive: Bool { writing.active }
@@ -156,7 +157,10 @@ struct SourceEditor: View {
             ForEach(formatCommands.filter(visible.contains), id: \.self) { command in
                 toolbarCommand(command, inMenu: false)
             }
-            if kind == .html { previewButton }
+            if kind == .html {
+                previewButton
+                browserPreviewButton
+            }
             if kind != .html {
                 tool("沉浸式写作（⌘D）", symbol: "arrow.up.left.and.arrow.down.right", action: toggleFocus)
             }
@@ -271,12 +275,35 @@ struct SourceEditor: View {
 
     private var previewButton: some View {
         Button { showPreview.toggle() } label: {
-            Label("预览", systemImage: "rectangle.split.2x1")
+            Label("分栏预览", systemImage: "rectangle.split.2x1")
                 .labelStyle(.iconOnly).frame(width: 24, height: 24)
                 .foregroundStyle(showPreview ? Color.accentColor : Color.primary)
         }
-        .help(showPreview ? "隐藏格式预览" : "显示格式预览")
+        .help(showPreview ? "隐藏右侧预览" : "显示右侧预览")
         .accessibilityAddTraits(showPreview ? .isSelected : [])
+    }
+
+    private var browserPreviewButton: some View {
+        Button {
+            guard !openingBrowser, let html = editor as? HTMLTextView else { return }
+            openingBrowser = true
+            Task { @MainActor in
+                defer { openingBrowser = false }
+                do {
+                    try await html.openBrowserPreview { message in
+                        failure = "无法打开浏览器预览。\n" + message
+                    }
+                }
+                catch { failure = "无法打开浏览器预览。\n" + error.localizedDescription }
+            }
+        } label: {
+            Label("预览", systemImage: "safari")
+                .labelStyle(.titleAndIcon).fixedSize().frame(height: 24)
+        }
+        .disabled(openingBrowser)
+        .accessibilityLabel("在默认浏览器中预览")
+        .accessibilityIdentifier("writer-html-browser-preview")
+        .help("在默认浏览器中预览当前页面。浏览器可运行脚本并加载外部资源，请只预览可信页面。")
     }
 
     private var outline: some View {
@@ -314,7 +341,8 @@ struct SourceEditor: View {
                 CSS 可用「插入」添加 <style>，也可在 style="" 内编写。输入属性名或值的开头即可补全。
                 JavaScript 在 <script> 或 onclick 等事件中输入 document.、console. 或变量名前缀即可补全。
                 ⌥Esc 手动唤出，↑ ↓ 选择，Tab 或回车确认，Esc 关闭。
-                预览仅显示文稿内的样式，不运行文稿脚本或加载外部资源。
+                分栏预览仅显示文稿内的样式，不运行脚本或加载外部资源。
+                点「预览」用默认浏览器打开当前页面。浏览器可运行脚本并加载外部资源，请只预览可信页面。
                 """)
                     .lineSpacing(5)
                 Divider()
