@@ -17,6 +17,34 @@ final class KongWriterWordDocument: NSDocument {
     }
 
     @discardableResult
+    static func create() throws -> KongWriterWordDocument {
+        let document = KongWriterWordDocument()
+        document.fileType = UTType.wordOpenXML.identifier
+        try document.load(DocxTransfer.blankDocument())
+        guard document.model.content?.canEdit == true else { throw WordTransferError.malformed }
+        document.model.isEditing = true
+        document.showDocument()
+        return document
+    }
+
+    private func showDocument() {
+        NSDocumentController.shared.addDocument(self)
+        makeWindowControllers()
+        showWindows()
+    }
+
+    override var fileURL: URL? {
+        didSet {
+            guard oldValue == nil, let url = fileURL else { return }
+            // A new document only has a workspace entry after its first save.
+            Task { @MainActor [weak self] in
+                guard let self, self.fileURL == url, !self.windowControllers.isEmpty else { return }
+                WriterWorkspace.shared.opened(url)
+            }
+        }
+    }
+
+    @discardableResult
     static func open(_ url: URL) throws -> KongWriterWordDocument {
         let canonical = url.standardizedFileURL.resolvingSymlinksInPath()
         let controller = NSDocumentController.shared
@@ -28,9 +56,7 @@ final class KongWriterWordDocument: NSDocument {
         document.fileType = UTType.wordOpenXML.identifier
         try document.read(from: canonical, ofType: UTType.wordOpenXML.identifier)
         document.fileURL = canonical
-        controller.addDocument(document)
-        document.makeWindowControllers()
-        document.showWindows()
+        document.showDocument()
         controller.noteNewRecentDocumentURL(canonical)
         return document
     }
@@ -213,8 +239,8 @@ final class KongWriterWordDocument: NSDocument {
     }
 
     @discardableResult
-    func verifyEditorWindow() throws -> WordBodyTextView {
-        model.isEditing = true
+    func verifyEditorWindow(enterEditing: Bool = true) throws -> WordBodyTextView {
+        if enterEditing { model.isEditing = true }
         RunLoop.current.run(until: Date().addingTimeInterval(0.12))
         func findEditor(in view: NSView) -> WordBodyTextView? {
             if let text = view as? WordBodyTextView, text.isEditable { return text }
@@ -567,6 +593,7 @@ private struct WordBodyEditor: NSViewRepresentable {
 
             let previous = view.selectedRange()
             let next = content.text
+            if next.length == 0 { view.typingAttributes = WriterParagraphStyle.body.attributes() }
             if storage.string.utf16.elementsEqual(next.string.utf16) {
                 // A format change leaves the text and selection in place. Replacing the whole
                 // backing string here can invalidate the live layout while a menu is closing.

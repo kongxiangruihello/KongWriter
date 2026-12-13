@@ -12,6 +12,8 @@ import sys
 import time
 import uuid
 
+from docx import Document
+
 
 def run(*args, **options):
     return subprocess.run(args, check=True, **options)
@@ -60,6 +62,10 @@ def verify_source_windows(binary, scratch):
         finally:
             home.terminate()
             home.wait(timeout=10)
+    word = Document(scratch / "新建讲稿.docx")
+    assert [p.text for p in word.paragraphs] == ["论语导读 𠮷 & <学而>"]
+    assert word.paragraphs[0].runs[0].bold
+    print("Independent DOCX reader verified the new document text and bold formatting.", flush=True)
     chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
     if chrome.is_file():
         rendered = run(chrome, "--headless", "--no-first-run", "--no-default-browser-check",

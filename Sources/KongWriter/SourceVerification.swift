@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import PDFKit
+import UniformTypeIdentifiers
 
 enum SourceVerification {
     @MainActor
@@ -53,6 +54,17 @@ enum SourceVerification {
               rendered.allSatisfy({ $0.text.runs.allSatisfy { $0.link == nil } }) else {
             throw CocoaError(.fileReadCorruptFile)
         }
+        let blank = try DocxTransfer.openOriginal(DocxTransfer.blankDocument())
+        guard let word = blank.original, word.canEdit, word.text.length == 0,
+              word.footnotes.isEmpty, word.canSetParagraphDefaults else {
+            throw WordTransferError.incompatible("空白 Word 文档不可编辑或包含占位内容。")
+        }
+        try word.updateText("論語𠮷")
+        let formatted = try word.encoded(format: .bold(true), selection: NSRange(location: 0, length: 2))
+        guard try DocxTransfer.openOriginal(formatted).original?.text.string == "論語𠮷" else {
+            throw WordTransferError.incompatible("新建 DOCX 首次输入或设置格式失败。")
+        }
+        print("Blank DOCX is editable, preserves Unicode and supports formatting the first run.")
         try verifyPlainTextTools()
         try verifyMarkupTools()
         try verifyLiveMarkdown()
@@ -179,6 +191,7 @@ enum SourceWindowVerification {
         do {
             try await Task.sleep(for: .milliseconds(350))
             try await verifySoftwareUpdateMenu()
+            try await verifyNewWordDocument(in: directory)
             var results: [String] = []
             for kind in WriterSourceKind.allCases {
                 log("Creating " + kind.rawValue)
@@ -292,6 +305,40 @@ enum SourceWindowVerification {
         } catch {
             try? Data(error.localizedDescription.utf8).write(to: receipt, options: .atomic)
         }
+    }
+
+    private static func verifyNewWordDocument(in directory: URL) async throws {
+        let url = directory.appendingPathComponent("新建讲稿.docx")
+        let type = UTType.wordOpenXML.identifier
+        let document = try KongWriterWordDocument.create()
+        try await Task.sleep(for: .milliseconds(300))
+        let editor = try document.verifyEditorWindow(enterEditing: false)
+        guard document.fileURL == nil, document.fileType == type, !document.isDocumentEdited,
+              editor.string.isEmpty, editor.isEditable, editor.window?.isVisible == true else {
+            throw WordTransferError.incompatible("新建 DOCX 未直接进入空白正文编辑状态。")
+        }
+        let title = "论语导读"
+        editor.insertText(title, replacementRange: NSRange(location: 0, length: 0))
+        guard document.verificationText() == title, document.isDocumentEdited else {
+            throw WordTransferError.incompatible("未记录新建 DOCX 的首次输入。")
+        }
+        try document.apply(.bold(true), to: NSRange(location: 0, length: title.utf16.count))
+        try await document.save(to: url, ofType: type, for: .saveAsOperation)
+        try await Task.sleep(for: .milliseconds(120))
+        guard document.fileURL?.lastPathComponent == url.lastPathComponent,
+              WriterWorkspace.shared.entry(for: url)?.opened != nil else {
+            throw WordTransferError.incompatible("首次保存后未在最近文件中找到 DOCX。")
+        }
+        let text = title + " 𠮷 & <学而>"
+        try document.editText(text)
+        try await document.save(to: url, ofType: type, for: .saveOperation)
+        document.close()
+        let reopened = try KongWriterWordDocument.open(url)
+        defer { reopened.close() }
+        guard reopened.verificationText() == text else {
+            throw WordTransferError.incompatible("重新打开新建 DOCX 后内容不一致。")
+        }
+        log("New DOCX opened in edit mode, accepted typing, saved twice, appeared in Recents and reopened.")
     }
 
     private static func verifyBrowserLaunch(_ document: KongWriterSourceDocument) async throws {
