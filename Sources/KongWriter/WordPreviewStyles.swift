@@ -172,7 +172,10 @@ final class WordPreviewStyles {
         if Self.enabled(Self.value("keepLines", in: properties)) {
             attributes[.wordPreviewKeepLines] = true
         }
-        let heading = level.map { (0...8).contains($0) } ?? false
+        let namedHeading = styleID?.lowercased().hasPrefix("heading") == true &&
+            styleID?.last?.wholeNumberValue.map { (1...9).contains($0) } == true
+        let heading = level.map { (0...8).contains($0) } ?? namedHeading
+        if heading && Self.value("keepLines", in: properties) == nil { attributes[.wordPreviewKeepLines] = true }
         if Self.value("keepNext", in: properties).map({ Self.enabled($0) }) ?? heading {
             attributes[.wordKeepNext] = true
         }
@@ -270,7 +273,16 @@ final class WordPreviewStyles {
             "仿宋": ["FangSong", "STFangsong", "Songti SC"], "fangsong": ["仿宋", "STFangsong", "Songti SC"],
             "微软雅黑": ["Microsoft YaHei", "PingFang SC"], "microsoft yahei": ["微软雅黑", "PingFang SC"]
         ]
-        let names = [family] + (aliases[family.lowercased()] ?? []) + (asian ? ["Songti SC", "PingFang SC"] : [])
+        let normalized = family.lowercased().replacingOccurrences(of: "_gb2312", with: "")
+            .replacingOccurrences(of: "-gb2312", with: "").replacingOccurrences(of: " gb2312", with: "")
+        let alternatives: [String: [String]] = [
+            "华文宋体": ["STSong", "Songti SC"], "中宋": ["STZhongsong", "Songti SC"],
+            "华文中宋": ["STZhongsong", "Songti SC"], "方正小标宋简体": ["Songti SC", "STSong"],
+            "华文楷体": ["STKaiti", "Kaiti SC"], "华文仿宋": ["STFangsong", "Songti SC"],
+            "华文黑体": ["STHeiti", "Heiti SC", "PingFang SC"], "宋體": ["Songti TC", "Songti SC"],
+            "標楷體": ["BiauKai", "Kaiti TC", "Kaiti SC"], "細明體": ["MingLiU", "Songti TC"]
+        ]
+        let names = [family] + (aliases[normalized] ?? alternatives[normalized] ?? []) + (asian ? ["Songti SC", "PingFang SC"] : [])
         let manager = NSFontManager.shared
         let base = names.lazy.compactMap { name -> NSFont? in
             guard let font = manager.font(withFamily: name, traits: [], weight: 5, size: size) ??
