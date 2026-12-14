@@ -9,6 +9,12 @@ struct KongWriterLauncher {
     @MainActor
     static func main() throws {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments.first == "--verify-endurance", arguments.count == 2,
+           let seconds = Int(arguments[1]), (1...86400).contains(seconds) {
+            _ = NSApplication.shared
+            try EnduranceVerification.run(seconds: seconds)
+            return
+        }
         if arguments.first == "--verify-stability", arguments.count == 2 {
             _ = NSApplication.shared
             try StabilityVerification.run(URL(fileURLWithPath: arguments[1]))

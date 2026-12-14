@@ -30,12 +30,18 @@ struct DraftWindow: View {
     @AppStorage("writerShowFormatBar") private var showFormatBar = true
     @State private var showOutline = true
     @State private var showInspector = false
-    @State private var showSearch = false
+    @State var showSearch = false
     @State var query = ""
     @State var replacement = ""
     @State var searchWholeManuscript = false
     @State var searchRefresh: Task<Void, Never>?
-    @State var searchHits: [ManuscriptHit] = []
+    @State var searchResult: SearchResult?
+    @State var searchWorker = ManuscriptSearch()
+    @State var searching = false
+    var searchHits: [ManuscriptHit] { searchResult?.hits ?? [] }
+    @State private var outlineChapter: UUID?
+    @State private var outlineRevision: UUID?
+    @State private var outlineHeadings: [(offset: Int, title: String, level: Int)] = []
     @State private var confirmReplacement = false
     @State var navigateOnChapterChange: NSRange?
     @State private var headingDepth = 3
@@ -48,6 +54,7 @@ struct DraftWindow: View {
     @State var importedName: String?
     @State var wordLayoutChanges: [String] = []
     @State var preview: Data?
+    @State private var sectionCache = PageComposer.SectionCache()
     @State private var showPreview = false
     @State private var fontName = ""
     @State private var size = 15.0
@@ -104,6 +111,7 @@ struct DraftWindow: View {
             }
             .onChange(of: fileURL) { trackDocument(fileURL) }
             .onChange(of: editor) { restoreWorkspacePosition() }
+            .onChange(of: showSearch) { scheduleSearch() }
             .onChange(of: query) { scheduleSearch() }
             .onChange(of: searchWholeManuscript) { scheduleSearch() }
             .onChange(of: activeChapter) { chapterDidChange() }
@@ -192,6 +200,7 @@ struct DraftWindow: View {
         if writingHistoryTask != nil { writingHistoryTask?.cancel(); archive(document) }
         workspace.persist()
         trackedURL = nil
+        sectionCache.clear()
         referenceRefresh?.cancel()
         searchRefresh?.cancel()
         if let id = document.manuscriptID {
@@ -202,7 +211,7 @@ struct DraftWindow: View {
     }
 
     private func chapterDidChange() {
-        if !searchWholeManuscript { refreshSearch() }
+        if !searchWholeManuscript { scheduleSearch() }
         if let range = navigateOnChapterChange {
             navigateOnChapterChange = nil
             Task { @MainActor in editor?.navigate(range) }
@@ -486,14 +495,27 @@ struct DraftWindow: View {
                         Text("二级").tag(2)
                         Text("三级").tag(3)
                     }.pickerStyle(.segmented)
+                    let headingItems = outlineChapter == document.chapters[currentIndex].id ? outlineHeadings : []
                     let currentHeading = headingItems.last { $0.offset <= selection.location }?.offset
                     ForEach(headingItems.filter { $0.level <= headingDepth }, id: \.offset) { item in
                         Button(item.title) { editor?.navigate(NSRange(location: item.offset, length: 0)) }
+                            .disabled(outlineRevision != document.chapters[currentIndex].rtf.revision)
                             .buttonStyle(.plain).padding(.leading, CGFloat(max(0, item.level - 1)) * 8)
                             .foregroundStyle(currentHeading == item.offset ? Color.accentColor : Color.primary)
                     }
                 }
             }.listStyle(.sidebar)
+            .task(id: document.chapters[currentIndex].rtf.revision) {
+                let item = document.chapters[currentIndex]
+                if outlineRevision == item.rtf.revision && outlineChapter == item.id { return }
+                if outlineRevision != nil {
+                    do { try await Task.sleep(for: .milliseconds(240)) } catch { return }
+                }
+                guard !Task.isCancelled, let text = try? item.attributedText() else { return }
+                outlineHeadings = headings(in: text)
+                outlineChapter = item.id
+                outlineRevision = item.rtf.revision
+            }
             HStack {
                 Button { addChapter() } label: { Image(systemName: "plus") }.help("添加章节")
                 Button { moveChapter(-1) } label: { Image(systemName: "arrow.up") }.disabled(currentIndex == 0).help("上移章节")
@@ -597,7 +619,7 @@ struct DraftWindow: View {
             HStack {
                 TextField("查找", text: $query).onSubmit { nextMatch() }
                 Toggle("全稿", isOn: $searchWholeManuscript).toggleStyle(.checkbox)
-                Text("\(searchHits.count) 处").font(.caption)
+                Text(searching ? "查找中…" : "\(searchHits.count) 处").font(.caption)
                 Button("下一处", action: nextMatch).disabled(searchHits.isEmpty)
                 TextField("替换为", text: $replacement)
                 Button("替换", action: replaceMatch).disabled(searchHits.isEmpty)
@@ -605,13 +627,13 @@ struct DraftWindow: View {
                 Button { showSearch = false } label: { Image(systemName: "xmark") }.accessibilityLabel("关闭查找")
             }
             if searchWholeManuscript && !searchHits.isEmpty {
-                let grouped = Dictionary(grouping: searchHits, by: \.chapter)
                 ScrollView(.horizontal) {
-                    HStack {
-                        ForEach(grouped.keys.sorted(), id: \.self) { index in
-                            if let first = grouped[index]?.first, document.chapters.indices.contains(index) {
-                                Button("\(document.chapters[index].title)（\(grouped[index]?.count ?? 0)）") {
-                                    navigate(first)
+                    LazyHStack {
+                        ForEach(searchResult?.groups ?? [], id: \.first.chapter) { group in
+                            let index = group.first.chapter
+                            if document.chapters.indices.contains(index) {
+                                Button("\(document.chapters[index].title)（\(group.count)）") {
+                                    navigate(group.first)
                                 }.buttonStyle(.bordered)
                             }
                         }
@@ -760,7 +782,7 @@ struct DraftWindow: View {
             return
         }
         do {
-            if preview == nil { preview = try PageComposer.pdf(for: ManuscriptReferences.refresh(document)) }
+            if preview == nil { preview = try PageComposer.pdf(for: ManuscriptReferences.refresh(document), cache: sectionCache) }
             showPreview = true
         } catch { report(error) }
     }

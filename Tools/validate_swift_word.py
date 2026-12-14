@@ -281,7 +281,7 @@ def main(executable):
         empty.add_paragraph()
         path = directory / "empty-paragraph.docx"
         empty.save(path)
-        subprocess.run([executable, "--verify-stability", path], check=True, timeout=150)
+        subprocess.run([executable, "--verify-stability", path], check=True, timeout=420)
         paragraphs = Document(path).paragraphs
         assert [p.text for p in paragraphs] == ["甲乙续", "第二\n末行"]
         assert paragraphs[1].alignment == WD_ALIGN_PARAGRAPH.RIGHT

@@ -23,6 +23,8 @@ final class WriterWorkspace: ObservableObject {
     static let shared = WriterWorkspace()
     @Published private(set) var entries: [Entry]
     private var activeFiles = Set<URL>()
+    private var pendingPosition: [URL: (chapter: UUID?, caret: Int)] = [:]
+    private var pendingEdit: [URL: (date: Date, title: String?, historyID: UUID?)] = [:]
     private var pendingSave: Task<Void, Never>?
     private var restored = false
     private let defaults: UserDefaults
@@ -37,7 +39,10 @@ final class WriterWorkspace: ObservableObject {
     }
 
     func entry(for url: URL) -> Entry? {
-        entries.first { $0.url == normalized(url) }
+        let key = normalized(url)
+        guard var entry = entries.first(where: { $0.url == key }) else { return nil }
+        applyPending(to: &entry)
+        return entry
     }
 
     func importSystemRecents() {
@@ -93,6 +98,7 @@ final class WriterWorkspace: ObservableObject {
     }
 
     func replaceMissing(_ old: URL, with new: URL) {
+        commitPending()
         guard let index = entries.firstIndex(where: { $0.id == old }),
               !FileManager.default.fileExists(atPath: old.path) else { return }
         let location = normalized(new)
@@ -119,30 +125,50 @@ final class WriterWorkspace: ObservableObject {
         persist()
     }
 
-    func remember(_ url: URL, chapter: UUID?, caret: Int) {
-        let url = normalized(url)
-        guard let index = entries.firstIndex(where: { $0.url == url }),
-              entries[index].chapter != chapter || entries[index].caret != caret else { return }
-        entries[index].chapter = chapter
-        entries[index].caret = caret
-        pendingSave?.cancel()
+    // Coalesce transient input before publishing the shared list to all open windows.
+    private func schedulePersist() {
+        guard pendingSave == nil else { return }
         pendingSave = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
             self?.persist()
         }
     }
 
+    func remember(_ url: URL, chapter: UUID?, caret: Int) {
+        let key = normalized(url)
+        guard let saved = entries.first(where: { $0.url == key }) else { return }
+        let current = pendingPosition[key] ?? (chapter: saved.chapter, caret: saved.caret)
+        guard current.chapter != chapter || current.caret != caret else { return }
+        pendingPosition[key] = (chapter, caret)
+        schedulePersist()
+    }
+
     func edited(_ url: URL, chapterName: String?, historyID: UUID?) {
-        modify(normalized(url)) {
-            $0.edited = .now
-            $0.chapterName = chapterName
-            if let historyID { $0.historyID = historyID }
+        let key = normalized(url)
+        if !entries.contains(where: { $0.url == key }) { entries.append(Entry(url: key)) }
+        pendingEdit[key] = (.now, chapterName, historyID ?? pendingEdit[key]?.historyID)
+        schedulePersist()
+    }
+
+    private func applyPending(to entry: inout Entry) {
+        if let position = pendingPosition[entry.url] {
+            entry.chapter = position.chapter
+            entry.caret = position.caret
         }
-        pendingSave?.cancel()
-        pendingSave = Task {
-            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            persist()
+        if let edit = pendingEdit[entry.url] {
+            entry.edited = edit.date
+            entry.chapterName = edit.title
+            if let id = edit.historyID { entry.historyID = id }
         }
+    }
+
+    private func commitPending() {
+        guard !pendingPosition.isEmpty || !pendingEdit.isEmpty else { return }
+        var updated = entries
+        for index in updated.indices { applyPending(to: &updated[index]) }
+        pendingPosition.removeAll()
+        pendingEdit.removeAll()
+        entries = updated
     }
 
     func prepareForRelaunch() {
@@ -164,6 +190,7 @@ final class WriterWorkspace: ObservableObject {
     }
 
     func persist() {
+        commitPending()
         pendingSave?.cancel()
         pendingSave = nil
         let recent = entries.filter { $0.opened != nil }.sorted { ($0.opened ?? .distantPast) > ($1.opened ?? .distantPast) }
@@ -173,7 +200,10 @@ final class WriterWorkspace: ObservableObject {
         if let data = try? JSONEncoder().encode(entries) { defaults.set(data, forKey: Self.entriesKey) }
     }
 
-    private func normalized(_ url: URL) -> URL { url.standardizedFileURL.resolvingSymlinksInPath() }
+    private func normalized(_ url: URL) -> URL {
+        if activeFiles.contains(url) { return url }
+        return url.standardizedFileURL.resolvingSymlinksInPath()
+    }
 
     private func modify(_ url: URL, change: (inout Entry) -> Void) {
         if let index = entries.firstIndex(where: { $0.url == url }) {

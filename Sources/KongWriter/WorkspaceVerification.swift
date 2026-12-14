@@ -17,6 +17,10 @@ enum WorkspaceVerification {
         let chapter = UUID()
         workspace.opened(url)
         workspace.toggleFavorite(url)
+        for caret in 0..<1000 { workspace.remember(url, chapter: chapter, caret: caret) }
+        guard workspace.entry(for: url)?.caret == 999, workspace.entries.first?.caret == 0 else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
         workspace.remember(url, chapter: chapter, caret: 8)
         workspace.edited(url, chapterName: "第二章", historyID: nil)
         workspace.prepareForRelaunch()
@@ -98,7 +102,23 @@ enum WorkspaceVerification {
             if index == 0 { manuscript.chapters[0] = chapter }
             else { manuscript.chapters.append(chapter) }
         }
-        let pdf = try PageComposer.pdf(for: manuscript)
+        let cache = PageComposer.SectionCache()
+        let pdf = try PageComposer.pdf(for: manuscript, cache: cache)
+        var modified = manuscript
+        modified.chapters[1].title = "第二章更新"
+        let cached = try PageComposer.pdf(for: modified, cache: cache)
+        guard cache.reused == 1, let preview = PDFDocument(data: cached),
+              let fresh = try PDFDocument(data: PageComposer.pdf(for: modified)),
+              preview.pageCount == fresh.pageCount, preview.string == fresh.string,
+              preview.string?.contains("第二章更新") == true else { throw CocoaError(.fileReadCorruptFile) }
+        modified.notes[0].text = "修复后的脚注"
+        let changed = try PageComposer.pdf(for: modified, cache: cache)
+        guard cache.reused == 0, PDFDocument(data: changed)?.string?.contains("修复后的脚注") == true else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        modified.margin += 10
+        _ = try PageComposer.pdf(for: modified, cache: cache)
+        guard cache.reused == 0 else { throw CocoaError(.fileReadCorruptFile) }
         guard let rendered = PDFDocument(data: pdf), rendered.pageCount > 2,
               rendered.string?.contains("末段史料") == true else {
             throw WordTransferError.incompatible("跨页脚注未完整渲染。")
