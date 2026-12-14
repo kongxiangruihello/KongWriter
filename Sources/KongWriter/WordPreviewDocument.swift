@@ -1,6 +1,7 @@
 import AppKit
 
 extension NSAttributedString.Key {
+    static let wordKeepNext = NSAttributedString.Key("KongWriter.WordKeepNext")
     static let wordWidowControl = NSAttributedString.Key("KongWriter.WordWidowControl")
     static let wordPreviewKeepLines = NSAttributedString.Key("KongWriter.WordPreviewKeepLines")
     static let wordPreviewFootnote = NSAttributedString.Key("KongWriter.WordPreviewFootnote")
@@ -19,13 +20,22 @@ struct WordPreviewDocument {
         let page: CGRect
         let textArea: CGRect
         let breaks: [Int]
-        let header: String
-        let footer: String
-        let headerSize: CGFloat
-        let footerSize: CGFloat
+        let running: [String: Running]
+        let specialFirst: Bool
+        let evenOdd: Bool
+        let start: String
+        let numbering: String
+        let rows: [Int: WordTableRow]
+        let images: [Int: [WordPicture]]
         let headerDistance: CGFloat
         let footerDistance: CGFloat
         let firstPage: Int?
+    }
+
+    struct Running {
+        let label: String
+        let font: NSFont
+        let alignment: NSTextAlignment
     }
 
     let sections: [Section]
@@ -36,7 +46,7 @@ struct WordPreviewDocument {
     @MainActor
     init(body: XMLElement, styles: XMLElement?, theme: XMLElement?, settings: XMLElement?,
          footnotes: XMLElement?, endnotes: XMLElement?, recordEdits: Bool,
-         runningPart: (String, String) -> XMLElement?) {
+         imagePart: (String) -> CGImage?, runningPart: (String, String) -> XMLElement?) {
         let formatter = WordPreviewStyles(styles: styles, theme: theme, settings: settings)
         var sections: [Section] = []
         var source = NSMutableAttributedString(string: "")
@@ -52,10 +62,16 @@ struct WordPreviewDocument {
         }
         var footnoteNumbers: [Int: Int] = [:]
         var endnoteNumbers: [Int: Int] = [:]
-        var header = ""
-        var footer = ""
-        var headerSize: CGFloat = 10
-        var footerSize: CGFloat = 10
+        var running: [String: Running] = [:]
+        var images: [Int: [WordPicture]] = [:]
+        var rows: [Int: WordTableRow] = [:]
+        var table = WordTableCollector()
+        func enabled(_ key: String, in parent: XMLElement?) -> Bool {
+            guard let element = DocxTransfer.wordChildren(parent, named: key).first else { return false }
+            return !["0", "false", "off"].contains(DocxTransfer.attribute("val", of: element) ?? "1")
+        }
+        let evenOdd = enabled("evenAndOddHeaders", in: settings)
+        var numbering = "decimal"
 
         func finishSection(_ properties: XMLElement?) {
             let size = DocxTransfer.wordChildren(properties, named: "pgSz").first
@@ -72,37 +88,68 @@ struct WordPreviewDocument {
             let top = min(height / 3, points("top", in: margin, default: 72))
             let bottom = min(height / 3, points("bottom", in: margin, default: 72))
             for kind in ["header", "footer"] {
-                let reference = DocxTransfer.wordChildren(properties, named: kind + "Reference")
-                    .first { DocxTransfer.attribute("type", of: $0) == "default" }
-                guard let id = reference?.attribute(forLocalName: "id", uri: DocxTransfer.officeRelationships)?.stringValue,
-                      let part = runningPart(kind, id) else { continue }
-                let label = Self.runningText(part)
-                let paragraph = DocxTransfer.wordChildren(part, named: "p").first
-                let format = formatter.paragraph(DocxTransfer.wordChildren(paragraph, named: "pPr").first)
-                let run = DocxTransfer.wordChildren(paragraph, named: "r").first
-                let size = formatter.run(DocxTransfer.wordChildren(run, named: "rPr").first, in: format).size
-                if kind == "header" {
-                    header = label
-                    headerSize = size
-                } else {
-                    footer = label
-                    footerSize = size
+                for reference in DocxTransfer.wordChildren(properties, named: kind + "Reference") {
+                    guard let id = reference.attribute(forLocalName: "id", uri: DocxTransfer.officeRelationships)?.stringValue,
+                          let part = runningPart(kind, id) else { continue }
+                    let paragraph = DocxTransfer.wordChildren(part, named: "p").first
+                    let format = formatter.paragraph(DocxTransfer.wordChildren(paragraph, named: "pPr").first)
+                    let run = DocxTransfer.wordChildren(paragraph, named: "r").first
+                    let style = formatter.run(DocxTransfer.wordChildren(run, named: "rPr").first, in: format)
+                    let sample = NSMutableAttributedString(string: "")
+                    let label = Self.runningText(part)
+                    formatter.append(String(label.first ?? "0"), style: style, to: sample)
+                    let font = sample.attribute(.font, at: 0, effectiveRange: nil) as? NSFont ?? .systemFont(ofSize: style.size)
+                    let align = (format.attributes[.paragraphStyle] as? NSParagraphStyle)?.alignment ?? .natural
+                    let type = DocxTransfer.attribute("type", of: reference) ?? "default"
+                    running[kind + type] = Running(label: label, font: font, alignment: align)
                 }
             }
+            let pageType = DocxTransfer.wordChildren(properties, named: "pgNumType").first
+            numbering = pageType.flatMap { DocxTransfer.attribute("fmt", of: $0) } ?? numbering
+            let start = DocxTransfer.wordChildren(properties, named: "type").first
+                .flatMap { DocxTransfer.attribute("val", of: $0) } ?? "nextPage"
             let pageNumber = DocxTransfer.wordChildren(properties, named: "pgNumType").first
                 .flatMap { DocxTransfer.attribute("start", of: $0) }.flatMap(Int.init)
                 .flatMap { (0...1_000_000).contains($0) ? $0 : nil }
-            sections.append(Section(
-                text: NSAttributedString(attributedString: source),
-                page: CGRect(x: 0, y: 0, width: width, height: height),
-                textArea: CGRect(x: left, y: bottom, width: width - left - right, height: height - top - bottom),
-                breaks: breaks, header: header, footer: footer, headerSize: headerSize, footerSize: footerSize,
-                headerDistance: points("header", in: margin, default: 36),
-                footerDistance: points("footer", in: margin, default: 36), firstPage: pageNumber
-            ))
+            let page = CGRect(x: 0, y: 0, width: width, height: height)
+            let area = CGRect(x: left, y: bottom, width: width - left - right, height: height - top - bottom)
+            let headerDistance = points("header", in: margin, default: 36)
+            let footerDistance = points("footer", in: margin, default: 36)
+            let specialFirst = enabled("titlePg", in: properties)
             sectionOffset += source.length
+            var origin = start
+            var first = pageNumber
+            var title = specialFirst
+            // Compatible continuous sections share one text flow. Never change editor offsets.
+            if start == "continuous", let previous = sections.last, previous.page == page, previous.textArea == area,
+               previous.numbering == numbering, pageNumber == nil, !specialFirst,
+               previous.headerDistance == headerDistance, previous.footerDistance == footerDistance,
+               DocxTransfer.wordChildren(properties, named: "headerReference").isEmpty,
+               DocxTransfer.wordChildren(properties, named: "footerReference").isEmpty {
+                sections.removeLast()
+                let shift = previous.text.length
+                source.insert(previous.text, at: 0)
+                breaks = previous.breaks + breaks.map { $0 + shift }
+                let nextRows = rows
+                rows = previous.rows
+                for (key, row) in nextRows { rows[key + shift] = row.shifted(by: shift) }
+                let nextImages = images
+                images = previous.images
+                for (key, list) in nextImages { images[key + shift] = list }
+                origin = previous.start
+                first = previous.firstPage
+                title = previous.specialFirst
+            }
+            sections.append(Section(
+                text: NSAttributedString(attributedString: source), page: page, textArea: area,
+                breaks: breaks, running: running, specialFirst: title, evenOdd: evenOdd,
+                start: origin, numbering: numbering, rows: rows, images: images,
+                headerDistance: headerDistance, footerDistance: footerDistance, firstPage: first
+            ))
             source = NSMutableAttributedString(string: "")
             breaks = []
+            rows = [:]
+            images = [:]
         }
 
         func appendBreak() {
@@ -114,7 +161,7 @@ struct WordPreviewDocument {
             let paragraphProperties = DocxTransfer.wordChildren(paragraph, named: "pPr").first
             let format = formatter.paragraph(paragraphProperties)
             let start = target.length
-            if noteNumber == nil && format.pageBreakBefore { appendBreak() }
+            if noteNumber == nil && start > 0 && format.pageBreakBefore { appendBreak() }
             let runs = (try? paragraph.nodes(forXPath: ".//*[local-name()='r']"))?.compactMap { $0 as? XMLElement } ?? []
             for run in runs where run.uri == DocxTransfer.wordNamespace && Self.isVisible(run, in: paragraph) {
                 let properties = DocxTransfer.wordChildren(run, named: "rPr").first
@@ -140,7 +187,11 @@ struct WordPreviewDocument {
                     case "noBreakHyphen": formatter.append("\u{2011}", style: style, to: target)
                     case "softHyphen": formatter.append("\u{00AD}", style: style, to: target)
                     case "br" where DocxTransfer.attribute("type", of: child) == "page":
-                        if noteNumber == nil { appendBreak() }
+                        if noteNumber == nil { breaks.append(target.length) }
+                    case "drawing":
+                        if noteNumber == nil, let picture = WordPicture(child, load: imagePart) {
+                            images[start, default: []].append(picture)
+                        }
                     case "br", "cr":
                         formatter.append("\u{2028}", style: style, to: target)
                     case "footnoteRef":
@@ -180,7 +231,11 @@ struct WordPreviewDocument {
 
         let paragraphs = (try? body.nodes(forXPath: ".//*[local-name()='p']"))?.compactMap { $0 as? XMLElement } ?? []
         for paragraph in paragraphs where paragraph.uri == DocxTransfer.wordNamespace && Self.isVisible(paragraph, in: body) {
+            let start = source.length
             appendParagraph(paragraph, to: source, editable: recordEdits)
+            if let row = table.collect(paragraph, range: NSRange(location: start, length: source.length - start)) {
+                rows[row.range.location] = row
+            }
             let properties = DocxTransfer.wordChildren(paragraph, named: "pPr").first
             if let section = DocxTransfer.wordChildren(properties, named: "sectPr").first {
                 finishSection(section)
@@ -229,36 +284,41 @@ struct WordPreviewDocument {
     @MainActor
     private static func runningText(_ root: XMLElement) -> String {
         // Read the stored display text in fields, replacing PAGE with a token for pagination.
-        let nodes = (try? root.nodes(forXPath: ".//*[local-name()='t' or local-name()='instrText' or local-name()='fldChar']")) ?? []
         var fields: [(instruction: String, paginate: Bool)] = []
         var text = ""
-        for case let element as XMLElement in nodes where element.uri == DocxTransfer.wordNamespace {
-            switch element.localName {
-            case "fldChar":
-                switch DocxTransfer.attribute("fldCharType", of: element) {
-                case "begin": fields.append(("", false))
-                case "separate":
-                    if let last = fields.indices.last,
-                       fields[last].instruction.split(whereSeparator: \.isWhitespace).first?.uppercased() == "PAGE" {
-                        fields[last].paginate = true
-                        if !fields.dropLast().contains(where: \.paginate) { text += pageToken }
+        func isPage(_ value: String) -> Bool {
+            value.split(whereSeparator: \.isWhitespace).first?.uppercased() == "PAGE"
+        }
+        func walk(_ element: XMLElement, depth: Int) {
+            guard depth <= 64 else { return }
+            if element.uri == DocxTransfer.wordNamespace {
+                switch element.localName {
+                case "del", "moveFrom": return
+                case "fldSimple" where isPage(DocxTransfer.attribute("instr", of: element) ?? ""):
+                    if !fields.contains(where: \.paginate) { text += pageToken }
+                    return
+                case "fldChar":
+                    switch DocxTransfer.attribute("fldCharType", of: element) {
+                    case "begin": fields.append(("", false))
+                    case "separate":
+                        if let last = fields.indices.last, isPage(fields[last].instruction) {
+                            fields[last].paginate = true
+                            if !fields.dropLast().contains(where: \.paginate) { text += pageToken }
+                        }
+                    case "end": if !fields.isEmpty { fields.removeLast() }
+                    default: break
                     }
-                case "end": if !fields.isEmpty { fields.removeLast() }
+                case "instrText":
+                    if let last = fields.indices.last { fields[last].instruction += element.stringValue ?? "" }
+                case "t":
+                    if !fields.contains(where: \.paginate) { text += element.stringValue ?? "" }
+                case "tab": text += "\t"
                 default: break
                 }
-            case "instrText":
-                if let last = fields.indices.last { fields[last].instruction += element.stringValue ?? "" }
-            case "t":
-                if fields.contains(where: \.paginate) { continue }
-                if let simple = element.parent?.parent as? XMLElement, simple.localName == "fldSimple",
-                   DocxTransfer.attribute("instr", of: simple)?.split(whereSeparator: \.isWhitespace).first?.uppercased() == "PAGE" {
-                    if !text.hasSuffix(pageToken) { text += pageToken }
-                } else {
-                    text += element.stringValue ?? ""
-                }
-            default: break
             }
+            for child in DocxTransfer.elements(element) { walk(child, depth: depth + 1) }
         }
+        walk(root, depth: 0)
         return text
     }
 }

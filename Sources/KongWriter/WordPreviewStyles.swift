@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 
 /// Resolves the style cascade for the read-only display of a Word document.
 @MainActor
@@ -28,6 +29,7 @@ final class WordPreviewStyles {
     }
 
     private var fonts: [FontKey: NSFont] = [:]
+    private let asianLanguage: String
     private let defaults: XMLElement?
     private let defaultParagraph: String?
     private let styles: [String: XMLElement]
@@ -47,6 +49,7 @@ final class WordPreviewStyles {
         }.flatMap { Self.attribute("styleId", $0) }
 
         let language = Self.child("themeFontLang", settings).flatMap { Self.attribute("eastAsia", $0) } ?? "zh-CN"
+        asianLanguage = language
         let locale = language.lowercased()
         let script: String
         if locale.hasPrefix("ja") { script = "Jpan" }
@@ -123,13 +126,11 @@ final class WordPreviewStyles {
         func spacing(_ key: String) -> CGFloat {
             for layer in properties.reversed() {
                 if let lines = Self.value("spacing", keys: [key + "Lines"], in: [layer]),
-                   let amount = Self.measure(lines, units: 100) { return max(0, amount * size) }
+                   let amount = Self.measure(lines, units: 100) { return max(0, amount * max(size, layout.minimumLineHeight, size * layout.lineHeightMultiple)) }
                 if let raw = Self.value("spacing", keys: [key], in: [layer]), let points = Self.measure(raw) { return max(0, points) }
             }
             return 0
         }
-        layout.paragraphSpacingBefore = spacing("before")
-        layout.paragraphSpacing = spacing("after")
         if let raw = Self.value("spacing", keys: ["line"], in: properties) {
             switch Self.value("spacing", keys: ["lineRule"], in: properties) {
             case "exact":
@@ -142,8 +143,15 @@ final class WordPreviewStyles {
             }
         }
 
+        layout.paragraphSpacingBefore = spacing("before")
+        layout.paragraphSpacing = spacing("after")
         let settings = WordParagraphSettings.read(properties)
-        if settings.switches["wordWrap"] == true { layout.lineBreakMode = .byCharWrapping }
+        // Character wrapping also splits Chinese opening/closing punctuation.
+        if settings.switches["kinsoku"] == true {
+            layout.lineBreakStrategy = .standard
+        } else if settings.switches["wordWrap"] == true {
+            layout.lineBreakMode = .byCharWrapping
+        }
         if settings.switches["suppressAutoHyphens"] == true { layout.hyphenationFactor = 0 }
         if !settings.tabs.isEmpty {
             layout.tabStops = settings.tabs.compactMap { tab in
@@ -164,7 +172,11 @@ final class WordPreviewStyles {
         if Self.enabled(Self.value("keepLines", in: properties)) {
             attributes[.wordPreviewKeepLines] = true
         }
-        if Self.enabled(Self.value("keepNext", in: properties)) || level.map({ (0...8).contains($0) }) == true {
+        let heading = level.map { (0...8).contains($0) } ?? false
+        if Self.value("keepNext", in: properties).map({ Self.enabled($0) }) ?? heading {
+            attributes[.wordKeepNext] = true
+        }
+        if heading {
             attributes[.writerParagraphStyle] = WriterParagraphStyle.heading1.rawValue
         }
         if let border = properties.reversed().compactMap({ Self.child("bottom", Self.child("pBdr", $0)) }).first,
@@ -194,7 +206,12 @@ final class WordPreviewStyles {
             attributes[.underlineStyle] = underline == "double" ? NSUnderlineStyle.double.rawValue : NSUnderlineStyle.single.rawValue
         }
         if Self.enabled(Self.value("strike", in: properties)) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-        if let spacing = Self.measure(Self.value("spacing", in: properties)) { attributes[.kern] = spacing }
+        if let spacing = Self.measure(Self.value("spacing", in: properties)) {
+            attributes[.kern] = min(100, max(-pointSize(properties) * 0.8, spacing))
+        }
+        if let shift = Self.measure(Self.value("position", in: properties), units: 2), abs(shift) <= 200 {
+            attributes[.baselineOffset] = shift
+        }
 
         func fontFamily(theme: [String], literal: [String]) -> String? {
             for layer in properties.reversed() {
@@ -235,6 +252,7 @@ final class WordPreviewStyles {
             let family = asian ? style.eastAsian : style.western
             let font = resolvedFont(family, size: size, asian: asian, bold: style.bold, italic: style.italic)
             attributes[.font] = font
+            attributes[NSAttributedString.Key(kCTLanguageAttributeName as String)] = asian ? asianLanguage : nil
             attributes[.strokeWidth] = style.bold && !font.fontDescriptor.symbolicTraits.contains(.bold) ? -2.5 : nil
             target.append(NSAttributedString(string: String(value), attributes: attributes))
         }
@@ -290,7 +308,8 @@ final class WordPreviewStyles {
     }
 
     private func pointSize(_ properties: [XMLElement]) -> CGFloat {
-        guard let raw = Self.value("sz", in: properties), let number = Double(raw), (2...400).contains(number) else { return 11 }
+        guard let raw = Self.value("sz", in: properties) ?? Self.value("szCs", in: properties),
+              let number = Double(raw), (2...400).contains(number) else { return 11 }
         return CGFloat(number / 2)
     }
 
@@ -317,7 +336,8 @@ final class WordPreviewStyles {
 
     private static func isEastAsian(_ character: Character) -> Bool {
         guard let code = character.unicodeScalars.first?.value else { return false }
-        return (0x2E80...0x9FFF).contains(code) || (0xAC00...0xD7FF).contains(code) ||
+        return [0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2026].contains(code) ||
+            (0x2E80...0x9FFF).contains(code) || (0xAC00...0xD7FF).contains(code) ||
             (0xF900...0xFAFF).contains(code) || (0xFF00...0xFFEF).contains(code) ||
             (0x20000...0x323AF).contains(code)
     }
