@@ -1,6 +1,7 @@
 import AppKit
 
 extension NSAttributedString.Key {
+    static let wordWidowControl = NSAttributedString.Key("KongWriter.WordWidowControl")
     static let wordPreviewKeepLines = NSAttributedString.Key("KongWriter.WordPreviewKeepLines")
     static let wordPreviewFootnote = NSAttributedString.Key("KongWriter.WordPreviewFootnote")
     static let wordPreviewBottomBorder = NSAttributedString.Key("KongWriter.WordPreviewBottomBorder")
@@ -213,7 +214,7 @@ struct WordPreviewDocument {
     }
 
     @MainActor
-    private static func isVisible(_ node: XMLElement, in root: XMLElement) -> Bool {
+    static func isVisible(_ node: XMLElement, in root: XMLElement) -> Bool {
         var item = node.parent
         while let ancestor = item, ancestor !== root {
             if ancestor.uri == DocxTransfer.wordNamespace,

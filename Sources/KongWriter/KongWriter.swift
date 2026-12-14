@@ -9,6 +9,11 @@ struct KongWriterLauncher {
     @MainActor
     static func main() throws {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments.first == "--verify-stability", arguments.count == 2 {
+            _ = NSApplication.shared
+            try StabilityVerification.run(URL(fileURLWithPath: arguments[1]))
+            return
+        }
         if arguments.first == "--inspect-docx", arguments.count == 2 {
             _ = NSApplication.shared
             let result = try DocxTransfer.read(URL(fileURLWithPath: arguments[1]))
@@ -36,7 +41,10 @@ struct KongWriterLauncher {
                 throw WordTransferError.incompatible("DOCX did not open as its own document")
             }
             do {
-                try document.editText(text.replacingOccurrences(of: "论文标题\n摘要", with: "合并段落"))
+                guard let anchor = text.firstIndex(of: "1") else { throw CocoaError(.fileReadCorruptFile) }
+                var removedNote = text
+                removedNote.remove(at: anchor)
+                try document.editText(removedNote)
                 throw CocoaError(.fileWriteUnknown)
             } catch WordTransferError.incompatible {}
             let newText = text.replacingOccurrences(of: "论文标题", with: "修改后的论文标题")
@@ -154,6 +162,26 @@ struct KongWriterLauncher {
             let result = try DocxTransfer.read(URL(fileURLWithPath: arguments[1]))
             guard !result.readOnly else { throw WordTransferError.incompatible(result.unsupported.joined(separator: "、")) }
             try DocxTransfer.write(result.text, notes: result.notes, to: URL(fileURLWithPath: arguments[2]))
+            return
+        }
+        if arguments.count == 2, arguments.first == "--journal-test" {
+            _ = NSApplication.shared
+            let directory = URL(fileURLWithPath: arguments[1], isDirectory: true)
+            Task { @MainActor in
+                do { try await StabilityVerification.journal(in: directory) }
+                catch { NSLog("Journal test: %@", error.localizedDescription); exit(EXIT_FAILURE) }
+            }
+            dispatchMain()
+        }
+        if arguments.count == 2, arguments.first == "--check-journal" {
+            _ = NSApplication.shared
+            let directory = URL(fileURLWithPath: arguments[1], isDirectory: true)
+            RecoveryCheckpoint.useTestDirectory(directory)
+            guard let id = try RecoveryCheckpoint.entries().first?.id,
+                  try RecoveryCheckpoint.load(id).chapters.first?.title.hasPrefix("连续写作") == true else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            print("Active typing journal replayed after forced termination.")
             return
         }
         if arguments.count == 2, arguments.first == "--write-recovery-test" {

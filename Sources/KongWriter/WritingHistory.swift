@@ -91,12 +91,16 @@ struct WritingHistorySheet: View {
         error = ""
         guard let selected else { return }
         do {
-            let data = try Data(contentsOf: selected)
+            let data = try ManuscriptVersions.read(selected, limit: WriterLimits.document)
             if selected.pathExtension == "kongwriter" {
                 var draft = try DraftDocument.readNative(data)
                 preview = try draft.compiledText().string
                 draft.manuscriptID = UUID()
-                bytes = try JSONEncoder().encode(draft)
+                bytes = try draft.verifiedBytes()
+            } else if selected.pathExtension == "docx" {
+                guard let content = try DocxTransfer.openOriginal(data).original else { throw WordTransferError.malformed }
+                preview = content.text.string
+                bytes = data
             } else {
                 preview = try SourceBytes.decode(data).0
                 bytes = data

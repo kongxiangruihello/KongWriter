@@ -150,6 +150,24 @@ final class KongWriterSourceDocument: NSDocument {
         Task { @MainActor [weak self] in self?.refreshWindowModel() }
     }
 
+    override func writeSafely(to url: URL, ofType typeName: String,
+                              for saveOperation: NSDocument.SaveOperationType) throws {
+        let baseline = state.withLock { $0.source.saveBaseline }
+        do {
+            try super.writeSafely(to: url, ofType: typeName, for: saveOperation)
+            if saveOperation == .saveOperation || saveOperation == .saveAsOperation ||
+                saveOperation == .autosaveInPlaceOperation {
+                let actual = try ManuscriptVersions.read(url, limit: SourceBytes.limit)
+                guard baseline.confirm(actual) else {
+                    throw WordTransferError.incompatible("保存后磁盘内容未通过校验，请另存副本。")
+                }
+            }
+        } catch {
+            baseline.discardPending()
+            throw error
+        }
+    }
+
     override func data(ofType typeName: String) throws -> Data {
         let diskFile: FileWrapper?
         if let fileURL, FileManager.default.fileExists(atPath: fileURL.path) {
@@ -197,10 +215,10 @@ private final class SourceWindowModel: ObservableObject {
 private struct SourceDocumentWindow: View {
     @ObservedObject var model: SourceWindowModel
     let save: () -> Void
-    let edit: (SourceFile) -> Void
+    let edit: @MainActor @Sendable (SourceFile) -> Void
 
     var body: some View {
-        SourceEditor(document: Binding(get: { model.source }, set: edit), kind: model.kind, fileURL: model.url, save: save)
+        SourceEditor(document: Binding(get: { model.source }, set: { edit($0) }), kind: model.kind, fileURL: model.url, save: save)
     }
 }
 

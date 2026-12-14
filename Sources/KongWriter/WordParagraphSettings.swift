@@ -4,13 +4,13 @@ extension NSAttributedString.Key {
     static let wordParagraphSettings = NSAttributedString.Key("KongWriter.WordParagraphSettings")
 }
 
-struct WordParagraphSettings: Equatable {
-    struct Measure: Equatable {
+struct WordParagraphSettings: Hashable {
+    struct Measure: Hashable {
         var value: Double = 0
         var relative = false
     }
 
-    struct TabStop: Equatable {
+    struct TabStop: Hashable {
         var position: Double
         var alignment: String = "left"
         var leader: String = "none"

@@ -91,12 +91,12 @@ enum DocxTransfer {
         return try read(Archive(url: url, accessMode: .read), originalBytes: nil)
     }
 
-    static func openOriginal(_ data: Data) throws -> DocxImport {
+    static func openOriginal(_ data: Data, replacing parts: [String: Data] = [:]) throws -> DocxImport {
         guard data.count <= 128 * 1024 * 1024 else { throw WordTransferError.tooLarge }
-        return try read(Archive(data: data, accessMode: .read), originalBytes: data)
+        return try read(Archive(data: data, accessMode: .read), originalBytes: data, replacing: parts)
     }
 
-    private static func read(_ archive: Archive, originalBytes: Data?) throws -> DocxImport {
+    private static func read(_ archive: Archive, originalBytes: Data?, replacing parts: [String: Data] = [:]) throws -> DocxImport {
         var entries: [String: Entry] = [:]
         for entry in archive {
             guard entries.count < 3000 else { throw WordTransferError.tooLarge }
@@ -105,6 +105,10 @@ enum DocxTransfer {
         }
         func readPart(_ name: String) throws -> XMLDocument {
             guard let entry = entries[name] else { throw WordTransferError.malformed }
+            if let data = parts[name] {
+                guard data.count <= 16 * 1024 * 1024 else { throw WordTransferError.tooLarge }
+                return try XMLDocument(data: data, options: [.nodeLoadExternalEntitiesNever])
+            }
             return try WordPackage.readXML(archive, entry: entry)
         }
         let rootRelationships = try readPart("_rels/.rels")
@@ -338,7 +342,7 @@ enum DocxTransfer {
         let original = originalBytes.flatMap { bytes in
             preview.map { WordOriginalFile(bytes: bytes, document: document, entry: documentPath,
                                                stylesEntry: relatedPath("styles").flatMap { entries[$0] == nil ? nil : $0 },
-                                               footnotesEntry: relatedPath("footnotes"), preview: $0) }
+                                               footnotesEntry: relatedPath("footnotes"), preview: $0, pending: parts) }
         }
         return DocxImport(text: text, unsupported: findings.sorted(by: { $0.key < $1.key })
             .map { "\($0.key)（\($0.value)）" }, notes: orderedNotes, changes: changes, preview: preview, original: original)
@@ -359,7 +363,10 @@ enum DocxTransfer {
     private static func packageData(_ sections: [NSAttributedString], notes: [WriterNote],
                                     restartPerSection: Bool) throws -> Data {
         let archive = try Archive(accessMode: .create)
-        let lookup = Dictionary(uniqueKeysWithValues: notes.map { ($0.id, $0) })
+        var lookup: [UUID: WriterNote] = [:]
+        for note in notes {
+            guard lookup.updateValue(note, forKey: note.id) == nil else { throw WordTransferError.malformed }
+        }
         let footnoteSettings = restartPerSection ? #"<w:footnotePr><w:numRestart w:val="eachSect"/></w:footnotePr>"# : ""
         let sectionSettings = #"<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1417" w:bottom="1417" w:left="1417" w:header="720" w:footer="720" w:gutter="0"/>"#
         let sectionProperties = "<w:sectPr>\(footnoteSettings)\(sectionSettings)</w:sectPr>"
@@ -427,12 +434,18 @@ enum DocxTransfer {
         }
         for (path, xml) in parts.sorted(by: { $0.key < $1.key }) {
             let bytes = Data(("<?xml version=\"1.0\" encoding=\"UTF-8\"?>" + xml).utf8)
+            guard bytes.count <= 16 * 1024 * 1024 else { throw WordTransferError.tooLarge }
             try archive.addEntry(with: path, type: .file, uncompressedSize: Int64(bytes.count), compressionMethod: .deflate) {
                 position, count in
                 bytes.subdata(in: Int(position)..<(Int(position) + count))
             }
         }
         guard let data = archive.data else { throw WordTransferError.malformed }
+        let checked = try Archive(data: WriterLimits.checked(data), accessMode: .read)
+        for path in parts.keys {
+            guard let entry = checked[path] else { throw WordTransferError.malformed }
+            _ = try WordPackage.readXML(checked, entry: entry)
+        }
         return data
     }
 

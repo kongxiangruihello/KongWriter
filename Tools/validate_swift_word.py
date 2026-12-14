@@ -221,7 +221,8 @@ def verify_word_preview(executable, directory):
     assert reopened.paragraphs[0].runs[1].font.size.pt == 18
     assert reopened.paragraphs[0]._p.find(".//" + qn("w:bottom")) is not None
     assert reopened.paragraphs[1]._p.find(".//" + qn("w:footnoteReference")) is not None
-    assert reopened.paragraphs[2].text == "Second page\n另起一行"
+    assert reopened.paragraphs[2].text == "Second page"
+    assert reopened.paragraphs[3].text == "另起一行"
     assert reopened.paragraphs[2].paragraph_format.page_break_before
     verify_citation(executable, source, directory, existing_notes=True)
     verify_paragraph_settings(executable, source, directory)
@@ -276,6 +277,19 @@ def main(executable):
         report = subprocess.check_output([executable, "--inspect-docx", complex_path], text=True)
         assert any("表格" in issue for issue in json.loads(report))
         verify_word_preview(executable, directory)
+        empty = Document()
+        empty.add_paragraph()
+        path = directory / "empty-paragraph.docx"
+        empty.save(path)
+        subprocess.run([executable, "--verify-stability", path], check=True, timeout=150)
+        paragraphs = Document(path).paragraphs
+        assert [p.text for p in paragraphs] == ["甲乙续", "第二\n末行"]
+        assert paragraphs[1].alignment == WD_ALIGN_PARAGRAPH.RIGHT
+        assert paragraphs[0].runs[0].bold
+        positions = []
+        for r in paragraphs[0].runs:
+            positions.append("注" if r._r.find(qn("w:footnoteReference")) is not None else r.text)
+        assert "".join(positions) == "甲注乙注续"
         print("Swift DOCX text, footnotes and complex-document compatibility passed.")
 
 

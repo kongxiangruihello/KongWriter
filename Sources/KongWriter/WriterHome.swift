@@ -247,6 +247,7 @@ struct WriterHome: View {
     @State private var failure = ""
     @State private var checkpoints: [RecoveryCheckpoint.Entry] = []
     @State private var historyVisible = false
+    @State private var interrupted = RecoverySession.interrupted
     private let accent = Color(nsColor: .systemBlue)
 
     private var groups: [String] {
@@ -302,6 +303,11 @@ struct WriterHome: View {
         .frame(minWidth: 510, minHeight: 370)
         .background(Color.white)
         .environment(\.colorScheme, .light)
+        .alert("上次写作可能意外中断", isPresented: $interrupted) {
+            Button("查看恢复历史") { RecoverySession.acknowledge(); historyVisible = true }
+            Button("查看检查点") { RecoverySession.acknowledge(); select(.recovery) }
+            Button("稍后", role: .cancel) {}
+        } message: { Text("请核对上次内容。恢复会生成独立副本，原件保持不变。") }
         .sheet(isPresented: $historyVisible) { WritingHistorySheet() }
         .sheet(item: $tagging) { FileTagSheet(url: $0.url) }
         .sheet(isPresented: $showOrganizer) { organizer }
