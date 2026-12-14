@@ -21,6 +21,8 @@ struct DraftWindow: View {
     @State var recoveryEntries: [RecoveryCheckpoint.Entry] = []
     @State var recoverySheet = false
     @State var recoveryPreview: DraftDocument?
+    @State var recoverySelection: UUID?
+    @State var recoveryText = ""
     @State var externalChange: String?
     @State var activeChapter = 0
     @State var editor: WriterTextView?
@@ -213,7 +215,7 @@ struct DraftWindow: View {
         guard let id = draft.manuscriptID else { return }
         let name = fileURL?.deletingPathExtension().lastPathComponent ?? draft.chapters[0].title
         Task {
-            do { try await WritingHistory.shared.record(id: id, name: name, suffix: "kongwriter", bytes: try await Task.detached(priority: .utility) { try draft.verifiedBytes() }.value) }
+            do { try await WritingHistory.shared.record(id: id, name: name, draft: draft) }
             catch { report(error) }
         }
     }

@@ -14,11 +14,21 @@ struct RecoveryJournal: Codable {
         result = Data(SHA256.hash(data: new))
         let n = min(old.count, new.count)
         var a = 0, b = 0
-        while a < n && old[a] == new[a] { a += 1 }
-        while b < n - a && old[old.count - b - 1] == new[new.count - b - 1] { b += 1 }
+        old.withUnsafeBytes { (left: UnsafeRawBufferPointer) in
+            new.withUnsafeBytes { (right: UnsafeRawBufferPointer) in
+                guard let x = left.baseAddress, let y = right.baseAddress else { return }
+                // Compare unchanged RTF blocks in bulk, then locate the exact changed bytes.
+                let block = 4096
+                while n - a >= block && memcmp(x + a, y + a, block) == 0 { a += block }
+                while a < n && left[a] == right[a] { a += 1 }
+                while n - a - b >= block &&
+                        memcmp(x + (left.count - b - block), y + (right.count - b - block), block) == 0 { b += block }
+                while b < n - a && left[left.count - b - 1] == right[right.count - b - 1] { b += 1 }
+            }
+        }
         prefix = a
         suffix = b
-        replacement = new.subdata(in: a..<(new.count - b))
+        replacement = new.subdata(in: (new.startIndex + a)..<(new.endIndex - b))
     }
 
     func replay(_ old: Data) throws -> Data {

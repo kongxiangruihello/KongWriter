@@ -28,6 +28,11 @@ enum StabilityVerification {
         guard baseline.accepts(c), !baseline.accepts(a), !baseline.accepts(b) else { throw invalid }
         let journal = RecoveryJournal(old: a, new: c)
         guard try journal.replay(a) == c, (try? journal.replay(b)) == nil else { throw invalid }
+        let pad = Data(repeating: 65, count: 8193)
+        for (old, new) in [(pad, Data()), (Data(), pad), (pad, pad), (pad + a + pad, pad + b + c + pad),
+                           (pad + b + pad, pad + pad), (pad.dropFirst(), pad.dropFirst(5))] {
+            guard try RecoveryJournal(old: old, new: new).replay(old) == new else { throw invalid }
+        }
         let metrics = WritingMetrics()
         var sample = "𠮷学，孔子"
         metrics.reset(sample)

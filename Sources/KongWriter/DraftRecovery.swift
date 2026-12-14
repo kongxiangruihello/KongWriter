@@ -17,11 +17,25 @@ extension DraftWindow {
     }
 
     func openRecovery() {
+        recoverySelection = nil
+        recoveryPreview = nil
+        recoveryText = ""
+        recoveryEntries = []
+        recoverySheet = true
+    }
+
+    private func loadCheckpoint(_ id: UUID?) async {
+        guard let id else { return }
         do {
-            recoveryEntries = try RecoveryCheckpoint.entries()
-            recoveryPreview = nil
-            recoverySheet = true
-        } catch { report(error) }
+            try await Task.sleep(for: .milliseconds(100))
+            let draft = try await RecoveryCheckpoint.open(id)
+            guard !Task.isCancelled, recoverySelection == id else { return }
+            recoveryText = try draft.recoveryExcerpt()
+            recoveryPreview = draft
+        } catch is CancellationError {} catch {
+            guard !Task.isCancelled, recoverySelection == id else { return }
+            recoveryText = error.localizedDescription
+        }
     }
 
     var recovery: some View {
@@ -30,8 +44,10 @@ extension DraftWindow {
             HSplitView {
                 List(recoveryEntries) { entry in
                     Button {
-                        do { recoveryPreview = try RecoveryCheckpoint.load(entry.id) }
-                        catch { report(error) }
+                        guard recoverySelection != entry.id else { return }
+                        recoveryPreview = nil
+                        recoveryText = "正在读取…"
+                        recoverySelection = entry.id
                     } label: {
                         VStack(alignment: .leading) {
                             Text(entry.name)
@@ -41,8 +57,8 @@ extension DraftWindow {
                     }.buttonStyle(.plain)
                 }.frame(minWidth: 220)
                 ScrollView {
-                    if let recoveryPreview, let text = try? recoveryPreview.compiledText() {
-                        Text(text.string).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    if !recoveryText.isEmpty || recoveryPreview != nil {
+                        Text(recoveryText).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                     } else {
                         Text("选择文稿查看检查点。").foregroundStyle(.secondary)
                     }
@@ -54,6 +70,14 @@ extension DraftWindow {
                 Button("另存恢复副本…") { saveRecoveryCopy() }.disabled(recoveryPreview == nil)
             }
         }.padding().frame(minWidth: 600, minHeight: 360)
+        .task {
+            do {
+                recoveryEntries = try await RecoveryCheckpoint.listing()
+                if recoveryEntries.isEmpty { recoveryText = "暂无检查点。" }
+            } catch is CancellationError {} catch { recoveryText = error.localizedDescription }
+        }
+        .task(id: recoverySelection) { await loadCheckpoint(recoverySelection) }
+        .onDisappear { recoveryPreview = nil }
     }
 
     private func saveRecoveryCopy() {

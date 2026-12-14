@@ -5,7 +5,9 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 export GH_REPO="kongxiangruihello/KongWriter"
 tag="${1:?Usage: bash Tools/publish-personal-update.sh v0.1.0-alpha.5}"
-if [[ "$tag" == v0.2.0 ]]; then
+if [[ "$tag" == v0.2.1 ]]; then
+    build=41
+elif [[ "$tag" == v0.2.0 ]]; then
     build=40
 else
     [[ "$tag" =~ ^v0\.1\.0-alpha\.([5-9]|1[0-9]|2[0-9]|3[0-9])$ ]]
@@ -37,7 +39,11 @@ if gh release view "$tag" >/dev/null 2>&1; then
     exit 1
 fi
 
-if [[ "$build" -gt 5 ]]; then
+if [[ "$build" == 41 ]]; then
+    gh release view v0.2.0 --json isDraft,isPrerelease,assets | jq -e '
+        .isDraft == false and .isPrerelease == false and
+        any(.assets[]; .name == "KongWriter-v0.2.0-macos-arm64.dmg" and .size > 0)'
+elif [[ "$build" -gt 5 ]]; then
     gh release view "v0.1.0-alpha.$((build - 1))" --json isDraft,isPrerelease | jq -e '.isDraft == false and .isPrerelease'
 fi
 
@@ -76,8 +82,8 @@ fi
 
 notes=".github/releases/personal-alpha.$build.md"
 flags=(--prerelease --latest=false)
-if [[ "$tag" == v0.2.0 ]]; then
-    notes=".github/releases/v0.2.0.md"
+if [[ "$build" -ge 40 ]]; then
+    notes=".github/releases/$tag.md"
     flags=(--prerelease=false)
 fi
 gh release create "$tag" "$scratch/assets/"* --draft "${flags[@]}" --target "$commit" \

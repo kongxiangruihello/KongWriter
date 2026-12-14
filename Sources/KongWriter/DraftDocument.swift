@@ -159,7 +159,11 @@ struct DraftDocument: FileDocument, Codable, Equatable, Sendable {
     }
 
     static func readNative(_ data: Data) throws -> Self {
-        let draft = try JSONDecoder().decode(Self.self, from: WriterLimits.checked(data))
+        try JSONDecoder().decode(Self.self, from: WriterLimits.checked(data)).validated()
+    }
+
+    func validated() throws -> Self {
+        let draft = self
         let threads = draft.reviewThreads ?? []
         guard (1...3).contains(draft.schemaVersion), Set(threads.map(\.id)).count == threads.count,
               threads.allSatisfy({ !$0.messages.isEmpty &&
@@ -177,7 +181,9 @@ struct DraftDocument: FileDocument, Codable, Equatable, Sendable {
     }
 
     func verifiedBytes() throws -> Data {
-        let data = try WriterLimits.checked(JSONEncoder().encode(self))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try WriterLimits.checked(encoder.encode(self))
         _ = try Self.readNative(data)
         return data
     }
@@ -198,6 +204,31 @@ struct DraftDocument: FileDocument, Codable, Equatable, Sendable {
         }
         try saveBaseline.checkAndStage(existing: configuration.existingFile?.regularFileContents, output: data)
         return FileWrapper(regularFileWithContents: data)
+    }
+
+    @MainActor
+    func recoveryExcerpt(limit: Int = 12_000) throws -> String {
+        var result = ""
+        var remaining = limit
+        for (i, chapter) in chapters.enumerated() {
+            if remaining == 0 { return result + Self.previewNotice }
+            let heading = chapters.count > 1 ? (i == 0 ? "" : "\n\n") + chapter.title + "\n" : ""
+            let text = try chapter.rtf.attributedText().string
+            for part in [heading, text] {
+                let prefix = part.prefix(remaining)
+                result += prefix
+                if prefix.endIndex != part.endIndex { return result + Self.previewNotice }
+                remaining -= prefix.count
+            }
+        }
+        return result
+    }
+
+    static let previewNotice = "\n\n……仅显示部分正文，恢复副本将保留全文。"
+
+    static func recoveryExcerpt(_ text: String) -> String {
+        let prefix = text.prefix(12_000)
+        return String(prefix) + (prefix.endIndex == text.endIndex ? "" : previewNotice)
     }
 
     @MainActor

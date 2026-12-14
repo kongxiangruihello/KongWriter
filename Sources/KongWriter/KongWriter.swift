@@ -277,8 +277,28 @@ struct KongWriterLauncher {
                 try await history.record(id: id, name: "讲稿", suffix: suffix, bytes: data)
             }
         }
+        try Data().write(to: directory.appending(path: "history/.DS_Store"))
+        try Data().write(to: directory.appending(path: "history/其他文件"))
+        let extra = UUID()
+        try await history.record(id: extra, name: "测", suffix: "txt", bytes: Data("原稿".utf8))
+        let folder = directory.appending(path: "history").appending(path: extra.uuidString)
+        try Data().write(to: folder.appending(path: ".DS_Store"))
+        let keep = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil,
+                                                              options: [.skipsHiddenFiles])[0].appending(path: ".keep")
+        try Data().write(to: keep)
+        for n in 0..<21 {
+            try await history.record(id: extra, name: "测", suffix: "txt", bytes: Data("修订\(n)".utf8))
+        }
+        guard FileManager.default.fileExists(atPath: keep.path) else { throw CocoaError(.fileReadCorruptFile) }
+        var long = DraftDocument()
+        try long.chapters[0].update(from: NSAttributedString(string: String(repeating: "𠮷", count: 12_001) + "末尾"))
+        let encoded = try long.verifiedBytes()
+        guard try long.verifiedBytes() == encoded, try long.recoveryExcerpt().hasSuffix(DraftDocument.previewNotice),
+              try DraftDocument.readNative(encoded).compiledText().string.hasSuffix("末尾") else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
         let points = try await history.all()
-        guard points.filter({ $0.url.pathExtension == "txt" }).count == 2,
+        guard points.filter({ $0.url.pathExtension == "txt" }).count == 22,
               Set(points.map { $0.url.pathExtension }).count == 4 else { throw CocoaError(.fileReadCorruptFile) }
         for name in ["论语讲稿", "学术书稿"] {
             var manuscript = DraftDocument()
@@ -286,11 +306,20 @@ struct KongWriterLauncher {
             try manuscript.chapters[0].update(from: text)
             RecoveryCheckpoint.schedule(manuscript, name: name)
         }
+        let visible = try await RecoveryCheckpoint.listing()
+        guard visible.count == 2 else { throw CocoaError(.fileReadCorruptFile) }
         let deadline = Date().addingTimeInterval(10)
         repeat {
             try await Task.sleep(for: .milliseconds(50))
             let files = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
             if files.filter({ $0.hasSuffix(".json") }).count == 2 {
+                for item in visible {
+                    let url = directory.appendingPathComponent(item.id.uuidString + ".json")
+                    guard RecoveryCheckpoint.cachedEntry(for: url)?.id == item.id,
+                          try await RecoveryCheckpoint.open(item.id).manuscriptID == item.id else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                }
                 try Data().write(to: directory.appendingPathComponent("ready"), options: .atomic)
                 return
             }
@@ -305,6 +334,14 @@ struct KongWriterLauncher {
         guard Set(entries.map(\.name)) == ["论语讲稿", "学术书稿"],
               Set(entries.map(\.id)).count == 2 else { throw CocoaError(.fileReadCorruptFile) }
         for item in entries {
+            let url = directory.appendingPathComponent(item.id.uuidString + ".json")
+            let index = directory.appendingPathComponent(item.id.uuidString + ".index")
+            try Data("坏索引".utf8).write(to: index, options: .atomic)
+            guard RecoveryCheckpoint.cachedEntry(for: url) == nil, try RecoveryCheckpoint.entries().count == 2,
+                  RecoveryCheckpoint.cachedEntry(for: url)?.id == item.id else { throw CocoaError(.fileReadCorruptFile) }
+            let delta = directory.appendingPathComponent(item.id.uuidString + ".delta")
+            try Data("损坏的增量".utf8).write(to: delta, options: .atomic)
+            guard RecoveryCheckpoint.cachedEntry(for: url) == nil else { throw CocoaError(.fileReadCorruptFile) }
             let recovered = try RecoveryCheckpoint.load(item.id)
             let contents = try recovered.compiledText()
             guard contents.string == item.name + "尚未保存的正文" else {
