@@ -191,30 +191,83 @@ enum PageComposer {
     }
 
     static func pdf(for preview: WordPreviewDocument) throws -> Data {
-        let output = PDFDocument()
+        // Finish the body and footnotes once. Page-count fields can only be resolved
+        // after every section and any parity padding have been paginated.
+        struct Part {
+            let section: WordPreviewDocument.Section
+            let pdf: CGPDFDocument
+            let start: Int
+            let padding: Bool
+            let counts: [Int]
+        }
+        var parts: [Part] = []
+        var total = 0
         var firstPage = 1
         for section in preview.sections {
             let parity = ["oddPage": 1, "evenPage": 0][section.start]
-            if output.pageCount > 0, let parity, (output.pageCount + 1) % 2 != parity {
-                let blank = PDFPage()
-                blank.setBounds(section.page, for: .mediaBox)
-                output.insert(blank, at: output.pageCount)
-                firstPage += 1
-            }
+            let padding = total > 0 && parity.map { (total + 1) % 2 != $0 } == true
+            if padding { total += 1; firstPage += 1 }
             firstPage = section.firstPage ?? firstPage
             let rendered = try render(section.text, notes: [], margin: 0, firstPage: firstPage,
                                       wordSection: section, wordNotes: preview.notes)
-            guard let part = PDFDocument(data: rendered.data) else { throw CocoaError(.fileReadCorruptFile) }
-            for index in 0..<part.pageCount {
-                guard let page = part.page(at: index)?.copy() as? PDFPage else {
-                    throw CocoaError(.fileReadCorruptFile)
-                }
-                output.insert(page, at: output.pageCount)
+            guard let provider = CGDataProvider(data: rendered.data as CFData),
+                  let part = CGPDFDocument(provider), part.numberOfPages > 0,
+                  part.numberOfPages == rendered.starts.count else {
+                throw CocoaError(.fileReadCorruptFile)
             }
-            firstPage += part.pageCount
+            parts.append(Part(section: section, pdf: part, start: firstPage, padding: padding,
+                              counts: section.sectionPageCounts(pageStarts: rendered.starts)))
+            firstPage += part.numberOfPages
+            total += part.numberOfPages
         }
-        guard let data = output.dataRepresentation() else { throw CocoaError(.fileWriteUnknown) }
-        return data
+
+        let data = NSMutableData()
+        guard let consumer = CGDataConsumer(data: data), let context = CGContext(consumer: consumer, mediaBox: nil, nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        for group in parts {
+            let wordSection = group.section
+            let part = group.pdf
+            var page = wordSection.page
+            let textArea = wordSection.textArea
+            let media = Data(bytes: &page, count: MemoryLayout<CGRect>.size)
+            let info = [kCGPDFContextMediaBox as String: media] as CFDictionary
+            if group.padding {
+                context.beginPDFPage(info)
+                context.endPDFPage()
+            }
+            for index in 1...part.numberOfPages {
+                guard let source = part.page(at: index) else { throw CocoaError(.fileReadCorruptFile) }
+                context.beginPDFPage(info)
+                context.saveGState()
+                context.drawPDFPage(source)
+                context.restoreGState()
+                let pageNumber = group.start + index - 1
+                let variant = wordSection.specialFirst && index == 1 ? "first" :
+                    wordSection.evenOdd && pageNumber.isMultiple(of: 2) ? "even" : "default"
+                var number = String(pageNumber)
+                switch wordSection.numbering {
+                case "lowerRoman": number = WriterPageLayout.Numbering.roman.label(pageNumber)
+                case "upperRoman": number = WriterPageLayout.Numbering.roman.label(pageNumber).uppercased()
+                case "decimalZero" where pageNumber < 10: number = "0" + number
+                default: break
+                }
+                for kind in ["header", "footer"] {
+                    guard let item = wordSection.running[kind + variant] else { continue }
+                    let label = item.label
+                        .replacingOccurrences(of: WordPreviewDocument.pageToken, with: number)
+                        .replacingOccurrences(of: WordPreviewDocument.totalToken, with: String(total))
+                        .replacingOccurrences(of: WordPreviewDocument.sectionToken, with: String(group.counts[index - 1]))
+                    let y = kind == "header" ? page.maxY - wordSection.headerDistance - item.font.ascender :
+                        wordSection.footerDistance - item.font.descender
+                    drawRunningText(label, in: context, center: textArea.midX, y: y, width: textArea.width,
+                                    font: item.font, alignment: item.alignment)
+                }
+                context.endPDFPage()
+            }
+        }
+        context.closePDF()
+        return data as Data
     }
 
     fileprivate struct ContentsLink {
@@ -265,7 +318,6 @@ enum PageComposer {
             throw CocoaError(.fileWriteUnknown)
         }
         let textArea = wordSection?.textArea ?? page.insetBy(dx: margin, dy: margin)
-        let breaks = wordSection?.breaks.filter { $0 < text.length } ?? []
         let flow = wordSection.map { WordPageFlow($0, text: text) }
         var nextBreak = 0
         let framesetter = CTFramesetterCreateWithAttributedString(text)
@@ -302,7 +354,7 @@ enum PageComposer {
                     } else if lineStart > start && lineStart > last.location,
                               min(limit, NSMaxRange(last)) > stop {
                         let remaining = frame(framesetter, start: stop,
-                            length: min(limit, NSMaxRange(last)) - stop, rect: textArea)
+                            length: min(limit, NSMaxRange(last)) - stop, rect: path.boundingBox)
                         let tail = CTFrameGetVisibleStringRange(remaining)
                         if CFArrayGetCount(CTFrameGetLines(remaining)) == 1, stop + tail.length >= NSMaxRange(last) {
                             let prior = lines.dropLast().last.map { CTLineGetStringRange($0).location }
@@ -324,9 +376,8 @@ enum PageComposer {
             return layout
         }
         func layoutPage(in area: CGRect) -> WordPageFlow.Body {
-            let limit = nextBreak < breaks.count ? breaks[nextBreak] : text.length
-            if let flow { return flow.page(start: cursor, limit: limit, area: area, makeFrame: bodyFrame) }
-            let frame = bodyFrame(start: cursor, limit: limit, path: CGPath(rect: area, transform: nil))
+            if let flow { return flow.page(start: cursor, breakIndex: nextBreak, area: area, makeFrame: bodyFrame) }
+            let frame = bodyFrame(start: cursor, limit: text.length, path: CGPath(rect: area, transform: nil))
             return WordPageFlow.Body(length: CTFrameGetVisibleStringRange(frame).length, frames: [frame])
         }
         func noteNumbers(in range: NSRange) -> [Int] {
@@ -372,7 +423,7 @@ enum PageComposer {
                 body = layoutPage(in: reduced)
                 noteIDs = noteNumbers(in: NSRange(location: cursor, length: body.length))
             }
-            let explicitBlank = nextBreak < breaks.count && breaks[nextBreak] == cursor
+            let explicitBlank = body.consumedBreaks > 0
             guard cursor >= text.length || body.length > 0 || explicitBlank || isContinuation else {
                 throw WordTransferError.incompatible("有一行正文无法放入当前页面，请缩小字号或页边距。")
             }
@@ -428,25 +479,7 @@ enum PageComposer {
                 CTFrameDraw(noteFrame, context)
                 pending.deleteCharacters(in: NSRange(location: 0, length: used))
             }
-            if let wordSection {
-                let variant = wordSection.specialFirst && starts.count == 1 ? "first" :
-                    wordSection.evenOdd && pageNumber.isMultiple(of: 2) ? "even" : "default"
-                var number = String(pageNumber)
-                switch wordSection.numbering {
-                case "lowerRoman": number = WriterPageLayout.Numbering.roman.label(pageNumber)
-                case "upperRoman": number = WriterPageLayout.Numbering.roman.label(pageNumber).uppercased()
-                case "decimalZero" where pageNumber < 10: number = "0" + number
-                default: break
-                }
-                for kind in ["header", "footer"] {
-                    guard let item = wordSection.running[kind + variant] else { continue }
-                    let label = item.label.replacingOccurrences(of: WordPreviewDocument.pageToken, with: number)
-                    let y = kind == "header" ? page.maxY - wordSection.headerDistance - item.font.ascender :
-                        wordSection.footerDistance - item.font.descender
-                    drawRunningText(label, in: context, center: textArea.midX, y: y, width: textArea.width,
-                                    font: item.font, alignment: item.alignment)
-                }
-            } else {
+            if wordSection == nil {
                 drawRunningText(pageLayout.header, in: context, center: page.midX, y: page.maxY - max(19, margin / 2),
                                 width: textArea.width)
                 let numeral = pageLayout.hideFirstNumber && pageNumber == firstPage ? "" : pageLayout.numbering.label(pageNumber)
@@ -455,7 +488,7 @@ enum PageComposer {
             }
             context.endPDFPage()
             cursor += body.length
-            if nextBreak < breaks.count && breaks[nextBreak] == cursor { nextBreak += 1 }
+            nextBreak += body.consumedBreaks
             pageNumber += 1
         } while cursor < text.length || pending.length > 0
         context.closePDF()

@@ -26,19 +26,19 @@ codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 "$app/Contents/MacOS/KongWriter" --smoke-inline-updater
 
-archive="$scratch/KongWriter-v0.3.0-macos-arm64.zip"
+archive="$scratch/KongWriter-v0.3.1-macos-arm64.zip"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
 KONGWRITER_SPARKLE_PRIVATE_KEY_FILE="$scratch/ed-key" \
-    bash "$root/Tools/make-sparkle-feed.sh" v0.3.0 "$archive" "$scratch/appcast.xml"
+    bash "$root/Tools/make-sparkle-feed.sh" v0.3.1 "$archive" "$scratch/appcast.xml"
 "$tool" --verify --ed-key-file "$scratch/ed-key" "$scratch/appcast.xml"
 python3 - "$scratch/appcast.xml" <<'PYTAMPER'
 from pathlib import Path
 import sys
 feed = Path(sys.argv[1])
 payload = feed.read_bytes()
-expected = b"/releases/download/v0.3.0/"
+expected = b"/releases/download/v0.3.1/"
 assert expected in payload
-feed.write_bytes(payload.replace(expected, b"/releases/download/v0.3.1/", 1))
+feed.write_bytes(payload.replace(expected, b"/releases/download/v0.3.2/", 1))
 PYTAMPER
 if "$tool" --verify --ed-key-file "$scratch/ed-key" "$scratch/appcast.xml" >/dev/null 2>&1; then
     echo "A modified signed update feed unexpectedly passed verification." >&2
