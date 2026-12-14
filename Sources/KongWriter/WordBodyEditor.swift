@@ -83,6 +83,21 @@ struct WordBodyEditor: NSViewRepresentable {
             } else {
                 storage.setAttributedString(next)
             }
+            if let body = view as? WordBodyTextView, let marker = body.afterCitation {
+                body.afterCitation = nil
+                let end = NSMaxRange(marker)
+                if end <= next.length, content.footnoteNumber(at: marker.location) != nil {
+                    body.setSelectedRange(NSRange(location: end, length: 0))
+                    let preceding = marker.location - 1
+                    if preceding >= 0, content.footnoteNumber(at: preceding) == nil {
+                        body.typingAttributes = next.attributes(at: preceding, effectiveRange: nil)
+                    } else {
+                        body.typingAttributes = WriterParagraphStyle.body.attributes()
+                    }
+                    body.scrollRangeToVisible(marker)
+                    return
+                }
+            }
             let position = min(previous.location, next.length)
             let selection = NSRange(location: position, length: min(previous.length, next.length - position))
             if selection != view.selectedRange() { view.setSelectedRange(selection) }
@@ -146,6 +161,7 @@ class WordDropTextView: NSTextView {
 }
 
 final class WordBodyTextView: WordDropTextView {
+    var afterCitation: NSRange?
     var followFootnote: ((Int, NSRange) -> Void)?
 
     override func mouseDown(with event: NSEvent) {

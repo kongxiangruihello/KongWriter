@@ -43,11 +43,10 @@ final class WordOriginalFile {
     private let footnoteIDs: [Int: Int]
     private var spans: [WordEditableSpan]
     private let storage = NSMutableAttributedString(string: "")
-    private(set) var baseline = SaveBaseline()
     let footnotes: [Int: String]
 
     var text: NSAttributedString { storage }
-    var canEdit: Bool { !spans.isEmpty }
+    var canEdit: Bool { !spans.isEmpty || !footnotes.isEmpty }
     var canSetParagraphDefaults: Bool { stylesEntry != nil }
     var hasChanges: Bool { !dirty.isEmpty || !pending.isEmpty }
 
@@ -74,7 +73,6 @@ final class WordOriginalFile {
         if storage.string.hasSuffix("\n") {
             storage.deleteCharacters(in: NSRange(location: storage.length - 1, length: 1))
         }
-        baseline.accept(bytes)
     }
 
     func footnoteNumber(at location: Int) -> Int? {
@@ -187,10 +185,6 @@ final class WordOriginalFile {
         storage.replaceCharacters(in: range, with: NSAttributedString(string: value, attributes: attributes))
     }
 
-    func inheritBaseline(from original: WordOriginalFile) {
-        baseline = original.baseline
-    }
-
     func editingFootnote(_ number: Int, source: String) throws -> WordOriginalFile {
         guard let path = footnotesEntry, let id = footnoteIDs[number] else { throw WordTransferError.malformed }
         let archive = try Archive(data: encoded(), accessMode: .read)
@@ -208,7 +202,6 @@ final class WordOriginalFile {
               revised.footnotes[number] == lines.joined(separator: "\n") else {
             throw WordTransferError.incompatible("无法完整保存这条脚注，已保留原文。")
         }
-        revised.inheritBaseline(from: self)
         return revised
     }
 
@@ -244,7 +237,6 @@ final class WordOriginalFile {
         guard let result = try DocxTransfer.openOriginal(bytes, replacing: parts).original else {
             throw WordTransferError.malformed
         }
-        result.inheritBaseline(from: self)
         return result
     }
 

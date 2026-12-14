@@ -67,6 +67,11 @@ enum RecoverySession {
         if let path { defaults.set(path, forKey: "KongWriterOwner." + result.uuidString) }
         return result
     }
+    static func remember(_ id: UUID, owner: UUID, url: URL) {
+        guard open[id] == owner else { return }
+        UserDefaults.standard.set(url.standardizedFileURL.resolvingSymlinksInPath().path,
+                                  forKey: "KongWriterOwner." + id.uuidString)
+    }
     static func release(_ id: UUID, owner: UUID) {
         if open[id] == owner { open[id] = nil }
     }

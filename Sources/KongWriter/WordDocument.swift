@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 final class KongWriterWordDocument: NSDocument {
     let model = WordDocumentModel()
     private let recovery = WordRecovery()
+    private nonisolated let baseline = SaveBaseline()
     private nonisolated static let limit = 128 * 1024 * 1024
 
     override class var autosavesInPlace: Bool { true }
@@ -99,6 +100,7 @@ final class KongWriterWordDocument: NSDocument {
             throw WordTransferError.malformed
         }
         recovery.failed = { [weak model] error in model?.recoveryFailure = "恢复副本写入失败。" + error }
+        baseline.accept(data)
         model.notices = imported.unsupported
         model.content = original
         limitUndo(original)
@@ -108,20 +110,22 @@ final class KongWriterWordDocument: NSDocument {
 
     override func writeSafely(to url: URL, ofType typeName: String,
                               for saveOperation: NSDocument.SaveOperationType) throws {
-        let baseline: SaveBaseline? = model.content?.baseline
         do {
             try super.writeSafely(to: url, ofType: typeName, for: saveOperation)
             if saveOperation == .saveOperation || saveOperation == .saveAsOperation ||
                 saveOperation == .autosaveInPlaceOperation {
                 let actual = try ManuscriptVersions.read(url, limit: Self.limit)
-                guard baseline?.accepts(actual) == true else {
+                guard baseline.confirm(actual) else {
                     throw WordTransferError.incompatible("保存后磁盘内容未通过校验，请另存副本。")
                 }
             }
         } catch {
-            baseline?.discardPending()
-            recovery.capture()
-            model.recoveryFailure = error.localizedDescription
+            baseline.discardPending()
+            let message = error.localizedDescription
+            Task { @MainActor [weak self] in
+                self?.recovery.capture()
+                self?.model.recoveryFailure = message
+            }
             throw error
         }
     }
@@ -137,7 +141,7 @@ final class KongWriterWordDocument: NSDocument {
         } else {
             existing = nil
         }
-        do { try content.baseline.checkAndStage(existing: existing, output: output) }
+        do { try baseline.checkAndStage(existing: existing, output: output) }
         catch {
             recovery.capture()
             model.recoveryFailure = error.localizedDescription
@@ -212,7 +216,6 @@ final class KongWriterWordDocument: NSDocument {
         let output = try original.encoded(selection: selection, citation: source)
         let imported = try DocxTransfer.openOriginal(output)
         guard let revised = imported.original else { throw WordTransferError.malformed }
-        revised.inheritBaseline(from: original)
         replaceContent(revised, actionName: "插入引用脚注")
         return revised.footnoteNumber(at: NSMaxRange(selection))
     }
@@ -364,7 +367,11 @@ private struct WordDocumentWindow: View {
             switch request {
             case .insert(let range):
                 WordCitationSheet { source in
-                    if let number = try cite(source, range) { showFootnote(number, nil) }
+                    if let number = try cite(source, range) {
+                        let start = NSMaxRange(range)
+                        editor?.afterCitation = NSRange(location: start, length: String(number).utf16.count)
+                        showFootnote(number, nil)
+                    }
                 }
             case .edit(let number, let text):
                 WordCitationSheet(number: number, initial: text) { source in

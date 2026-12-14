@@ -29,6 +29,16 @@ final class SaveBaseline: @unchecked Sendable, Equatable {
         candidate = next
     }
 
+    func confirm(_ actual: Data) -> Bool {
+        let digest = SHA256.hash(data: actual)
+        lock.lock()
+        defer { lock.unlock() }
+        guard digest == (candidate ?? committed) else { return false }
+        committed = digest
+        candidate = nil
+        return true
+    }
+
     func discardPending() {
         lock.lock()
         defer { lock.unlock() }

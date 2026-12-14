@@ -769,6 +769,7 @@ struct DraftWindow: View {
         trackedURL = url
         workspacePosition = nil
         guard let url else { return }
+        if let id = document.manuscriptID { RecoverySession.remember(id, owner: recoveryOwner, url: url) }
         let previous = workspace.entry(for: url)
         workspace.opened(url)
         if writingHistoryTask != nil && previous == nil {

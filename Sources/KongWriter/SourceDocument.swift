@@ -152,19 +152,18 @@ final class KongWriterSourceDocument: NSDocument {
 
     override func writeSafely(to url: URL, ofType typeName: String,
                               for saveOperation: NSDocument.SaveOperationType) throws {
-        let baseline: SaveBaseline? = state.withLock({ $0.source.saveBaseline })
+        let baseline = state.withLock { $0.source.saveBaseline }
         do {
             try super.writeSafely(to: url, ofType: typeName, for: saveOperation)
             if saveOperation == .saveOperation || saveOperation == .saveAsOperation ||
                 saveOperation == .autosaveInPlaceOperation {
                 let actual = try ManuscriptVersions.read(url, limit: SourceBytes.limit)
-                guard baseline?.accepts(actual) == true else {
+                guard baseline.confirm(actual) else {
                     throw WordTransferError.incompatible("保存后磁盘内容未通过校验，请另存副本。")
                 }
             }
         } catch {
-            baseline?.discardPending()
-
+            baseline.discardPending()
             throw error
         }
     }
