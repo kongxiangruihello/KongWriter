@@ -320,7 +320,9 @@ struct WriterHome: View {
         .onChange(of: groups) { if case .group(let name) = location, !groups.contains(name) { select(.recent) } }
         .task {
             workspace.importSystemRecents()
-            refreshCheckpoints()
+            do { checkpoints = try await RecoveryCheckpoint.listing() }
+            catch is CancellationError { return }
+            catch { failure = error.localizedDescription }
             if location == .recent && !workspace.entries.contains(where: { $0.opened != nil }) {
                 if workspace.entries.contains(where: \.favorite) { select(.favorites) }
                 else if let first = workspace.allTags.first { select(.tag(first)) }
@@ -535,13 +537,15 @@ struct WriterHome: View {
     private var recoveryList: some View {
         List(checkpoints) { entry in
             Button {
-                do {
-                    var copy = try RecoveryCheckpoint.load(entry.id)
-                    copy.manuscriptID = UUID()
-                    try FootnoteAnchors.migrate(&copy)
-                    let restored = copy
-                    newDocument(restored)
-                } catch { failure = error.localizedDescription }
+                Task {
+                    do {
+                        var copy = try await RecoveryCheckpoint.open(entry.id)
+                        copy.manuscriptID = UUID()
+                        try FootnoteAnchors.migrate(&copy)
+                        let restored = copy
+                        newDocument(restored)
+                    } catch { failure = error.localizedDescription }
+                }
             } label: {
                 HStack {
                     Label(entry.name, systemImage: "clock.arrow.circlepath")
@@ -586,7 +590,6 @@ struct WriterHome: View {
         workspace.replaceMissing(entry.id, with: url)
     }
 
-    private func refreshCheckpoints() { checkpoints = (try? RecoveryCheckpoint.entries()) ?? [] }
 
     private func chooseFavorite() {
         let panel = NSOpenPanel()

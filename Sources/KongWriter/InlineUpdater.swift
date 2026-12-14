@@ -22,7 +22,7 @@ enum InlineUpdateConfiguration {
     }
 
     static var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "KongWriterReleaseTag") as? String ?? "v0.2.0"
+        Bundle.main.object(forInfoDictionaryKey: "KongWriterReleaseTag") as? String ?? "v0.2.1"
     }
 }
 
