@@ -133,6 +133,10 @@ final class WordOriginalFile {
         return true
     }
 
+    func replaceValidated(_ change: WordTextReplacement) throws {
+        try replace(change.range, with: change.value)
+    }
+
     private func replace(_ range: NSRange, with value: String) throws {
         guard value.unicodeScalars.allSatisfy({ $0.value >= 0x20 || [0x09, 0x0A, 0x0D].contains($0.value) }),
               !value.unicodeScalars.contains(where: { $0.value == 0xfffe || $0.value == 0xffff }) else {

@@ -27,7 +27,9 @@ final class WordRecovery {
     private var worker: Task<Void, Never>?
     private weak var latest: WordOriginalFile?
     private var revision = 0
-    private var archived = 0
+    private var archived = -1
+    private var queued: (WordSnapshot, Int)?
+    private var finishing = false
     var failed: ((String) -> Void)?
 
     func begin(_ original: Data, url: URL?) {
@@ -62,24 +64,32 @@ final class WordRecovery {
     }
 
     private func enqueue(_ snapshot: WordSnapshot, revision number: Int) {
-        let previous = worker
-        worker = Task { [id, name, weak self] in
-            await previous?.value
+        // Coalesce intermediate revisions while a large archive is being written.
+        // The original and the most recent revision are always kept.
+        if worker != nil {
+            queued = (snapshot, number)
+            return
+        }
+        worker = Task { [self, id, name] in
             do {
                 let bytes = try await Task.detached(priority: .utility) { try snapshot.build() }.value
                 try await WritingHistory.shared.record(id: id, name: name, suffix: "docx", bytes: bytes)
-                self?.archived = number
-            } catch { self?.failed?(error.localizedDescription) }
+                archived = number
+            } catch { failed?(error.localizedDescription) }
+            worker = nil
+            if let (next, nextRevision) = queued {
+                queued = nil
+                if nextRevision > archived { enqueue(next, revision: nextRevision) }
+            }
+            if finishing && archived == revision { RecoverySession.end(id) }
         }
     }
 
     func finish() {
         guard active else { return }
         scheduled?.cancel()
-        capture()
-        Task { [self] in
-            await worker?.value
-            if archived == revision { RecoverySession.end(id) }
-        }
+        finishing = true
+        if archived == revision { RecoverySession.end(id) }
+        else { capture() }
     }
 }

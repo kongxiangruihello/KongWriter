@@ -150,6 +150,25 @@ final class KongWriterSourceDocument: NSDocument {
         Task { @MainActor [weak self] in self?.refreshWindowModel() }
     }
 
+    override func writeSafely(to url: URL, ofType typeName: String,
+                              for saveOperation: NSDocument.SaveOperationType) throws {
+        let baseline: SaveBaseline? = state.withLock({ $0.source.saveBaseline })
+        do {
+            try super.writeSafely(to: url, ofType: typeName, for: saveOperation)
+            if saveOperation == .saveOperation || saveOperation == .saveAsOperation ||
+                saveOperation == .autosaveInPlaceOperation {
+                let actual = try ManuscriptVersions.read(url, limit: SourceBytes.limit)
+                guard baseline?.accepts(actual) == true else {
+                    throw WordTransferError.incompatible("保存后磁盘内容未通过校验，请另存副本。")
+                }
+            }
+        } catch {
+            baseline?.discardPending()
+
+            throw error
+        }
+    }
+
     override func data(ofType typeName: String) throws -> Data {
         let diskFile: FileWrapper?
         if let fileURL, FileManager.default.fileExists(atPath: fileURL.path) {

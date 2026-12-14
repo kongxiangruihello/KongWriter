@@ -106,6 +106,26 @@ final class KongWriterWordDocument: NSDocument {
         model.previewNeedsRefresh = false
     }
 
+    override func writeSafely(to url: URL, ofType typeName: String,
+                              for saveOperation: NSDocument.SaveOperationType) throws {
+        let baseline: SaveBaseline? = model.content?.baseline
+        do {
+            try super.writeSafely(to: url, ofType: typeName, for: saveOperation)
+            if saveOperation == .saveOperation || saveOperation == .saveAsOperation ||
+                saveOperation == .autosaveInPlaceOperation {
+                let actual = try ManuscriptVersions.read(url, limit: Self.limit)
+                guard baseline?.accepts(actual) == true else {
+                    throw WordTransferError.incompatible("保存后磁盘内容未通过校验，请另存副本。")
+                }
+            }
+        } catch {
+            baseline?.discardPending()
+            recovery.capture()
+            model.recoveryFailure = error.localizedDescription
+            throw error
+        }
+    }
+
     override func data(ofType typeName: String) throws -> Data {
         guard typeName == UTType.wordOpenXML.identifier, let content = model.content else {
             throw CocoaError(.fileWriteUnknown)
@@ -169,7 +189,7 @@ final class KongWriterWordDocument: NSDocument {
         if change.value.contains("\n") || current.substring(with: change.range).contains("\n") {
             model.content = try content.structuralEdit(change, expected: value)
         } else {
-            do { _ = try content.updateText(value, proposed: change) }
+            do { try content.replaceValidated(change) }
             catch WordTransferError.incompatible {
                 guard change.range.length == 0 || current.substring(with: change.range).contains("\u{2028}") else {
                     throw WordTransferError.incompatible("不能直接删除脚注标记或域，请分别编辑。")

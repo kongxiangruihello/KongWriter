@@ -363,7 +363,10 @@ enum DocxTransfer {
     private static func packageData(_ sections: [NSAttributedString], notes: [WriterNote],
                                     restartPerSection: Bool) throws -> Data {
         let archive = try Archive(accessMode: .create)
-        let lookup = Dictionary(uniqueKeysWithValues: notes.map { ($0.id, $0) })
+        var lookup: [UUID: WriterNote] = [:]
+        for note in notes {
+            guard lookup.updateValue(note, forKey: note.id) == nil else { throw WordTransferError.malformed }
+        }
         let footnoteSettings = restartPerSection ? #"<w:footnotePr><w:numRestart w:val="eachSect"/></w:footnotePr>"# : ""
         let sectionSettings = #"<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1417" w:bottom="1417" w:left="1417" w:header="720" w:footer="720" w:gutter="0"/>"#
         let sectionProperties = "<w:sectPr>\(footnoteSettings)\(sectionSettings)</w:sectPr>"
@@ -431,12 +434,18 @@ enum DocxTransfer {
         }
         for (path, xml) in parts.sorted(by: { $0.key < $1.key }) {
             let bytes = Data(("<?xml version=\"1.0\" encoding=\"UTF-8\"?>" + xml).utf8)
+            guard bytes.count <= 16 * 1024 * 1024 else { throw WordTransferError.tooLarge }
             try archive.addEntry(with: path, type: .file, uncompressedSize: Int64(bytes.count), compressionMethod: .deflate) {
                 position, count in
                 bytes.subdata(in: Int(position)..<(Int(position) + count))
             }
         }
         guard let data = archive.data else { throw WordTransferError.malformed }
+        let checked = try Archive(data: WriterLimits.checked(data), accessMode: .read)
+        for path in parts.keys {
+            guard let entry = checked[path] else { throw WordTransferError.malformed }
+            _ = try WordPackage.readXML(checked, entry: entry)
+        }
         return data
     }
 

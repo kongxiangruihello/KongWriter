@@ -46,7 +46,7 @@ struct ManuscriptVersions {
         try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try fm.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: temporary) }
-        let payload = try JSONEncoder().encode(draft)
+        let payload = try draft.verifiedBytes()
         guard payload.count <= 128 * 1024 * 1024 else { throw WordTransferError.tooLarge }
         try payload.write(to: temporary.appendingPathComponent("Draft.kongwriter"), options: .withoutOverwriting)
         try JSONEncoder().encode(information).write(to: temporary.appendingPathComponent("Info.json"),

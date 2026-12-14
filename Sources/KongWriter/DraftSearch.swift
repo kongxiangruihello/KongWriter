@@ -39,11 +39,6 @@ extension DraftWindow {
         searchHits = ManuscriptSearch.find(query, in: document, only: searchWholeManuscript ? nil : currentIndex)
     }
 
-    private func fontTrait(_ trait: NSFontTraitMask) -> Bool {
-        guard let font = editor?.typingAttributes[.font] as? NSFont else { return false }
-        return NSFontManager.shared.traits(of: font).contains(trait)
-    }
-
     func headings(in text: NSAttributedString) -> [(offset: Int, title: String, level: Int)] {
         let value = text.string as NSString
         var results: [(Int, String, Int)] = []

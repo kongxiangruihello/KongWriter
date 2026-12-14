@@ -64,6 +64,44 @@ enum StabilityVerification {
         var offsets = WordSpanIndex(count: 10_000)
         for n in 0..<1000 { offsets.shift(after: n, by: 1) }
         guard offsets.offset(0) == 0, offsets.offset(50) == 50, offsets.offset(9999) == 1000 else { throw invalid }
+        try exerciseWord(in: url.deletingLastPathComponent())
         print("500000-character manuscript, incremental counts, stale rollback, journal replay, paragraph split/merge and two citations passed.")
+    }
+
+    private static func exerciseWord(in directory: URL) throws {
+        let invalid = CocoaError(.fileReadCorruptFile)
+        let started = Date()
+        let scratch = directory.appendingPathComponent("long-notes.docx")
+        var notes: [WriterNote] = []
+        let body = NSMutableAttributedString(string: "")
+        for i in 1...3000 {
+            let note = WriterNote(number: i, text: "史料出处第\(i)页")
+            notes.append(note)
+            body.append(NSAttributedString(string: "参见"))
+            body.append(FootnoteAnchors.symbol(note.id))
+            body.append(NSAttributedString(string: "\n"))
+        }
+        try DocxTransfer.write(body, notes: notes, to: scratch)
+        guard let imported = try DocxTransfer.openOriginal(Data(contentsOf: scratch)).original,
+              imported.footnotes.count == 3000, imported.footnotes[3000] == notes.last?.text else { throw invalid }
+        var word = try DocxTransfer.openOriginal(DocxTransfer.blankDocument()).original
+        guard let first = word else { throw invalid }
+        try first.updateText("论语𠮷")
+        let selection = NSRange(location: 0, length: 2)
+        for i in 0..<1000 {
+            word = try autoreleasepool {
+                guard let active = word else { throw invalid }
+                let updated = try active.applying(.bold(i.isMultiple(of: 2)), to: selection)
+                guard updated.text.string == "论语𠮷" else { throw invalid }
+                if i % 10 != 9 { return updated }
+                let bytes = try updated.encoded()
+                let url = directory.appendingPathComponent("roundtrip.docx")
+                try bytes.write(to: url, options: .atomic)
+                guard let reopened = try DocxTransfer.openOriginal(Data(contentsOf: url)).original,
+                      reopened.text.string == updated.text.string else { throw invalid }
+                return reopened
+            }
+        }
+        print("3000 DOCX notes, 1000 formatting operations and 100 file round trips passed in \(Date().timeIntervalSince(started)) s.")
     }
 }
