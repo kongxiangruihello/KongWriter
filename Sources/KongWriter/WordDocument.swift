@@ -97,7 +97,9 @@ final class KongWriterWordDocument: NSDocument {
         guard let original = imported.original, let preview = imported.preview else {
             throw WordTransferError.malformed
         }
+        model.notices = imported.unsupported
         model.content = original
+        limitUndo(original)
         model.pdf = try? PageComposer.pdf(for: preview)
         model.previewNeedsRefresh = false
     }
@@ -138,16 +140,38 @@ final class KongWriterWordDocument: NSDocument {
     }
 
     func editText(_ value: String, proposed: WordTextReplacement? = nil) throws {
-        guard let content = model.content, try content.updateText(value, proposed: proposed) else { return }
+        guard let content = model.content, content.text.string != value else { return }
+        let current = content.text.string as NSString
+        let change: WordTextReplacement
+        if let proposed, proposed.range.location >= 0, proposed.range.location <= current.length,
+           proposed.range.length >= 0, proposed.range.length <= current.length - proposed.range.location,
+           current.replacingCharacters(in: proposed.range, with: proposed.value).utf16.elementsEqual(value.utf16) {
+            change = proposed
+        } else {
+            let old = content.text.string
+            let prefix = zip(old, value).prefix { $0 == $1 }.count
+            let suffix = zip(old.dropFirst(prefix).reversed(), value.dropFirst(prefix).reversed()).prefix { $0 == $1 }.count
+            change = WordTextReplacement(range: NSRange(location: old.prefix(prefix).utf16.count,
+                length: old.dropFirst(prefix).dropLast(suffix).utf16.count),
+                value: String(value.dropFirst(prefix).dropLast(suffix)))
+        }
+        if change.value.contains("\n") || current.substring(with: change.range).contains("\n") {
+            model.content = try content.structuralEdit(change, expected: value)
+        } else {
+            do { _ = try content.updateText(value, proposed: change) }
+            catch WordTransferError.incompatible {
+                guard change.range.length == 0 || current.substring(with: change.range).contains("\u{2028}") else {
+                    throw WordTransferError.incompatible("不能直接删除脚注标记或域，请分别编辑。")
+                }
+                model.content = try content.structuralEdit(change, expected: value)
+            }
+        }
         recordChange()
     }
 
     func apply(_ format: WordFormat, to selection: NSRange) throws {
         guard let original = model.content else { return }
-        let output = try original.encoded(format: format, selection: selection)
-        let imported = try DocxTransfer.openOriginal(output)
-        guard let revised = imported.original else { throw WordTransferError.malformed }
-        revised.inheritBaseline(from: original)
+        let revised = try original.applying(format, to: selection)
         replaceContent(revised, actionName: "Word 格式")
     }
 
@@ -169,7 +193,13 @@ final class KongWriterWordDocument: NSDocument {
         replaceContent(revised, actionName: "编辑脚注")
     }
 
+    private func limitUndo(_ file: WordOriginalFile) {
+        let limit = max(1, min(80, (96 * 1024 * 1024) / max(file.estimatedBytes, 1)))
+        if undoManager?.levelsOfUndo != limit { undoManager?.levelsOfUndo = limit }
+    }
+
     private func replaceContent(_ content: WordOriginalFile, actionName: String) {
+        limitUndo(content)
         if let previous = model.content {
             undoManager?.registerUndo(withTarget: self) { document in
                 MainActor.assumeIsolated { document.replaceContent(previous, actionName: actionName) }
@@ -262,6 +292,7 @@ private struct WordFootnoteJump: Equatable {
 @MainActor
 private final class WordDocumentModel: ObservableObject {
     @Published var content: WordOriginalFile?
+    @Published var notices: [String] = []
     @Published var pdf: Data?
     @Published var isEditing = false
     var previewNeedsRefresh = false
@@ -308,6 +339,11 @@ private struct WordDocumentWindow: View {
                 .padding(.horizontal, 14).padding(.vertical, 9)
                 Divider()
             }
+            if !model.notices.isEmpty {
+                DisclosureGroup("部分 Word 内容可能无法完整预览或编辑（\(model.notices.count) 项）") {
+                    ScrollView { Text(model.notices.joined(separator: "、")).textSelection(.enabled) }.frame(maxHeight: 90)
+                }.font(.caption).padding(.horizontal, 14).padding(.vertical, 4)
+            }
             if let content = model.content, editing || model.pdf == nil {
                 WordBodyEditor(content: content, editing: editing, editorView: $editor,
                                selection: $selection, edit: edit, followFootnote: showFootnote) { status = $0 }
@@ -324,7 +360,7 @@ private struct WordDocumentWindow: View {
                             editor?.navigateToFootnote(number, in: content, preferred: anchor)
                         }
                     }
-                    Text(status.isEmpty ? "直接保存回 DOCX。回车插入行内换行。" : status)
+                    Text(status.isEmpty ? "回车新建段落，Shift + 回车段内换行。" : status)
                         .font(.caption).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(8)
                 }
@@ -731,5 +767,19 @@ final class WordBodyTextView: WordDropTextView {
         }
     }
 
-    override func paste(_ sender: Any?) { pasteAsPlainText(sender) }
+    override func insertNewline(_ sender: Any?) {
+        if hasMarkedText() { super.insertNewline(sender); return }
+        insertText(NSApp.currentEvent?.modifierFlags.contains(.shift) == true ? "\u{2028}" : "\n",
+                   replacementRange: selectedRange())
+    }
+
+    override func insertLineBreak(_ sender: Any?) {
+        insertText("\u{2028}", replacementRange: selectedRange())
+    }
+
+    override func paste(_ sender: Any?) {
+        guard let plain = NSPasteboard.general.string(forType: .string) else { pasteAsPlainText(sender); return }
+        insertText(plain.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n"),
+                   replacementRange: selectedRange())
+    }
 }

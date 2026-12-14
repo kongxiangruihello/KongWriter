@@ -30,7 +30,12 @@ struct WordTextReplacement {
 
 @MainActor
 final class WordOriginalFile {
-    private let bytes: Data
+    let bytes: Data
+    private let pending: [String: Data]
+    private var positions: WordSpanIndex
+    private var cachedOutput: Data?
+    private var dirty = Set<Int>()
+    var estimatedBytes: Int { bytes.count + storage.length * 10 + spans.count * 512 + pending.values.reduce(0) { $0 + $1.count } }
     private let document: XMLDocument
     private let entry: String
     private let stylesEntry: String?
@@ -44,10 +49,12 @@ final class WordOriginalFile {
     var text: NSAttributedString { storage }
     var canEdit: Bool { !spans.isEmpty }
     var canSetParagraphDefaults: Bool { stylesEntry != nil }
-    var hasChanges: Bool { spans.contains { $0.value != $0.original } }
+    var hasChanges: Bool { !dirty.isEmpty || !pending.isEmpty }
 
     init(bytes: Data, document: XMLDocument, entry: String, stylesEntry: String?,
-         footnotesEntry: String?, preview: WordPreviewDocument) {
+         footnotesEntry: String?, preview: WordPreviewDocument, pending: [String: Data] = [:]) {
+        self.pending = pending
+        positions = WordSpanIndex(count: preview.editableSpans.count)
         self.bytes = bytes
         self.document = document
         self.entry = entry
@@ -132,37 +139,41 @@ final class WordOriginalFile {
             throw WordTransferError.incompatible("此字符无法保存为 Word 文档。")
         }
         let insertion = range.length == 0
-        let first: Int?
-        if insertion {
-            first = spans.firstIndex { $0.range.location <= range.location && range.location <= NSMaxRange($0.range) }
-        } else {
-            first = spans.firstIndex { NSIntersectionRange($0.range, range).length > 0 }
+        var low = 0, high = spans.count
+        while low < high {
+            let middle = (low + high) / 2
+            let end = NSMaxRange(positioned(middle).range)
+            if end < range.location || (!insertion && end == range.location) { low = middle + 1 }
+            else { high = middle }
         }
-        guard let first else { throw Self.restrictedEdit }
-        if !insertion {
+        let first = low
+        guard first < spans.count else { throw Self.restrictedEdit }
+        let originalFirst = positioned(first).range
+        guard originalFirst.location <= range.location else { throw Self.restrictedEdit }
+        var affected: [(Int, NSRange)] = []
+        if insertion { affected.append((first, NSRange(location: range.location - originalFirst.location, length: 0))) }
+        else {
             var covered = 0
-            for span in spans[first...] {
-                if span.range.location >= NSMaxRange(range) { break }
-                covered += NSIntersectionRange(span.range, range).length
+            for i in first..<spans.count {
+                let current = positioned(i).range
+                if current.location >= NSMaxRange(range) { break }
+                let overlap = NSIntersectionRange(current, range)
+                if overlap.length > 0 {
+                    affected.append((i, NSRange(location: overlap.location - current.location, length: overlap.length)))
+                    covered += overlap.length
+                }
             }
             guard covered == range.length else { throw Self.restrictedEdit }
         }
-
-        let originalFirst = spans[first].range
-        var shift = 0
-        let replacedLength = value.utf16.count
-        for index in first..<spans.count {
-            let originalRange = spans[index].range
-            spans[index].range.location += shift
-            let overlap = insertion && index == first ? range : NSIntersectionRange(originalRange, range)
-            if overlap.length == 0 && !(insertion && index == first) { continue }
-            let local = NSRange(location: overlap.location - originalRange.location, length: overlap.length)
-            let replacement = index == first ? value : ""
-            spans[index].value = (spans[index].value as NSString).replacingCharacters(in: local, with: replacement)
-            let change = (index == first ? replacedLength : 0) - overlap.length
-            spans[index].range.length += change
-            shift += change
+        for (i, local) in affected {
+            let replacement = i == first ? value : ""
+            spans[i].value = (spans[i].value as NSString).replacingCharacters(in: local, with: replacement)
+            let change = replacement.utf16.count - local.length
+            spans[i].range.length += change
+            if change != 0 { positions.shift(after: i, by: change) }
+            dirty.insert(i)
         }
+        cachedOutput = nil
         let attributePosition = storage.length == 0 ? nil :
             min(range.location == NSMaxRange(originalFirst) && originalFirst.length > 0
                 ? range.location - 1 : range.location, storage.length - 1)
@@ -197,9 +208,46 @@ final class WordOriginalFile {
         return revised
     }
 
+    private func positioned(_ index: Int) -> WordEditableSpan {
+        var span = spans[index]
+        span.range.location += positions.offset(index)
+        return span
+    }
+
     func encoded(format: WordFormat? = nil, selection: NSRange = NSRange(location: 0, length: 0),
                  citation: String? = nil) throws -> Data {
-        guard hasChanges || format != nil || citation != nil else { return bytes }
+        if format == nil && citation == nil {
+            if let cachedOutput { return cachedOutput }
+            if !hasChanges { return bytes }
+        }
+        let parts = try editedParts(format: format, selection: selection, citation: citation)
+        let output = try WordPackage.rewrite(Archive(data: bytes, accessMode: .read), replacing: parts)
+        let archive = try Archive(data: output, accessMode: .read)
+        for path in parts.keys {
+            guard let part = archive[path] else { throw WordTransferError.malformed }
+            _ = try WordPackage.readXML(archive, entry: part)
+        }
+        if format == nil && citation == nil { cachedOutput = output }
+        return output
+    }
+
+    func applying(_ format: WordFormat, to selection: NSRange) throws -> WordOriginalFile {
+        let parts = try editedParts(format: format, selection: selection)
+        return try revised(parts)
+    }
+
+    private func revised(_ parts: [String: Data]) throws -> WordOriginalFile {
+        guard let result = try DocxTransfer.openOriginal(bytes, replacing: parts).original else {
+            throw WordTransferError.malformed
+        }
+        result.inheritBaseline(from: self)
+        return result
+    }
+
+    private func editedParts(format: WordFormat? = nil, selection: NSRange = NSRange(location: 0, length: 0),
+                             citation: String? = nil) throws -> [String: Data] {
+        if dirty.isEmpty && format == nil && citation == nil { return pending }
+        let spans = self.spans.indices.map(positioned)
         guard let clone = document.copy() as? XMLDocument, let root = clone.rootElement() else {
             throw WordTransferError.malformed
         }
@@ -249,12 +297,12 @@ final class WordOriginalFile {
             }
         }
         let archive = try Archive(data: bytes, accessMode: .read)
-        var parts: [String: Data] = [:]
+        var parts = pending
         if case .paragraph(let change)? = format, change.makeDefault {
             guard let path = stylesEntry, let entry = archive[path] else {
                 throw WordTransferError.incompatible("此 DOCX 没有文档样式部件，无法写入段落默认值。")
             }
-            let styles = try WordPackage.readXML(archive, entry: entry)
+            let styles = try pending[path].map { try XMLDocument(data: $0, options: [.nodeLoadExternalEntitiesNever]) } ?? WordPackage.readXML(archive, entry: entry)
             guard let root = styles.rootElement(), root.uri == DocxTransfer.wordNamespace, root.localName == "styles" else {
                 throw WordTransferError.malformed
             }
@@ -288,17 +336,32 @@ final class WordOriginalFile {
             let note = try WordCitation.add(citation, in: archive, documentPath: entry, main: root)
             try Self.insertCitation(note.id, in: element, value: span.value, offset: insertion - span.range.location)
             formatted.insert(ObjectIdentifier(element))
-            parts = note.parts
+            parts.merge(note.parts) { _, new in new }
         }
         for (target, value) in changed where !formatted.contains(ObjectIdentifier(target)) {
             try Self.write(value, to: target)
         }
         parts[entry] = clone.xmlData
-        return try WordPackage.rewrite(archive, replacing: parts)
+        return parts
+    }
+
+    func structuralEdit(_ change: WordTextReplacement, expected: String) throws -> WordOriginalFile {
+        var parts = try editedParts()
+        let xml: XMLDocument
+        if let current = parts[entry] { xml = try XMLDocument(data: current, options: [.nodeLoadExternalEntitiesNever]) }
+        else if let copy = document.copy() as? XMLDocument { xml = copy }
+        else { throw WordTransferError.malformed }
+        try WordParagraphEdit.apply(change, to: xml, text: storage.string, noteIDs: footnoteIDs)
+        parts[entry] = xml.xmlData
+        let next = try revised(parts)
+        guard next.text.string.utf16.elementsEqual(expected.utf16), next.footnotes == footnotes else {
+            throw Self.restrictedEdit
+        }
+        return next
     }
 
     private static var restrictedEdit: WordTransferError {
-        .incompatible("可修改段落中的普通文字。跨段选区、脚注标记和 Word 域需要分别编辑。")
+        .incompatible("选区含受保护的域、脚注或复杂结构，请分段编辑。")
     }
 
     private static func insertCitation(_ id: Int, in element: XMLElement, value: String, offset: Int) throws {
@@ -308,8 +371,7 @@ final class WordOriginalFile {
             let run = XMLElement(name: "w:r", uri: DocxTransfer.wordNamespace)
             run.addChild(text)
             element.addChild(run)
-            if !value.isEmpty { try write(value, to: text) }
-            element.addChild(reference)
+            try insertCitation(id, in: text, value: value, offset: offset)
             return
         }
         guard element.localName == "t", let run = element.parent as? XMLElement,

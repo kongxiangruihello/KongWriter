@@ -213,7 +213,7 @@ struct WordPreviewDocument {
     }
 
     @MainActor
-    private static func isVisible(_ node: XMLElement, in root: XMLElement) -> Bool {
+    static func isVisible(_ node: XMLElement, in root: XMLElement) -> Bool {
         var item = node.parent
         while let ancestor = item, ancestor !== root {
             if ancestor.uri == DocxTransfer.wordNamespace,

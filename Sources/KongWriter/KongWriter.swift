@@ -36,7 +36,10 @@ struct KongWriterLauncher {
                 throw WordTransferError.incompatible("DOCX did not open as its own document")
             }
             do {
-                try document.editText(text.replacingOccurrences(of: "论文标题\n摘要", with: "合并段落"))
+                guard let anchor = text.firstIndex(of: "1") else { throw CocoaError(.fileReadCorruptFile) }
+                var removedNote = text
+                removedNote.remove(at: anchor)
+                try document.editText(removedNote)
                 throw CocoaError(.fileWriteUnknown)
             } catch WordTransferError.incompatible {}
             let newText = text.replacingOccurrences(of: "论文标题", with: "修改后的论文标题")

@@ -91,12 +91,12 @@ enum DocxTransfer {
         return try read(Archive(url: url, accessMode: .read), originalBytes: nil)
     }
 
-    static func openOriginal(_ data: Data) throws -> DocxImport {
+    static func openOriginal(_ data: Data, replacing parts: [String: Data] = [:]) throws -> DocxImport {
         guard data.count <= 128 * 1024 * 1024 else { throw WordTransferError.tooLarge }
-        return try read(Archive(data: data, accessMode: .read), originalBytes: data)
+        return try read(Archive(data: data, accessMode: .read), originalBytes: data, replacing: parts)
     }
 
-    private static func read(_ archive: Archive, originalBytes: Data?) throws -> DocxImport {
+    private static func read(_ archive: Archive, originalBytes: Data?, replacing parts: [String: Data] = [:]) throws -> DocxImport {
         var entries: [String: Entry] = [:]
         for entry in archive {
             guard entries.count < 3000 else { throw WordTransferError.tooLarge }
@@ -105,6 +105,10 @@ enum DocxTransfer {
         }
         func readPart(_ name: String) throws -> XMLDocument {
             guard let entry = entries[name] else { throw WordTransferError.malformed }
+            if let data = parts[name] {
+                guard data.count <= 16 * 1024 * 1024 else { throw WordTransferError.tooLarge }
+                return try XMLDocument(data: data, options: [.nodeLoadExternalEntitiesNever])
+            }
             return try WordPackage.readXML(archive, entry: entry)
         }
         let rootRelationships = try readPart("_rels/.rels")
@@ -338,7 +342,7 @@ enum DocxTransfer {
         let original = originalBytes.flatMap { bytes in
             preview.map { WordOriginalFile(bytes: bytes, document: document, entry: documentPath,
                                                stylesEntry: relatedPath("styles").flatMap { entries[$0] == nil ? nil : $0 },
-                                               footnotesEntry: relatedPath("footnotes"), preview: $0) }
+                                               footnotesEntry: relatedPath("footnotes"), preview: $0, pending: parts) }
         }
         return DocxImport(text: text, unsupported: findings.sorted(by: { $0.key < $1.key })
             .map { "\($0.key)（\($0.value)）" }, notes: orderedNotes, changes: changes, preview: preview, original: original)

@@ -221,7 +221,8 @@ def verify_word_preview(executable, directory):
     assert reopened.paragraphs[0].runs[1].font.size.pt == 18
     assert reopened.paragraphs[0]._p.find(".//" + qn("w:bottom")) is not None
     assert reopened.paragraphs[1]._p.find(".//" + qn("w:footnoteReference")) is not None
-    assert reopened.paragraphs[2].text == "Second page\n另起一行"
+    assert reopened.paragraphs[2].text == "Second page"
+    assert reopened.paragraphs[3].text == "另起一行"
     assert reopened.paragraphs[2].paragraph_format.page_break_before
     verify_citation(executable, source, directory, existing_notes=True)
     verify_paragraph_settings(executable, source, directory)
