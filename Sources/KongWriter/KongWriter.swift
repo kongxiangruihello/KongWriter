@@ -9,6 +9,11 @@ struct KongWriterLauncher {
     @MainActor
     static func main() throws {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments.first == "--verify-stability", arguments.count == 2 {
+            _ = NSApplication.shared
+            try StabilityVerification.run(URL(fileURLWithPath: arguments[1]))
+            return
+        }
         if arguments.first == "--inspect-docx", arguments.count == 2 {
             _ = NSApplication.shared
             let result = try DocxTransfer.read(URL(fileURLWithPath: arguments[1]))

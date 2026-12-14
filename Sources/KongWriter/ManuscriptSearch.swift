@@ -8,13 +8,28 @@ struct ManuscriptHit: Identifiable, Equatable {
 
 @MainActor
 enum ManuscriptSearch {
+    private final class Matches {
+        weak var source: ChapterSnapshot?
+        let query: String
+        let hits: [ManuscriptHit]
+        init(_ source: ChapterSnapshot, query: String, hits: [ManuscriptHit]) {
+            self.source = source
+            self.query = query
+            self.hits = hits
+        }
+    }
+    private static var cache: [Int: Matches] = [:]
+
     static func find(_ query: String, in draft: DraftDocument, only chapter: Int?) -> [ManuscriptHit] {
         guard !query.isEmpty else { return [] }
         let chapters = chapter.map { [$0] } ?? Array(draft.chapters.indices)
         return chapters.flatMap { index -> [ManuscriptHit] in
-            guard draft.chapters.indices.contains(index), let text = try? draft.chapters[index].attributedText() else {
-                return []
+            guard draft.chapters.indices.contains(index) else { return [] }
+            let snapshot = draft.chapters[index].rtf
+            if let matches = cache[index], matches.source === snapshot, matches.query.utf16.elementsEqual(query.utf16) {
+                return matches.hits
             }
+            guard let text = try? snapshot.attributedText() else { return [] }
             let value = text.string as NSString
             var results: [ManuscriptHit] = []
             var offset = 0
@@ -25,6 +40,8 @@ enum ManuscriptSearch {
                 results.append(ManuscriptHit(chapter: index, range: match))
                 offset = NSMaxRange(match)
             }
+            cache[index] = nil
+            if index < 128 && results.count <= 2000 { cache[index] = Matches(snapshot, query: query, hits: results) }
             return results
         }
     }

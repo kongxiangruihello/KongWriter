@@ -221,14 +221,14 @@ final class WordOriginalFile {
             if !hasChanges { return bytes }
         }
         let parts = try editedParts(format: format, selection: selection, citation: citation)
-        let output = try WordPackage.rewrite(Archive(data: bytes, accessMode: .read), replacing: parts)
-        let archive = try Archive(data: output, accessMode: .read)
-        for path in parts.keys {
-            guard let part = archive[path] else { throw WordTransferError.malformed }
-            _ = try WordPackage.readXML(archive, entry: part)
-        }
+        let output = try WordSnapshot(original: bytes, replacements: parts).build()
         if format == nil && citation == nil { cachedOutput = output }
         return output
+    }
+
+    func snapshot() throws -> WordSnapshot {
+        if let cachedOutput { return WordSnapshot(original: cachedOutput, replacements: [:]) }
+        return WordSnapshot(original: bytes, replacements: try editedParts())
     }
 
     func applying(_ format: WordFormat, to selection: NSRange) throws -> WordOriginalFile {

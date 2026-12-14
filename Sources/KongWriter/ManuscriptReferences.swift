@@ -82,7 +82,7 @@ enum ManuscriptReferences {
     static func refresh(_ draft: DraftDocument) throws -> DraftDocument {
         var result = draft
         let labels = Dictionary(try targets(in: draft).map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
-        for index in draft.chapters.indices {
+        for index in draft.chapters.indices where draft.chapters[index].containsCrossReferences == true {
             let text = try draft.chapters[index].attributedText()
             let revised = updated(text, using: labels)
             if revised != text { try result.chapters[index].update(from: revised) }

@@ -74,6 +74,7 @@ struct EditorView: NSViewRepresentable {
                 if snapshot.length == 0 {
                     view.typingAttributes = [.font: NSFont.systemFont(ofSize: 15)]
                 }
+                view.metrics.reset(snapshot.string)
                 displayedChapter = chapter
             } catch {
                 editor.reportError(error)
@@ -92,10 +93,18 @@ struct EditorView: NSViewRepresentable {
             Task { @MainActor in editor.didSelect(range) }
         }
 
+        func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
+            if let view = textView as? WriterTextView {
+                view.metrics.prepare(view.string as NSString, range: range, replacement: replacementString)
+            }
+            return true
+        }
+
         func textDidChange(_ notification: Notification) {
             guard !isLoading, let view = notification.object as? WriterTextView,
                   !view.hasMarkedText(), let text = view.textStorage else { return }
             do {
+                view.metrics.commit(text.string as NSString)
                 var snapshot = editor.chapter
                 try snapshot.update(from: text)
                 displayedChapter = snapshot
@@ -108,6 +117,7 @@ struct EditorView: NSViewRepresentable {
 }
 
 final class WriterTextView: WordDropTextView {
+    let metrics = WritingMetrics()
     private static let noteType = NSPasteboard.PasteboardType("com.kongwriter.footnote-clipboard")
     var notesForCopy: (([UUID]) -> [WriterNote])?
     var receivePastedNotes: (([WriterNote]) -> Void)?

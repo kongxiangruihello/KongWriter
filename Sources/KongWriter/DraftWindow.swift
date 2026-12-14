@@ -219,6 +219,7 @@ struct DraftWindow: View {
     }
 
     private func documentDidChange() {
+        preview = nil
         scheduleSearch()
         let name = fileURL?.deletingPathExtension().lastPathComponent ?? importedName ?? document.chapters[0].title
         if !recoveryActive, let id = document.manuscriptID {
@@ -724,10 +725,10 @@ struct DraftWindow: View {
     private var statistics: String {
         guard let storage = editor?.textStorage else { return "0 字" }
         let range = selection
-        let text = selection.length > 0 && NSMaxRange(range) <= storage.length
-            ? storage.attributedSubstring(from: range).string : storage.string
-        let count = text.filter { !$0.isWhitespace && !$0.isPunctuation }.count
-        return selection.length > 0 ? "选区 \(count) 字" : "本章 \(count) 字"
+        if range.length > 0 && range.location <= storage.length && range.length <= storage.length - range.location {
+            return "选区 \(WritingMetrics.measure((storage.string as NSString).substring(with: range))) 字"
+        }
+        return "本章 \(editor?.metrics.count ?? 0) 字"
     }
 
     private var replacementSummary: String {
@@ -764,8 +765,10 @@ struct DraftWindow: View {
         while location < value.length {
             let span = value.paragraphRange(for: NSRange(location: location, length: 0))
             let level = DocxTransfer.semanticStyle(in: text, at: location).headingLevel
-            let title = value.substring(with: span).trimmingCharacters(in: .whitespacesAndNewlines)
-            if level > 0 && !title.isEmpty { results.append((location, title, level)) }
+            if level > 0 {
+                let title = value.substring(with: span).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !title.isEmpty { results.append((location, title, level)) }
+            }
             location = NSMaxRange(span)
         }
         return results
@@ -1194,6 +1197,7 @@ struct DraftWindow: View {
 
     private func closeWordPreview() {
         imported = nil
+        preview = nil
         importedPreview = nil
     }
 
@@ -1544,7 +1548,7 @@ struct DraftWindow: View {
             return
         }
         do {
-            preview = try PageComposer.pdf(for: ManuscriptReferences.refresh(document))
+            if preview == nil { preview = try PageComposer.pdf(for: ManuscriptReferences.refresh(document)) }
             showPreview = true
         } catch { report(error) }
     }

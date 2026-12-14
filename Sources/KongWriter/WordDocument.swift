@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 @objc(KongWriterWordDocument)
 final class KongWriterWordDocument: NSDocument {
     private let model = WordDocumentModel()
+    private let recovery = WordRecovery()
     private nonisolated static let limit = 128 * 1024 * 1024
 
     override class var autosavesInPlace: Bool { true }
@@ -97,6 +98,7 @@ final class KongWriterWordDocument: NSDocument {
         guard let original = imported.original, let preview = imported.preview else {
             throw WordTransferError.malformed
         }
+        recovery.failed = { [weak model] error in model?.recoveryFailure = "恢复副本写入失败。" + error }
         model.notices = imported.unsupported
         model.content = original
         limitUndo(original)
@@ -115,7 +117,12 @@ final class KongWriterWordDocument: NSDocument {
         } else {
             existing = nil
         }
-        try content.baseline.checkAndStage(existing: existing, output: output)
+        do { try content.baseline.checkAndStage(existing: existing, output: output) }
+        catch {
+            recovery.capture()
+            model.recoveryFailure = error.localizedDescription
+            throw error
+        }
         return output
     }
 
@@ -136,6 +143,7 @@ final class KongWriterWordDocument: NSDocument {
 
     override func close() {
         if let fileURL { WriterWorkspace.shared.closed(fileURL) }
+        recovery.finish()
         super.close()
     }
 
@@ -155,6 +163,7 @@ final class KongWriterWordDocument: NSDocument {
                 length: old.dropFirst(prefix).dropLast(suffix).utf16.count),
                 value: String(value.dropFirst(prefix).dropLast(suffix)))
         }
+        recovery.begin(content.bytes, url: fileURL)
         if change.value.contains("\n") || current.substring(with: change.range).contains("\n") {
             model.content = try content.structuralEdit(change, expected: value)
         } else {
@@ -201,6 +210,7 @@ final class KongWriterWordDocument: NSDocument {
     private func replaceContent(_ content: WordOriginalFile, actionName: String) {
         limitUndo(content)
         if let previous = model.content {
+            recovery.begin(previous.bytes, url: fileURL)
             undoManager?.registerUndo(withTarget: self) { document in
                 MainActor.assumeIsolated { document.replaceContent(previous, actionName: actionName) }
             }
@@ -213,7 +223,8 @@ final class KongWriterWordDocument: NSDocument {
     private func recordChange() {
         model.previewNeedsRefresh = true
         updateChangeCount(.changeDone)
-        if let fileURL { WriterWorkspace.shared.edited(fileURL, chapterName: nil, historyID: nil) }
+        if let file = model.content { recovery.changed(file, url: fileURL) }
+        if let fileURL { WriterWorkspace.shared.edited(fileURL, chapterName: nil, historyID: recovery.id) }
     }
 
     func verificationText() -> String? { model.content?.text.string }
@@ -292,6 +303,7 @@ private struct WordFootnoteJump: Equatable {
 @MainActor
 private final class WordDocumentModel: ObservableObject {
     @Published var content: WordOriginalFile?
+    @Published var recoveryFailure: String?
     @Published var notices: [String] = []
     @Published var pdf: Data?
     @Published var isEditing = false
@@ -338,6 +350,21 @@ private struct WordDocumentWindow: View {
                 }
                 .padding(.horizontal, 14).padding(.vertical, 9)
                 Divider()
+            }
+            if let failure = model.recoveryFailure {
+                HStack {
+                    Text(failure).foregroundStyle(.red)
+                    Button("另存副本…") {
+                        let panel = NSSavePanel()
+                        panel.allowedContentTypes = [.wordOpenXML]
+                        panel.nameFieldStringValue = "恢复副本.docx"
+                        guard panel.runModal() == .OK, let url = panel.url, let file = model.content else { return }
+                        do {
+                            try DocxTransfer.writeExclusive(file.encoded(), to: url)
+                            model.recoveryFailure = nil
+                        } catch { model.recoveryFailure = error.localizedDescription }
+                    }
+                }.padding(8)
             }
             if !model.notices.isEmpty {
                 DisclosureGroup("部分 Word 内容可能无法完整预览或编辑（\(model.notices.count) 项）") {
