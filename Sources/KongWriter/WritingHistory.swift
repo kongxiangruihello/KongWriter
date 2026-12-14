@@ -4,7 +4,11 @@ import SwiftUI
 /// Immutable recovery copies, separate from files the author is editing.
 actor WritingHistory {
     static let shared = WritingHistory()
-    struct Point: Identifiable {
+    struct Point: Identifiable, Sendable {
+        var manuscript: UUID? {
+            UUID(uuidString: url.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent)
+        }
+        let size: Int
         let url: URL
         let date: Date
         var id: URL { url }
@@ -21,24 +25,69 @@ actor WritingHistory {
     }
 
     func record(id: UUID, name: String, suffix: String, bytes: Data) throws {
+        _ = try WriterLimits.checked(bytes)
+        guard ["kongwriter", "docx", "md", "txt", "html"].contains(suffix) else { throw CocoaError(.fileWriteUnknown) }
         let directory = root.appending(path: id.uuidString)
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         guard isFolder(directory) else { throw CocoaError(.fileWriteUnknown) }
         let previous = try points(in: directory)
-        if let last = previous.first, (try? ManuscriptVersions.read(last.url, limit: WriterLimits.document)) == bytes { return }
+        if let last = previous.first, last.size == bytes.count, last.url.pathExtension == suffix,
+           (try? Self.read(last.url)) == bytes { return }
         let version = directory.appending(path: UUID().uuidString)
-        try fm.createDirectory(at: version, withIntermediateDirectories: false)
-        let filename = String(name.replacingOccurrences(of: "/", with: "-").prefix(48))
-        let target = version.appendingPathComponent(filename.isEmpty ? "未命名" : filename).appendingPathExtension(suffix)
-        do { try bytes.write(to: target, options: .atomic) }
-        catch { try? fm.removeItem(at: version); throw error }
-        for old in previous.dropFirst(19) {
-            // Only remove the known snapshot. Never recursively delete an unknown sibling.
-            try fm.removeItem(at: old.url)
+        let staging = directory.appending(path: ".writing-" + UUID().uuidString)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: staging) }
+        let clean = name.replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        var filename = String(clean.prefix(48))
+        while filename.utf8.count > 220 { filename.removeLast() }
+        let target = staging.appendingPathComponent(filename.isEmpty ? "未命名" : filename).appendingPathExtension(suffix)
+        try FileSafety.replaceRecovery(bytes, at: target)
+        try FileSafety.replaceRecovery(FileSafety.digest(bytes), at: staging.appending(path: ".sha256"))
+        try fm.moveItem(at: staging, to: version)
+        let fresh = Point(size: bytes.count, url: version.appendingPathComponent(target.lastPathComponent), date: .now)
+        for old in Self.expired([fresh] + previous, now: fresh.date) {
             let folder = old.url.deletingLastPathComponent()
+            guard isFolder(folder) else { continue }
+            try fm.removeItem(at: old.url)
+            let hash = folder.appending(path: ".sha256")
+            if (try? hash.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                try? fm.removeItem(at: hash)
+            }
             _ = folder.withUnsafeFileSystemRepresentation { path in path.map { rmdir($0) } }
         }
+    }
+
+    /// Input is newest first. Existing manual snapshots live in a separate store.
+    nonisolated static func expired(_ points: [Point], now: Date, calendar: Calendar = .current) -> [Point] {
+        var seen = Set<Date>()
+        var extraBudget = 512 * 1024 * 1024
+        let month = calendar.date(byAdding: .day, value: -30, to: now) ?? .distantPast
+        let halfYear = calendar.date(byAdding: .month, value: -6, to: now) ?? .distantPast
+        let day = now.addingTimeInterval(-86_400)
+        var remove: [Point] = []
+        for (index, point) in points.enumerated() {
+            let unit: Calendar.Component = point.date >= day ? .hour : (point.date >= month ? .day : .weekOfYear)
+            guard let bucket = calendar.dateInterval(of: unit, for: point.date)?.start else { continue }
+            let first = seen.insert(bucket).inserted
+            if index < 20 || point.date > now { continue }
+            if first && point.date >= halfYear && point.size <= extraBudget {
+                extraBudget -= point.size
+            } else { remove.append(point) }
+        }
+        return remove
+    }
+
+    nonisolated static func read(_ url: URL) throws -> Data {
+        let bytes = try ManuscriptVersions.read(url, limit: WriterLimits.document)
+        let checksum = url.deletingLastPathComponent().appending(path: ".sha256")
+        if FileManager.default.fileExists(atPath: checksum.path) {
+            let expected = try ManuscriptVersions.read(checksum, limit: 32)
+            guard FileSafety.digest(bytes) == expected else {
+                throw WordTransferError.incompatible("这份历史记录的校验值不符，请选择其他版本。")
+            }
+        }
+        return bytes
     }
 
     private func isFolder(_ url: URL) -> Bool {
@@ -56,9 +105,9 @@ actor WritingHistory {
                   let children = try? fm.contentsOfDirectory(at: version, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]),
                   children.count == 1, let file = children.first,
                   ["kongwriter", "docx", "md", "txt", "html"].contains(file.pathExtension.lowercased()),
-                  let info = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]),
+                  let info = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]),
                   info.isRegularFile == true, info.isSymbolicLink == false else { return nil }
-            return Point(url: file, date: info.contentModificationDate ?? .distantPast)
+            return Point(size: info.fileSize ?? WriterLimits.document, url: file, date: info.contentModificationDate ?? .distantPast)
         }.sorted { $0.date > $1.date }
     }
 
@@ -69,97 +118,12 @@ actor WritingHistory {
     }
 }
 
-struct WritingHistorySheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @State private var points: [WritingHistory.Point] = []
-    @State private var selected: URL?
-    @State private var preview = ""
-    @State private var loaded: URL?
-    @State private var bytes: Data?
-    @State private var error = ""
-
-    var body: some View {
-        VStack(alignment: .leading) {
-            Text("恢复历史").font(.headline)
-            HSplitView {
-                List(points, selection: $selected) { point in
-                    VStack(alignment: .leading) {
-                        Text(point.url.lastPathComponent)
-                        Text(point.date.formatted()).font(.caption)
-                    }.tag(point.url)
-                }.frame(minWidth: 210)
-                ScrollView { Text(preview).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                    .frame(minWidth: 260)
-            }
-            if !error.isEmpty { Text(error).foregroundStyle(.red) }
-            HStack {
-                Button("关闭") { dismiss() }
-                Spacer()
-                Button("恢复为副本…", action: restore).disabled(bytes == nil || loaded != selected)
-            }
-        }.padding().frame(minWidth: 550, minHeight: 320)
-        .task {
-            do {
-                points = try await WritingHistory.shared.all()
-                selected = points.first?.url
-                if points.isEmpty { preview = "暂无恢复点" }
-            } catch { self.error = error.localizedDescription }
-        }
-        .task(id: selected) { await load(selected) }
-    }
-
-    private func load(_ url: URL?) async {
-        loaded = nil
-        bytes = nil
-        guard let url else { return }
-        preview = "正在读取…"
-        error = ""
-        do {
-            try await Task.sleep(for: .milliseconds(120))
-            let (data, draft, excerpt) = try await Task.detached(priority: .userInitiated) { () throws -> (Data, DraftDocument?, String?) in
-                let data = try ManuscriptVersions.read(url, limit: WriterLimits.document)
-                switch url.pathExtension.lowercased() {
-                case "kongwriter":
-                    var draft = try DraftDocument.readNative(data)
-                    draft.manuscriptID = UUID()
-                    return (try draft.verifiedBytes(), draft, nil)
-                case "docx": return (data, nil, nil)
-                default: return (data, nil, try DraftDocument.recoveryExcerpt(SourceBytes.decode(data).0))
-                }
-            }.value
-            guard !Task.isCancelled, selected == url else { return }
-            if let draft {
-                preview = try draft.recoveryExcerpt()
-            } else if let excerpt {
-                preview = excerpt
-            } else {
-                guard let content = try DocxTransfer.openOriginal(data).original else { throw WordTransferError.malformed }
-                preview = DraftDocument.recoveryExcerpt(content.text.string)
-            }
-            bytes = data
-            loaded = url
-        } catch is CancellationError {} catch {
-            guard !Task.isCancelled, selected == url else { return }
-            preview = ""
-            self.error = error.localizedDescription
-        }
-    }
-
-    private func restore() {
-        guard let selected, selected == loaded, let bytes else { return }
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = selected.deletingPathExtension().lastPathComponent + "-恢复副本." + selected.pathExtension
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try DocxTransfer.writeExclusive(bytes, to: url); dismiss() }
-        catch { self.error = error.localizedDescription }
-    }
-}
-
 struct WritingSaveStatus: View {
     let editor: NSTextView?
     let url: URL?
     let copy: () -> Void
     var quiet = false
+    var native: SaveBaseline?
     @State private var status = ""
     @State private var failed = false
 
@@ -172,6 +136,7 @@ struct WritingSaveStatus: View {
             }
         }.font(.caption).padding(.horizontal, 14)
         .task(id: url) {
+            var rejected: UUID?
             failed = false
             while !Task.isCancelled {
                 guard let url else { status = "尚未存入文件"; return }
@@ -193,6 +158,23 @@ struct WritingSaveStatus: View {
                             if let error {
                                 failed = true
                                 status = "保存失败 · " + error.localizedDescription
+                            }
+                        }
+                    } else if let native, let revision = native.pendingRevision {
+                        if rejected != revision {
+                            status = "正在校验…"
+                            do {
+                                try await Task.detached(priority: .utility) {
+                                    try native.verifySavedFile(url, revision: revision)
+                                }.value
+                                guard !Task.isCancelled else { return }
+                                failed = false
+                                status = "已保存"
+                            } catch {
+                                guard !Task.isCancelled, native.pendingRevision == revision else { continue }
+                                rejected = revision
+                                failed = true
+                                status = error.localizedDescription
                             }
                         }
                     } else {

@@ -154,6 +154,7 @@ final class KongWriterSourceDocument: NSDocument {
                               for saveOperation: NSDocument.SaveOperationType) throws {
         let baseline = state.withLock { $0.source.saveBaseline }
         do {
+            try FileSafety.preflight(url, bytes: 0)
             try super.writeSafely(to: url, ofType: typeName, for: saveOperation)
             if saveOperation == .saveOperation || saveOperation == .saveAsOperation ||
                 saveOperation == .autosaveInPlaceOperation {
@@ -177,6 +178,7 @@ final class KongWriterSourceDocument: NSDocument {
         guard let data = try source.write(existing: diskFile).regularFileContents else {
             throw CocoaError(.fileWriteUnknown)
         }
+        if let fileURL { try FileSafety.preflight(fileURL, bytes: data.count) }
         return data
     }
 
@@ -241,7 +243,12 @@ struct SourceFile: Sendable {
         return FileWrapper(regularFileWithContents: data)
     }
 
-    func copyData() throws -> Data { try SourceBytes.encode(text, as: encoding) }
+    func copyData() throws -> Data {
+        let data = try SourceBytes.encode(text, as: encoding)
+        let (readback, _) = try SourceBytes.decode(data)
+        guard readback.utf8.elementsEqual(text.utf8) else { throw FileSafety.mismatch }
+        return data
+    }
 }
 
 enum SourceBytes {

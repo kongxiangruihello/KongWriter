@@ -450,11 +450,13 @@ enum DocxTransfer {
     }
 
     static func writeExclusive(_ data: Data, to url: URL) throws {
+        try FileSafety.preflight(url, bytes: data.count, checkVersions: false)
         // Stage and link so even a racing destination or an existing alias is never overwritten.
         let fm = FileManager.default
         let stage = url.deletingLastPathComponent().appendingPathComponent(".kongwriter-\(UUID())")
         try data.write(to: stage, options: [.withoutOverwriting])
         defer { try? fm.removeItem(at: stage) }
+        try FileSafety.verify(stage, expected: data)
         do {
             try fm.linkItem(at: stage, to: url)
         } catch let cause as NSError where cause.domain == NSCocoaErrorDomain

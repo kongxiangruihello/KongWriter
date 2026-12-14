@@ -49,6 +49,7 @@ enum RecoverySession {
     private static let key = "KongWriterPendingSessions.v2"
     private static let previous = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
     private static var current = Set<String>()
+    static var interruptedIDs: Set<UUID> { Set(previous.compactMap { UUID(uuidString: $0) }) }
     static var interrupted: Bool { !previous.isEmpty && !acknowledged }
     private static var acknowledged = false
     static func begin(_ id: UUID) {

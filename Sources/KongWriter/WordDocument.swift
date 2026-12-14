@@ -111,6 +111,7 @@ final class KongWriterWordDocument: NSDocument {
     override func writeSafely(to url: URL, ofType typeName: String,
                               for saveOperation: NSDocument.SaveOperationType) throws {
         do {
+            try FileSafety.preflight(url, bytes: 0)
             try super.writeSafely(to: url, ofType: typeName, for: saveOperation)
             if saveOperation == .saveOperation || saveOperation == .saveAsOperation ||
                 saveOperation == .autosaveInPlaceOperation {
@@ -134,7 +135,8 @@ final class KongWriterWordDocument: NSDocument {
         guard typeName == UTType.wordOpenXML.identifier, let content = model.content else {
             throw CocoaError(.fileWriteUnknown)
         }
-        let output = try content.encoded()
+        let output = try WriterLimits.checked(content.encoded())
+        if let fileURL { try FileSafety.preflight(fileURL, bytes: output.count) }
         let existing: Data?
         if let fileURL, FileManager.default.fileExists(atPath: fileURL.path) {
             existing = try ManuscriptVersions.read(fileURL, limit: Self.limit)

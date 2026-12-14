@@ -80,19 +80,39 @@ struct SourceEditor: View {
         .onChange(of: document.text) { old, _ in
             if let fileURL { workspace.edited(fileURL, chapterName: kind.title, historyID: sessionID) }
             if historyTask == nil {
+                RecoverySession.begin(sessionID)
                 var before = document
                 before.text = old
                 record(before)
             }
+            if periodicHistory == nil {
+                periodicHistory = Task {
+                    do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                    periodicHistory = nil
+                    record(document)
+                }
+            }
             historyTask?.cancel()
             historyTask = Task {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                periodicHistory?.cancel()
+                periodicHistory = nil
                 record(document)
             }
         }
         .onChange(of: fileURL) { track(fileURL) }
         .onChange(of: phase) { if phase == .active { inspectOriginal() } }
-        .onDisappear { if historyTask != nil { historyTask?.cancel(); record(document) }; workspace.persist(); if let trackedURL { workspace.closed(trackedURL) } }
+        .onDisappear {
+            periodicHistory?.cancel()
+            periodicHistory = nil
+            if historyTask != nil {
+                historyTask?.cancel()
+                historyTask = nil
+                record(document, finishing: true)
+            }
+            workspace.persist()
+            if let trackedURL { workspace.closed(trackedURL) }
+        }
         .task(id: PreviewRequest(text: document.text, enabled: showPreview)) {
             guard showPreview, kind == .html else { return }
             do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
@@ -440,12 +460,17 @@ struct SourceEditor: View {
 
     @State private var historyTask: Task<Void, Never>?
 
-    private func record(_ source: SourceFile) {
+    @State private var periodicHistory: Task<Void, Never>?
+
+    private func record(_ source: SourceFile, finishing: Bool = false) {
         let id = sessionID
         let name = fileURL?.deletingPathExtension().lastPathComponent ?? "未命名"
         let suffix = kind.suffix
         Task {
-            do { try await WritingHistory.shared.record(id: id, name: name, suffix: suffix, bytes: source.copyData()) }
+            do {
+                try await WritingHistory.shared.record(id: id, name: name, suffix: suffix, bytes: source.copyData())
+                if finishing { RecoverySession.end(id) }
+            }
             catch { failure = error.localizedDescription }
         }
     }
@@ -456,7 +481,7 @@ struct SourceEditor: View {
         trackedURL = url
         if let url {
             workspace.opened(url)
-            if let previous = workspace.entry(for: url)?.historyID { sessionID = previous }
+            if historyTask == nil, let previous = workspace.entry(for: url)?.historyID { sessionID = previous }
             if historyTask != nil { workspace.edited(url, chapterName: kind.title, historyID: sessionID) }
         }
         inspectOriginal()
