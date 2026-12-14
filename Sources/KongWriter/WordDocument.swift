@@ -172,21 +172,10 @@ final class KongWriterWordDocument: NSDocument {
     }
 
     func editText(_ value: String, proposed: WordTextReplacement? = nil) throws {
-        guard let content = model.content, content.text.string != value else { return }
-        let current = content.text.string as NSString
-        let change: WordTextReplacement
-        if let proposed, proposed.range.location >= 0, proposed.range.location <= current.length,
-           proposed.range.length >= 0, proposed.range.length <= current.length - proposed.range.location,
-           current.replacingCharacters(in: proposed.range, with: proposed.value).utf16.elementsEqual(value.utf16) {
-            change = proposed
-        } else {
-            let old = content.text.string
-            let prefix = zip(old, value).prefix { $0 == $1 }.count
-            let suffix = zip(old.dropFirst(prefix).reversed(), value.dropFirst(prefix).reversed()).prefix { $0 == $1 }.count
-            change = WordTextReplacement(range: NSRange(location: old.prefix(prefix).utf16.count,
-                length: old.dropFirst(prefix).dropLast(suffix).utf16.count),
-                value: String(value.dropFirst(prefix).dropLast(suffix)))
-        }
+        guard let content = model.content else { return }
+        let old = content.text.string
+        guard let change = WordTextReplacement.resolve(from: old, to: value, proposed: proposed) else { return }
+        let current = old as NSString
         guard change.value.unicodeScalars.allSatisfy({ ($0.value >= 0x20 && $0.value != 0xfffe && $0.value != 0xffff)
             || [9,10,13].contains($0.value) }) else { throw WordTransferError.malformed }
         recovery.begin(content.bytes, url: fileURL)

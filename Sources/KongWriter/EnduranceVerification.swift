@@ -9,12 +9,23 @@ enum EnduranceVerification {
     }
 
     static func run(seconds: Int) throws {
+        NSApp.finishLaunching()
         let clock = ContinuousClock()
         let finish = clock.now.advanced(by: .seconds(seconds))
         var cycles = 0
         repeat {
             let probes = try autoreleasepool { try exercise() }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            // A CLI test has no NSApplication.run() event cycle. Drain AppKit events,
+            // transactions and their autorelease pools before checking weak probes.
+            let deadline = clock.now.advanced(by: .seconds(5))
+            repeat {
+                autoreleasepool {
+                    if let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.05),
+                                                   inMode: .default, dequeue: true) { NSApp.sendEvent(event) }
+                    NSApp.updateWindows()
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+                }
+            } while probes.contains(where: { $0.editor != nil }) && clock.now < deadline
             let retained = probes.filter { $0.editor != nil }.count
             guard retained == 0 else {
                 throw WordTransferError.incompatible("关闭后仍有 \(retained) 个编辑器未释放。")
@@ -38,17 +49,27 @@ enum EnduranceVerification {
                                   styleMask: [.titled, .closable], backing: .buffered, defer: true)
             window.isReleasedWhenClosed = false
             let view = WriterTextView(usingTextLayoutManager: true)
-            window.contentView = view
+            let scroll = NSScrollView(frame: window.contentView?.bounds ?? .zero)
+            window.contentView = scroll
+            scroll.documentView = view
+            view.allowsUndo = true
             view.string = "\(i)" + body
             guard view.textLayoutManager != nil else { throw invalid }
             windows.append(window)
             probes.append(Probe(view))
         }
         defer {
-            for window in windows { window.contentView = nil; window.close() }
+            for window in windows {
+                if let scroll = window.contentView as? NSScrollView {
+                    (scroll.documentView as? WriterTextView)?.detachFromEditor()
+                    scroll.documentView = nil
+                }
+                window.contentView = nil
+                window.close()
+            }
         }
         for (i, window) in windows.enumerated() {
-            guard let view = window.contentView as? WriterTextView, let storage = view.textStorage else { throw invalid }
+            guard let view = (window.contentView as? NSScrollView)?.documentView as? WriterTextView, let storage = view.textStorage else { throw invalid }
             let at = NSRange(location: storage.length, length: 0)
             view.insertText("测试𠮷", replacementRange: at)
             var draft = DraftDocument()

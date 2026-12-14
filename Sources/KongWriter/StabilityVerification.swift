@@ -67,6 +67,13 @@ enum StabilityVerification {
             metrics.commit(sample as NSString)
         }
         guard metrics.count == WritingMetrics.measure(sample) else { throw invalid }
+        let proposal = WordTextReplacement(range: NSRange(location: 2, length: 1), value: "甲")
+        for (before, after) in [("𠮷子曰", "𠮷甲曰"), ("𠮷子曰", "𠮷孔子曰"), ("經學", "經"),
+                                ("e\u{301}篇", "é篇"), ("一👩‍💻二", "一𠮷二"), ("", "𠮷")] {
+            guard let change = WordTextReplacement.resolve(from: before, to: after, proposed: proposal),
+                  (before as NSString).replacingCharacters(in: change.range, with: change.value).utf8.elementsEqual(after.utf8)
+            else { throw WordTransferError.incompatible("文字变更范围验证失败。") }
+        }
         let word = try KongWriterWordDocument.open(url)
         defer { word.close() }
         try word.editText("甲乙")

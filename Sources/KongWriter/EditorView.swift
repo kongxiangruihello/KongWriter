@@ -43,8 +43,26 @@ struct EditorView: NSViewRepresentable {
         }
         scroll.documentView = view
         let connection = $editorView
-        Task { @MainActor in connection.wrappedValue = view }
+        Task { @MainActor [weak view] in
+            guard let view, view.delegate != nil else { return }
+            connection.wrappedValue = view
+        }
         return scroll
+    }
+
+    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+        guard let view = scroll.documentView as? WriterTextView else { return }
+        view.detachFromEditor()
+        view.notesForCopy = nil
+        view.receivePastedNotes = nil
+        scroll.documentView = nil
+        let binding = coordinator.editor.editorView
+        let connection = coordinator.editor.$editorView
+        if binding === view {
+            Task { @MainActor [weak view] in
+                if connection.wrappedValue === view { connection.wrappedValue = nil }
+            }
+        }
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
