@@ -37,6 +37,9 @@ final class KongWriterWordDocument: NSDocument {
 
     override var fileURL: URL? {
         didSet {
+            Task { @MainActor [weak self] in
+                if let self { self.model.location = self.fileURL }
+            }
             guard oldValue == nil, let url = fileURL else { return }
             // A new document only has a workspace entry after its first save.
             Task { @MainActor [weak self] in
@@ -111,6 +114,7 @@ final class KongWriterWordDocument: NSDocument {
     override func writeSafely(to url: URL, ofType typeName: String,
                               for saveOperation: NSDocument.SaveOperationType) throws {
         do {
+            try FileSafety.preflight(url, bytes: 0)
             try super.writeSafely(to: url, ofType: typeName, for: saveOperation)
             if saveOperation == .saveOperation || saveOperation == .saveAsOperation ||
                 saveOperation == .autosaveInPlaceOperation {
@@ -134,7 +138,8 @@ final class KongWriterWordDocument: NSDocument {
         guard typeName == UTType.wordOpenXML.identifier, let content = model.content else {
             throw CocoaError(.fileWriteUnknown)
         }
-        let output = try content.encoded()
+        let output = try WriterLimits.checked(content.encoded())
+        if let fileURL { try FileSafety.preflight(fileURL, bytes: output.count) }
         let existing: Data?
         if let fileURL, FileManager.default.fileExists(atPath: fileURL.path) {
             existing = try ManuscriptVersions.read(fileURL, limit: Self.limit)
@@ -252,6 +257,7 @@ private struct WordFootnoteJump: Equatable {
 
 @MainActor
 final class WordDocumentModel: ObservableObject {
+    @Published var location: URL?
     @Published var content: WordOriginalFile?
     @Published var recoveryFailure: String?
     @Published var notices: [String] = []
@@ -301,6 +307,7 @@ private struct WordDocumentWindow: View {
                 .padding(.horizontal, 14).padding(.vertical, 9)
                 Divider()
             }
+            StorageNotice(url: model.location)
             if let failure = model.recoveryFailure {
                 HStack {
                     Text(failure).foregroundStyle(.red)

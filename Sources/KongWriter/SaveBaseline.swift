@@ -7,6 +7,32 @@ final class SaveBaseline: @unchecked Sendable, Equatable {
     private var committed: SHA256.Digest?
     private var candidate: SHA256.Digest?
     private var externallyChanged = false
+    private var target: URL?
+    private var revision = UUID()
+
+    func bind(_ url: URL?) {
+        lock.withLock { target = url }
+    }
+
+    var pendingRevision: UUID? {
+        lock.withLock { candidate == nil ? nil : revision }
+    }
+
+    // SwiftUI FileDocument provides a wrapper, not a did-save callback. Only
+    // confirm the precise revision observed after AppKit finishes saving.
+    func verifySavedFile(_ url: URL, revision expected: UUID) throws {
+        let disk = try ManuscriptVersions.read(url, limit: WriterLimits.document)
+        let digest = SHA256.hash(data: disk)
+        try lock.withLock {
+            guard revision == expected, let candidate, target == url else { return }
+            guard digest == candidate else {
+                externallyChanged = true
+                throw FileSafety.mismatch
+            }
+            committed = digest
+            self.candidate = nil
+        }
+    }
 
     static func == (lhs: SaveBaseline, rhs: SaveBaseline) -> Bool { lhs === rhs }
 
@@ -19,6 +45,9 @@ final class SaveBaseline: @unchecked Sendable, Equatable {
     }
 
     func checkAndStage(existing: Data?, output: Data) throws {
+        if let url = lock.withLock({ target }) {
+            try FileSafety.preflight(url, bytes: output.count)
+        }
         let old = existing.map { SHA256.hash(data: $0) }
         let next = SHA256.hash(data: output)
         lock.lock()
@@ -26,6 +55,7 @@ final class SaveBaseline: @unchecked Sendable, Equatable {
         guard !externallyChanged, old.map({ observe($0) }) ?? true else {
             throw WordTransferError.incompatible("磁盘文件已被其他程序修改。当前稿件仍保留，请使用新的文件名保存副本。")
         }
+        revision = UUID()
         candidate = next
     }
 

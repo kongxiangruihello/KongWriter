@@ -274,6 +274,7 @@ struct KongWriterLauncher {
     }
     @MainActor
     private static func writeRecoveryTest(in directory: URL) async throws {
+        try await SafetyVerification.run(in: directory.appending(path: "safety-" + UUID().uuidString))
         RecoveryCheckpoint.useTestDirectory(directory)
         let history = WritingHistory(root: directory.appending(path: "history"))
         for suffix in ["txt", "md", "html", "kongwriter"] {

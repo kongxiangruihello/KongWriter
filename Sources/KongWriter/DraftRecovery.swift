@@ -6,10 +6,14 @@ extension DraftWindow {
     func inspectDiskVersion() {
         guard let fileURL else { return }
         do {
-            let data = try Data(contentsOf: fileURL, options: .mappedIfSafe)
+            try FileSafety.preflight(fileURL, bytes: 0)
+            let data = try ManuscriptVersions.read(fileURL, limit: WriterLimits.document)
             let changed = !document.saveBaseline.accepts(data)
             document.saveBaseline.markExternalChange(changed)
             externalChange = changed ? "磁盘文件已被修改。当前窗口保留编辑内容，可另存副本。" : nil
+        } catch let warning as WordTransferError {
+            document.saveBaseline.markExternalChange(true)
+            externalChange = warning.localizedDescription
         } catch {
             document.saveBaseline.markExternalChange(true)
             externalChange = "找不到原文件或无法读取。当前窗口保留编辑内容。"

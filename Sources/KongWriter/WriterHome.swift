@@ -334,11 +334,10 @@ struct WriterHome: View {
         .background(Color.white)
         .environment(\.colorScheme, .light)
         .alert("上次写作可能意外中断", isPresented: $interrupted) {
-            Button("查看恢复历史") { RecoverySession.acknowledge(); historyVisible = true }
-            Button("查看检查点") { RecoverySession.acknowledge(); select(.recovery) }
+            Button("打开恢复中心") { historyVisible = true }
             Button("稍后", role: .cancel) {}
         } message: { Text("请核对上次内容。恢复会生成独立副本，原件保持不变。") }
-        .sheet(isPresented: $historyVisible) { WritingHistorySheet() }
+        .sheet(isPresented: $historyVisible) { RecoveryCenter() }
         .sheet(item: $tagging) { FileTagSheet(url: $0.url) }
         .sheet(isPresented: $showOrganizer) { organizer }
         .dropDestination(for: URL.self) { urls, _ in
@@ -373,7 +372,7 @@ struct WriterHome: View {
                 .accessibilityHidden(true)
             Text("KongWriter").font(.system(size: 22, weight: .semibold))
             Spacer()
-            Button("恢复历史") { historyVisible = true }
+            Button("恢复中心") { historyVisible = true }
             if !gettingStarted { actionButtons }
         }
         .padding(.horizontal, 20).padding(.vertical, 12)

@@ -285,6 +285,7 @@ struct DraftWindow: View {
             HSplitView {
                 if showOutline { outline.frame(minWidth: 160, idealWidth: 210, maxWidth: 340) }
                 VStack(spacing: 0) {
+                    StorageNotice(url: fileURL)
                     if showSearch { searchBar }
                     if let externalChange {
                         HStack {
@@ -326,7 +327,7 @@ struct DraftWindow: View {
                 if showInspector { inspector.frame(minWidth: 200, idealWidth: 245, maxWidth: 350) }
             }
             Divider()
-            WritingSaveStatus(editor: editor, url: fileURL, copy: exportNative)
+            WritingSaveStatus(editor: editor, url: fileURL, copy: exportNative, native: document.saveBaseline)
             HStack {
                 Text("第 \(currentIndex + 1) / \(document.chapters.count) 章")
                 Spacer()
@@ -788,6 +789,7 @@ struct DraftWindow: View {
     }
 
     private func trackDocument(_ url: URL?) {
+        document.saveBaseline.bind(url)
         if trackedURL == url { return }
         if let trackedURL { workspace.closed(trackedURL) }
         trackedURL = url

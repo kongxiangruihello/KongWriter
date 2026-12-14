@@ -48,7 +48,7 @@ struct ManuscriptVersions {
         defer { try? fm.removeItem(at: temporary) }
         let payload = try draft.verifiedBytes()
         guard payload.count <= 128 * 1024 * 1024 else { throw WordTransferError.tooLarge }
-        try payload.write(to: temporary.appendingPathComponent("Draft.kongwriter"), options: .withoutOverwriting)
+        try FileSafety.replaceRecovery(payload, at: temporary.appendingPathComponent("Draft.kongwriter"))
         try JSONEncoder().encode(information).write(to: temporary.appendingPathComponent("Info.json"),
                                                     options: .withoutOverwriting)
         try fm.moveItem(at: temporary, to: destination)

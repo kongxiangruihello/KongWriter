@@ -78,22 +78,19 @@ enum RecoveryCheckpoint {
         guard let record = pending[id], let generation = revisions[id] else { return }
         let file = try directory().appendingPathComponent(id.uuidString + ".json")
         let journal = file.deletingPathExtension().appendingPathExtension("delta")
-        let payload = try await Task.detached(priority: .utility) { () throws -> (Data, Bool) in
+        let payload = try await Task.detached(priority: .utility) { () throws -> FileSafety.Staged in
             let bytes = try encode(record)
             if incremental, let base = try? ManuscriptVersions.read(file, limit: WriterLimits.document) {
                 let delta = try PropertyListEncoder().encode(RecoveryJournal(old: base, new: bytes))
-                if delta.count < bytes.count { return (delta, true) }
+                if delta.count < bytes.count { return try FileSafety.stage(delta, at: journal) }
             }
-            return (bytes, false)
+            return try FileSafety.stage(bytes, at: file)
         }.value
+        defer { payload.discard() }
         guard !Task.isCancelled, revisions[id] != nil,
               periodic || generation == revisions[id] else { return }
-        if payload.1 {
-            try payload.0.write(to: journal, options: .atomic)
-        } else {
-            try payload.0.write(to: file, options: .atomic)
-            try? FileManager.default.removeItem(at: journal)
-        }
+        try payload.publish()
+        if payload.target == file { try? FileManager.default.removeItem(at: journal) }
         cache(record.entry, for: file)
         if !incremental && generation == revisions[id] { clear(id) }
     }
@@ -108,7 +105,7 @@ enum RecoveryCheckpoint {
     static func flush(_ id: UUID) throws {
         guard let record = pending[id] else { return }
         let destination = try directory().appendingPathComponent(id.uuidString + ".json")
-        try encode(record).write(to: destination, options: .atomic)
+        try FileSafety.replaceRecovery(encode(record), at: destination)
         try? FileManager.default.removeItem(at: destination.deletingPathExtension().appendingPathExtension("delta"))
         cache(record.entry, for: destination)
         clear(id)
