@@ -164,6 +164,26 @@ struct KongWriterLauncher {
             try DocxTransfer.write(result.text, notes: result.notes, to: URL(fileURLWithPath: arguments[2]))
             return
         }
+        if arguments.count == 2, arguments.first == "--journal-test" {
+            _ = NSApplication.shared
+            let directory = URL(fileURLWithPath: arguments[1], isDirectory: true)
+            Task { @MainActor in
+                do { try await StabilityVerification.journal(in: directory) }
+                catch { NSLog("Journal test: %@", error.localizedDescription); exit(EXIT_FAILURE) }
+            }
+            dispatchMain()
+        }
+        if arguments.count == 2, arguments.first == "--check-journal" {
+            _ = NSApplication.shared
+            let directory = URL(fileURLWithPath: arguments[1], isDirectory: true)
+            RecoveryCheckpoint.useTestDirectory(directory)
+            guard let id = try RecoveryCheckpoint.entries().first?.id,
+                  try RecoveryCheckpoint.load(id).chapters.first?.title.hasPrefix("连续写作") == true else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            print("Active typing journal replayed after forced termination.")
+            return
+        }
         if arguments.count == 2, arguments.first == "--write-recovery-test" {
             _ = NSApplication.shared
             let directory = URL(fileURLWithPath: arguments[1], isDirectory: true)

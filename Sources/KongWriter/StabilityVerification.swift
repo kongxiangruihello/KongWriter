@@ -3,6 +3,21 @@ import UniformTypeIdentifiers
 
 @MainActor
 enum StabilityVerification {
+    static func journal(in directory: URL) async throws {
+        RecoveryCheckpoint.useTestDirectory(directory)
+        var draft = DraftDocument()
+        guard let id = draft.manuscriptID else { throw CocoaError(.fileReadCorruptFile) }
+        try draft.chapters[0].update(from: NSAttributedString(string: String(repeating: "古籍", count: 2000)))
+        RecoveryCheckpoint.schedule(draft, name: "测试")
+        try RecoveryCheckpoint.flush(id)
+        for n in 0..<100 {
+            draft.chapters[0].title = "连续写作\(n)"
+            RecoveryCheckpoint.schedule(draft, name: "测试")
+            try await Task.sleep(for: .milliseconds(120))
+        }
+        throw CocoaError(.fileWriteUnknown)
+    }
+
     static func run(_ url: URL) throws {
         let invalid = CocoaError(.fileReadCorruptFile)
         let a = Data("A".utf8), b = Data("B".utf8), c = Data("C".utf8)

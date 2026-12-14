@@ -158,6 +158,9 @@ final class WordPreviewStyles {
 
         let level = Self.value("outlineLvl", in: properties).flatMap(Int.init)
         var attributes: [NSAttributedString.Key: Any] = [.paragraphStyle: layout, .wordParagraphSettings: settings]
+        if Self.value("widowControl", in: properties).map({ Self.enabled($0) }) ?? true {
+            attributes[.wordWidowControl] = true
+        }
         if Self.enabled(Self.value("keepLines", in: properties)) {
             attributes[.wordPreviewKeepLines] = true
         }
@@ -331,7 +334,7 @@ final class WordPreviewStyles {
         for parent in parents.reversed() {
             guard let element = child(property, parent) else { continue }
             if let value = keys.lazy.compactMap({ attribute($0, element) }).first { return value }
-            if keys == ["val"], ["b", "i", "strike", "pageBreakBefore", "keepNext", "keepLines"].contains(property) { return "1" }
+            if keys == ["val"], ["b", "i", "strike", "pageBreakBefore", "keepNext", "keepLines", "widowControl"].contains(property) { return "1" }
         }
         return nil
     }

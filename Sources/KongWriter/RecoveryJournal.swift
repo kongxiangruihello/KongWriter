@@ -37,17 +37,24 @@ struct RecoveryJournal: Codable {
 enum RecoverySession {
     private static var open: [UUID: UUID] = [:]
     private static let key = "KongWriterPendingSessions.v2"
-    static let interrupted = !(UserDefaults.standard.stringArray(forKey: key) ?? []).isEmpty
+    private static let previous = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
+    private static var current = Set<String>()
+    static var interrupted: Bool { !previous.isEmpty && !acknowledged }
+    private static var acknowledged = false
     static func begin(_ id: UUID) {
+        _ = previous
+        current.insert(id.uuidString)
         var ids = UserDefaults.standard.stringArray(forKey: key) ?? []
         if !ids.contains(id.uuidString) { ids.append(id.uuidString); UserDefaults.standard.set(ids, forKey: key) }
     }
     static func end(_ id: UUID) {
+        current.remove(id.uuidString)
         let ids = UserDefaults.standard.stringArray(forKey: key) ?? []
         UserDefaults.standard.set(ids.filter { $0 != id.uuidString }, forKey: key)
     }
     static func acknowledge() {
-        UserDefaults.standard.removeObject(forKey: key)
+        acknowledged = true
+        UserDefaults.standard.set(Array(current), forKey: key)
     }
     static func claim(_ id: UUID, owner: UUID, url: URL?) -> UUID {
         let defaults = UserDefaults.standard

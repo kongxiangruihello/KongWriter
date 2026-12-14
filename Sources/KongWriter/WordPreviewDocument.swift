@@ -1,6 +1,7 @@
 import AppKit
 
 extension NSAttributedString.Key {
+    static let wordWidowControl = NSAttributedString.Key("KongWriter.WordWidowControl")
     static let wordPreviewKeepLines = NSAttributedString.Key("KongWriter.WordPreviewKeepLines")
     static let wordPreviewFootnote = NSAttributedString.Key("KongWriter.WordPreviewFootnote")
     static let wordPreviewBottomBorder = NSAttributedString.Key("KongWriter.WordPreviewBottomBorder")

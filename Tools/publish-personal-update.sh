@@ -5,8 +5,12 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 export GH_REPO="kongxiangruihello/KongWriter"
 tag="${1:?Usage: bash Tools/publish-personal-update.sh v0.1.0-alpha.5}"
-[[ "$tag" =~ ^v0\.1\.0-alpha\.([5-9]|1[0-9]|2[0-9]|3[0-9])$ ]]
-build="${BASH_REMATCH[1]}"
+if [[ "$tag" == v0.2.0 ]]; then
+    build=40
+else
+    [[ "$tag" =~ ^v0\.1\.0-alpha\.([5-9]|1[0-9]|2[0-9]|3[0-9])$ ]]
+    build="${BASH_REMATCH[1]}"
+fi
 commit="$(git rev-parse HEAD)"
 feed_branch="kongwriter-updates"
 : "${KONGWRITER_SPARKLE_PRIVATE_KEY:?Missing protected repository signing key}"
@@ -62,7 +66,7 @@ from xml.etree import ElementTree
 import sys
 ns = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
 items = ElementTree.parse(sys.argv[1]).findall("channel/item")
-assert items and all(item.findtext(ns + "channel") == "prerelease" for item in items)
+assert items and all(item.findtext(ns + "channel") in (None, "prerelease") for item in items)
 assert all(int(item.findtext(ns + "version")) < int(sys.argv[2]) for item in items)
 PY
 elif [[ "$build" != 5 ]]; then
@@ -71,13 +75,18 @@ elif [[ "$build" != 5 ]]; then
 fi
 
 notes=".github/releases/personal-alpha.$build.md"
-gh release create "$tag" "$scratch/assets/"* --draft --prerelease --latest=false --target "$commit" \
+flags=(--prerelease --latest=false)
+if [[ "$tag" == v0.2.0 ]]; then
+    notes=".github/releases/v0.2.0.md"
+    flags=(--prerelease=false)
+fi
+gh release create "$tag" "$scratch/assets/"* --draft "${flags[@]}" --target "$commit" \
     --title "KongWriter $tag" --notes-file "$notes"
 mkdir "$scratch/readback"
 gh release download "$tag" --dir "$scratch/readback"
 for asset in "$scratch/assets/"*; do cmp "$asset" "$scratch/readback/${asset##*/}"; done
 (cd "$scratch/readback" && shasum -a 256 -c SHA256SUMS)
-gh release edit "$tag" --draft=false --prerelease --latest=false
+gh release edit "$tag" --draft=false "${flags[@]}"
 
 python3 - "$scratch/appcast.xml" "$feed_branch" "$old_sha" "$tag" > "$scratch/put.json" <<'PY'
 import base64

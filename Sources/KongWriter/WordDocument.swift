@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 @MainActor
 @objc(KongWriterWordDocument)
 final class KongWriterWordDocument: NSDocument {
-    private let model = WordDocumentModel()
+    let model = WordDocumentModel()
     private let recovery = WordRecovery()
     private nonisolated static let limit = 128 * 1024 * 1024
 
@@ -163,6 +163,8 @@ final class KongWriterWordDocument: NSDocument {
                 length: old.dropFirst(prefix).dropLast(suffix).utf16.count),
                 value: String(value.dropFirst(prefix).dropLast(suffix)))
         }
+        guard change.value.unicodeScalars.allSatisfy({ ($0.value >= 0x20 && $0.value != 0xfffe && $0.value != 0xffff)
+            || [9,10,13].contains($0.value) }) else { throw WordTransferError.malformed }
         recovery.begin(content.bytes, url: fileURL)
         if change.value.contains("\n") || current.substring(with: change.range).contains("\n") {
             model.content = try content.structuralEdit(change, expected: value)
@@ -227,71 +229,7 @@ final class KongWriterWordDocument: NSDocument {
         if let fileURL { WriterWorkspace.shared.edited(fileURL, chapterName: nil, historyID: recovery.id) }
     }
 
-    func verificationText() -> String? { model.content?.text.string }
 
-    func verificationParagraphSettings(at location: Int) -> WordParagraphSettings? {
-        model.content?.paragraphSettings(at: location)
-    }
-
-    func verificationFootnote(_ number: Int) -> String? { model.content?.footnotes[number] }
-
-    func verifyFootnoteNavigation(_ number: Int) throws {
-        let editor = try verifyEditorWindow()
-        guard let content = model.content, let anchor = content.footnoteRange(for: number),
-              editor.window != nil else {
-            throw WordTransferError.incompatible("脚注标记未显示在编辑器中。")
-        }
-        editor.scrollRangeToVisible(anchor)
-        let bounds = editor.firstRect(forCharacterRange: anchor, actualRange: nil).standardized
-        guard !bounds.isEmpty else {
-            throw WordTransferError.incompatible("无法定位脚注上标的单击位置。")
-        }
-        let point = NSPoint(x: bounds.midX, y: bounds.midY)
-        let follow = editor.followFootnote
-        defer { editor.followFootnote = follow }
-        var clickedNumber: Int?
-        var clickedAnchor: NSRange?
-        editor.followFootnote = { number, range in
-            clickedNumber = number
-            clickedAnchor = range
-            follow?(number, range)
-        }
-        guard editor.activateFootnote(atScreenPoint: point),
-              clickedNumber == number, clickedAnchor == anchor else {
-            throw WordTransferError.incompatible("单击正文上标未打开对应脚注。")
-        }
-        // Exercise the pane's return action with a different row, then switch back.
-        let other = content.footnotes.keys.sorted().first { $0 != number }
-        for target in [other, number].compactMap({ $0 }) {
-            let preferred = target == number ? anchor : nil
-            clickedNumber = nil
-            clickedAnchor = nil
-            guard let expected = content.footnoteRange(for: target, preferred: preferred),
-                  editor.navigateToFootnote(target, in: content, preferred: preferred),
-                  editor.selectedRange() == expected, clickedNumber == target, clickedAnchor == expected else {
-                throw WordTransferError.incompatible("点击脚注后，列表高亮与正文上标未同步。")
-            }
-        }
-    }
-
-    func verificationPreview() throws -> Data? {
-        try model.refreshPreview()
-        return model.pdf
-    }
-
-    @discardableResult
-    func verifyEditorWindow(enterEditing: Bool = true) throws -> WordBodyTextView {
-        if enterEditing { model.isEditing = true }
-        RunLoop.current.run(until: Date().addingTimeInterval(0.12))
-        func findEditor(in view: NSView) -> WordBodyTextView? {
-            if let text = view as? WordBodyTextView, text.isEditable { return text }
-            return view.subviews.lazy.compactMap(findEditor).first
-        }
-        guard let root = windowControllers.first?.window?.contentView, let editor = findEditor(in: root) else {
-            throw WordTransferError.incompatible("DOCX 编辑窗口没有显示正文编辑器。")
-        }
-        return editor
-    }
 }
 
 private struct WordFootnoteJump: Equatable {
@@ -301,7 +239,7 @@ private struct WordFootnoteJump: Equatable {
 }
 
 @MainActor
-private final class WordDocumentModel: ObservableObject {
+final class WordDocumentModel: ObservableObject {
     @Published var content: WordOriginalFile?
     @Published var recoveryFailure: String?
     @Published var notices: [String] = []
@@ -583,230 +521,5 @@ private struct WordCitationSheet: View {
         .padding(20)
         .frame(width: 465)
         .onAppear { focused = true }
-    }
-}
-
-private struct WordBodyEditor: NSViewRepresentable {
-    let content: WordOriginalFile
-    let editing: Bool
-    @Binding var editorView: WordBodyTextView?
-    @Binding var selection: NSRange
-    let edit: (String, WordTextReplacement?) throws -> Void
-    let followFootnote: (Int, NSRange) -> Void
-    let report: (String) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.appearance = NSAppearance(named: .aqua)
-        let view = WordBodyTextView(usingTextLayoutManager: true)
-        view.isRichText = true
-        view.usesFindBar = true
-        view.importsGraphics = false
-        view.usesFontPanel = false
-        view.allowsUndo = true
-        view.isVerticallyResizable = true
-        view.autoresizingMask = [.width]
-        view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        view.textContainer?.widthTracksTextView = true
-        view.textContainerInset = NSSize(width: 24, height: 18)
-        view.frame = NSRect(origin: .zero, size: scroll.contentSize)
-        view.setAccessibilityLabel("Word 正文")
-        view.registerForDraggedTypes([.fileURL])
-        view.delegate = context.coordinator
-        view.followFootnote = { [weak coordinator = context.coordinator] number, range in
-            coordinator?.editor.followFootnote(number, range)
-        }
-        scroll.documentView = view
-        view.isEditable = editing
-        context.coordinator.load(view, content: content)
-        let binding = $editorView
-        Task { @MainActor in
-            guard view.isEditable else { return }
-            binding.wrappedValue = view
-            view.window?.makeFirstResponder(view)
-        }
-        return scroll
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        context.coordinator.editor = self
-        guard let view = scroll.documentView as? WordBodyTextView else { return }
-        view.isEditable = editing
-        context.coordinator.load(view, content: content)
-    }
-
-    @MainActor
-    final class Coordinator: NSObject, NSTextViewDelegate {
-        var editor: WordBodyEditor
-        private weak var displayed: WordOriginalFile?
-        private var restoring = false
-        private var proposed: WordTextReplacement?
-
-        init(_ editor: WordBodyEditor) { self.editor = editor }
-
-        func load(_ view: NSTextView, content: WordOriginalFile) {
-            guard displayed !== content, let storage = view.textStorage else { return }
-            displayed = content
-            restoring = true
-            defer { restoring = false }
-
-            let previous = view.selectedRange()
-            let next = content.text
-            if next.length == 0 { view.typingAttributes = WriterParagraphStyle.body.attributes() }
-            if storage.string.utf16.elementsEqual(next.string.utf16) {
-                // A format change leaves the text and selection in place. Replacing the whole
-                // backing string here can invalidate the live layout while a menu is closing.
-                storage.beginEditing()
-                next.enumerateAttributes(in: NSRange(location: 0, length: next.length)) { attributes, range, _ in
-                    storage.setAttributes(attributes, range: range)
-                }
-                storage.endEditing()
-            } else {
-                storage.setAttributedString(next)
-            }
-            let position = min(previous.location, next.length)
-            let selection = NSRange(location: position, length: min(previous.length, next.length - position))
-            if selection != view.selectedRange() { view.setSelectedRange(selection) }
-        }
-
-        func textViewDidChangeSelection(_ notification: Notification) {
-            guard !restoring, let view = notification.object as? WordBodyTextView else { return }
-            let range = view.selectedRange()
-            Task { @MainActor in editor.selection = range }
-        }
-
-        func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
-            proposed = replacementString.map { WordTextReplacement(range: range, value: $0) }
-            return true
-        }
-
-        func textDidChange(_ notification: Notification) {
-            let change = proposed
-            proposed = nil
-            guard !restoring, let view = notification.object as? WordBodyTextView, !view.hasMarkedText() else { return }
-            do {
-                try editor.edit(view.string, change)
-                editor.report("")
-            } catch {
-                let caret = view.selectedRange().location
-                restoring = true
-                view.undoManager?.disableUndoRegistration()
-                view.textStorage?.setAttributedString(editor.content.text)
-                view.setSelectedRange(NSRange(location: min(caret, editor.content.text.length), length: 0))
-                view.undoManager?.enableUndoRegistration()
-                restoring = false
-                editor.report(error.localizedDescription)
-                NSSound.beep()
-            }
-        }
-    }
-}
-
-@MainActor
-class WordDropTextView: NSTextView {
-    private func wordURLs(_ sender: any NSDraggingInfo) -> [URL] {
-        let items = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
-        return (items as? [URL] ?? []).filter(KongWriterWordDocument.accepts)
-    }
-
-    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        wordURLs(sender).isEmpty ? super.draggingEntered(sender) : .copy
-    }
-
-    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        wordURLs(sender).isEmpty ? super.draggingUpdated(sender) : .copy
-    }
-
-    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        !wordURLs(sender).isEmpty || super.prepareForDragOperation(sender)
-    }
-
-    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        KongWriterWordDocument.openDropped(wordURLs(sender)) || super.performDragOperation(sender)
-    }
-}
-
-final class WordBodyTextView: WordDropTextView {
-    var followFootnote: ((Int, NSRange) -> Void)?
-
-    override func mouseDown(with event: NSEvent) {
-        if event.clickCount == 1, event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty,
-           let window, activateFootnote(atScreenPoint: window.convertPoint(toScreen: event.locationInWindow)) {
-            return
-        }
-        super.mouseDown(with: event)
-    }
-
-    func activateFootnote(atScreenPoint point: NSPoint) -> Bool {
-        guard isEditable, !hasMarkedText(), let followFootnote,
-              let anchor = footnote(atScreenPoint: point) else { return false }
-        followFootnote(anchor.number, anchor.range)
-        return true
-    }
-
-    private func footnote(atScreenPoint point: NSPoint) -> (number: Int, range: NSRange)? {
-        guard let storage = textStorage, storage.length > 0 else { return nil }
-        let index = characterIndex(for: point)
-        guard index != NSNotFound else { return nil }
-        // The returned insertion position can be on either side of the clicked glyph.
-        for candidate in [index, index - 1] where candidate >= 0 && candidate < storage.length {
-            var range = NSRange()
-            if let number = storage.attribute(.wordPreviewFootnote, at: candidate, effectiveRange: &range) as? Int,
-               firstRect(forCharacterRange: range, actualRange: nil).standardized.contains(point) {
-                return (number, range)
-            }
-        }
-        return nil
-    }
-
-    @discardableResult
-    func navigateToFootnote(_ number: Int, in content: WordOriginalFile, preferred: NSRange?) -> Bool {
-        guard !hasMarkedText(), let range = content.footnoteRange(for: number, preferred: preferred),
-              NSMaxRange(range) <= string.utf16.count,
-              textStorage?.attribute(.wordPreviewFootnote, at: range.location, effectiveRange: nil) as? Int == number else {
-            return false
-        }
-        window?.makeFirstResponder(self)
-        setSelectedRange(range)
-        scrollRangeToVisible(range)
-        followFootnote?(number, range)
-        return true
-    }
-
-
-    func scheduleFormat(_ command: WordFormat, apply: @escaping (WordFormat, NSRange) throws -> Void,
-                        completed: @escaping (Error?) -> Void) {
-        let selection = selectedRange()
-        let text = string
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.isEditable, self.window != nil, !self.hasMarkedText(),
-                  self.string == text else { return }
-            do {
-                try apply(command, selection)
-                completed(nil)
-            } catch {
-                completed(error)
-            }
-        }
-    }
-
-    override func insertNewline(_ sender: Any?) {
-        if hasMarkedText() { super.insertNewline(sender); return }
-        insertText(NSApp.currentEvent?.modifierFlags.contains(.shift) == true ? "\u{2028}" : "\n",
-                   replacementRange: selectedRange())
-    }
-
-    override func insertLineBreak(_ sender: Any?) {
-        insertText("\u{2028}", replacementRange: selectedRange())
-    }
-
-    override func paste(_ sender: Any?) {
-        guard let plain = NSPasteboard.general.string(forType: .string) else { pasteAsPlainText(sender); return }
-        insertText(plain.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n"),
-                   replacementRange: selectedRange())
     }
 }

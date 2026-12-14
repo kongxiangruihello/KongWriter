@@ -182,6 +182,23 @@ enum PageComposer {
                    text.attribute(.wordPreviewKeepLines, at: last.location, effectiveRange: nil) as? Bool == true {
                     boundary = last.location
                 }
+                if boundary == stop, NSMaxRange(last) > stop,
+                   text.attribute(.wordWidowControl, at: last.location, effectiveRange: nil) as? Bool == true,
+                   let lines = CTFrameGetLines(layout) as? [CTLine], let final = lines.last {
+                    let lineStart = CTLineGetStringRange(final).location
+                    if lineStart == last.location, last.location > start {
+                        boundary = last.location
+                    } else if lineStart > start && lineStart > last.location,
+                              min(limit, NSMaxRange(last)) > stop {
+                        let remaining = frame(framesetter, start: stop,
+                            length: min(limit, NSMaxRange(last)) - stop, rect: rect)
+                        let tail = CTFrameGetVisibleStringRange(remaining)
+                        if CFArrayGetCount(CTFrameGetLines(remaining)) == 1, stop + tail.length >= NSMaxRange(last) {
+                            let prior = lines.dropLast().last.map { CTLineGetStringRange($0).location }
+                            boundary = prior == last.location && last.location > start ? last.location : lineStart
+                        }
+                    }
+                }
                 while boundary > start {
                     let previous = plain.paragraphRange(for: NSRange(location: boundary - 1, length: 0))
                     guard previous.location > start, NSMaxRange(previous) == boundary,
