@@ -240,11 +240,17 @@ struct KongWriterLauncher {
               try DraftDocument.decode(WriterChapter.emptyRTF).length == 0 else {
             throw CocoaError(.fileReadCorruptFile)
         }
+        NSLog("Checking transferSmokeTest()")
         try transferSmokeTest()
+        NSLog("Checking manuscriptSmokeTest()")
         try manuscriptSmokeTest()
+        NSLog("Checking ReviewVerification.run()")
         try ReviewVerification.run()
+        NSLog("Checking WorkspaceVerification.run()")
         try WorkspaceVerification.run()
+        NSLog("Checking ProductionVerification.run()")
         try ProductionVerification.run()
+        NSLog("Checking SourceVerification.run()")
         try SourceVerification.run()
         let composition = WriterTextView(usingTextLayoutManager: true)
         composition.string = "《論語》"

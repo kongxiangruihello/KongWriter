@@ -19,25 +19,25 @@ enum WorkspaceVerification {
         workspace.toggleFavorite(url)
         for caret in 0..<1000 { workspace.remember(url, chapter: chapter, caret: caret) }
         guard workspace.entry(for: url)?.caret == 999, workspace.entries.first?.caret == 0 else {
-            throw CocoaError(.fileReadCorruptFile)
+            throw WordTransferError.incompatible("工作区验证失败，行号 \(#line)")
         }
         workspace.remember(url, chapter: chapter, caret: 8)
         workspace.edited(url, chapterName: "第二章", historyID: nil)
         workspace.prepareForRelaunch()
         let reopened = WriterWorkspace(defaults: defaults)
         guard let saved = reopened.entry(for: url), saved.favorite, saved.opened != nil,
-              saved.edited != nil, saved.chapterName == "第二章", saved.chapter == chapter, saved.caret == 8 else { throw CocoaError(.fileReadCorruptFile) }
+              saved.edited != nil, saved.chapterName == "第二章", saved.chapter == chapter, saved.caret == 8 else { throw WordTransferError.incompatible("工作区验证失败，行号 \(#line)") }
         reopened.organize([saved.id], group: "书稿")
         reopened.setTags(" 课程，論語、课程, Draft; draft ", for: saved.id)
         let moved = root.appendingPathComponent("移動後.kongwriter")
         try Data().write(to: moved)
         reopened.replaceMissing(saved.id, with: moved)
         guard reopened.entry(for: moved)?.group == "书稿", reopened.entry(for: moved)?.favorite == true else {
-            throw CocoaError(.fileReadCorruptFile)
+            throw WordTransferError.incompatible("工作区验证失败，行号 \(#line)")
         }
         reopened.clearRecent(moved)
         guard reopened.entry(for: moved)?.favorite == true, reopened.entry(for: moved)?.opened == nil else {
-            throw CocoaError(.fileReadCorruptFile)
+            throw WordTransferError.incompatible("工作区验证失败，行号 \(#line)")
         }
         reopened.removeFavorites([moved.standardizedFileURL.resolvingSymlinksInPath()])
         let tagged = WriterWorkspace(defaults: defaults)
@@ -87,7 +87,7 @@ enum WorkspaceVerification {
         """
         guard try CitationImport.read(bib, extension: "bib").first?.citation == "孔子、何晏，《論語集解》，2026",
               try CitationImport.read(ris, extension: "ris").first?.page == "10–18" else {
-            throw CocoaError(.fileReadCorruptFile)
+            throw WordTransferError.incompatible("工作区验证失败，行号 \(#line)")
         }
 
         var manuscript = DraftDocument()
@@ -105,20 +105,25 @@ enum WorkspaceVerification {
         let cache = PageComposer.SectionCache()
         let pdf = try PageComposer.pdf(for: manuscript, cache: cache)
         var modified = manuscript
-        modified.chapters[1].title = "第二章更新"
+        modified.chapters[1].title = "第二章更新 KW2026"
         let cached = try PageComposer.pdf(for: modified, cache: cache)
-        guard cache.reused == 1, let preview = PDFDocument(data: cached),
+        guard cache.reused == 1 else { throw WordTransferError.incompatible("修改一章后复用 \(cache.reused) 章") }
+        guard let preview = PDFDocument(data: cached),
               let fresh = try PDFDocument(data: PageComposer.pdf(for: modified)),
-              preview.pageCount == fresh.pageCount, preview.string == fresh.string,
-              preview.string?.contains("第二章更新") == true else { throw CocoaError(.fileReadCorruptFile) }
-        modified.notes[0].text = "修复后的脚注"
+              preview.pageCount == fresh.pageCount, preview.string == fresh.string else {
+            throw WordTransferError.incompatible("复用后的章节正文与完整重排不一致。")
+        }
+        guard preview.string?.contains("KW2026") == true else {
+            throw WordTransferError.incompatible("未看到新章节标题：\(preview.string?.suffix(140) ?? "")")
+        }
+        modified.notes[0].text = "修复后的脚注 Note2026"
         let changed = try PageComposer.pdf(for: modified, cache: cache)
-        guard cache.reused == 0, PDFDocument(data: changed)?.string?.contains("修复后的脚注") == true else {
-            throw CocoaError(.fileReadCorruptFile)
+        guard cache.reused == 0, PDFDocument(data: changed)?.string?.contains("Note2026") == true else {
+            throw WordTransferError.incompatible("脚注修改后复用 \(cache.reused) 章，\(PDFDocument(data: changed)?.string?.prefix(120) ?? "")")
         }
         modified.margin += 10
         _ = try PageComposer.pdf(for: modified, cache: cache)
-        guard cache.reused == 0 else { throw CocoaError(.fileReadCorruptFile) }
+        guard cache.reused == 0 else { throw WordTransferError.incompatible("页边距修改后仍然复用了旧版面。") }
         guard let rendered = PDFDocument(data: pdf), rendered.pageCount > 2,
               rendered.string?.contains("末段史料") == true else {
             throw WordTransferError.incompatible("跨页脚注未完整渲染。")
