@@ -21,6 +21,27 @@ struct WordPreviewDocument {
         let textArea: CGRect
         let breaks: [WordFlowBreak]
         let bands: [WordColumnBand]
+        let sectionStarts: [Int]
+
+        /// Count shared pages for both continuous sections. The page header
+        /// belongs to the first section with text on that page.
+        func sectionPageCounts(pageStarts: [Int]) -> [Int] {
+            guard sectionStarts.count > 1 else { return Array(repeating: pageStarts.count, count: pageStarts.count) }
+            var owners: [Int] = []
+            var counts = Array(repeating: 0, count: sectionStarts.count)
+            var current = 0
+            for (index, start) in pageStarts.enumerated() {
+                let end = index + 1 < pageStarts.count ? pageStarts[index + 1] : text.length
+                while current + 1 < sectionStarts.count && sectionStarts[current + 1] <= start { current += 1 }
+                owners.append(current)
+                counts[current] += 1
+                while current + 1 < sectionStarts.count && sectionStarts[current + 1] < end {
+                    current += 1
+                    counts[current] += 1
+                }
+            }
+            return owners.map { counts[$0] }
+        }
         let running: [String: Running]
         let specialFirst: Bool
         let evenOdd: Bool
@@ -116,6 +137,7 @@ struct WordPreviewDocument {
             let area = CGRect(x: left, y: bottom, width: width - left - right, height: height - top - bottom)
             let columns = WordColumns(DocxTransfer.wordChildren(properties, named: "cols").first, width: area.width)
             var bands = [WordColumnBand(start: 0, layout: columns)]
+            var sectionStarts = [0]
             let headerDistance = points("header", in: margin, default: 36)
             let footerDistance = points("footer", in: margin, default: 36)
             let specialFirst = enabled("titlePg", in: properties)
@@ -132,7 +154,8 @@ struct WordPreviewDocument {
                 sections.removeLast()
                 let shift = previous.text.length
                 source.insert(previous.text, at: 0)
-                breaks = previous.breaks + breaks.map { WordFlowBreak(offset: $0.offset + shift, column: $0.column) }
+                breaks = previous.breaks + breaks.map { WordFlowBreak(offset: $0.offset + shift, column: $0.column, paragraph: $0.paragraph) }
+                sectionStarts = previous.sectionStarts + [shift]
                 bands = previous.bands
                 if bands.last?.layout != columns {
                     bands.append(WordColumnBand(start: shift, layout: columns))
@@ -147,9 +170,13 @@ struct WordPreviewDocument {
                 first = previous.firstPage
                 title = previous.specialFirst
             }
+            if sectionStarts.count == 1, breaks.first?.offset == 0, breaks.first?.paragraph == true {
+                breaks.removeFirst()
+            }
             sections.append(Section(
                 text: NSAttributedString(attributedString: source), page: page, textArea: area,
-                breaks: breaks, bands: bands, running: running, specialFirst: title, evenOdd: evenOdd,
+                breaks: breaks, bands: bands, sectionStarts: sectionStarts,
+                running: running, specialFirst: title, evenOdd: evenOdd,
                 start: origin, numbering: numbering, rows: rows, images: images,
                 headerDistance: headerDistance, footerDistance: footerDistance, firstPage: first
             ))
@@ -161,7 +188,7 @@ struct WordPreviewDocument {
 
         func appendBreak() {
             if breaks.last?.offset != source.length || breaks.last?.column == true {
-                breaks.append(WordFlowBreak(offset: source.length, column: false))
+                breaks.append(WordFlowBreak(offset: source.length, column: false, paragraph: true))
             }
         }
 
@@ -170,7 +197,7 @@ struct WordPreviewDocument {
             let paragraphProperties = DocxTransfer.wordChildren(paragraph, named: "pPr").first
             let format = formatter.paragraph(paragraphProperties)
             let start = target.length
-            if noteNumber == nil && start > 0 && format.pageBreakBefore { appendBreak() }
+            if noteNumber == nil && format.pageBreakBefore { appendBreak() }
             let runs = (try? paragraph.nodes(forXPath: ".//*[local-name()='r']"))?.compactMap { $0 as? XMLElement } ?? []
             for run in runs where run.uri == DocxTransfer.wordNamespace && Self.isVisible(run, in: paragraph) {
                 let properties = DocxTransfer.wordChildren(run, named: "rPr").first
@@ -198,7 +225,7 @@ struct WordPreviewDocument {
                     case "br" where ["page", "column"].contains(DocxTransfer.attribute("type", of: child) ?? ""):
                         if noteNumber == nil {
                             let column = DocxTransfer.attribute("type", of: child) == "column"
-                            breaks.append(WordFlowBreak(offset: target.length, column: column))
+                            breaks.append(WordFlowBreak(offset: target.length, column: column, paragraph: false))
                         }
                     case "drawing":
                         if noteNumber == nil, let picture = WordPicture(child, load: imagePart) {

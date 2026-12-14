@@ -16,6 +16,62 @@ enum ProductionVerification {
         try verifyLongManuscript()
     }
 
+    static func verifyWordColumns(at url: URL) throws {
+        let bytes = try Data(contentsOf: url)
+        let imported = try DocxTransfer.openOriginal(bytes)
+        guard let original = imported.original, let preview = imported.preview, preview.sections.count == 2,
+              preview.sections[0].bands.map({ $0.layout.widths }) == [[336], [120, 192], [336]],
+              preview.sections[0].sectionStarts.count == 3,
+              preview.sections[0].sectionPageCounts(pageStarts: [0, 1, preview.sections[0].sectionStarts[2]]) == [2, 2, 1],
+              preview.sections[0].bands[1].layout.separator, preview.sections[1].bands[0].layout.widths == [156, 156],
+              let pdf = PDFDocument(data: try PageComposer.pdf(for: preview)) else {
+            throw WordTransferError.incompatible("Incorrect DOCX column geometry")
+        }
+        let pages = (0..<pdf.pageCount).map { (pdf.page(at: $0)?.string ?? "").filter { !$0.isWhitespace } }
+        guard pages.count == 5, pages[0].contains("P1of5S1"), pages[1].isEmpty,
+              pages[2].contains("P7of5S3"), pages[3].contains("P8of5S3"), pages[4].contains("P9of5S3"),
+              pages[3].contains("BeforePageBreak"), !pages.joined().contains("999") else {
+            throw WordTransferError.incompatible("Page counts or break order failed \(pages)")
+        }
+        func bounds(_ label: String, on index: Int) throws -> CGRect {
+            guard let page = pdf.page(at: index), let string = page.string,
+                  let range = string.range(of: label),
+                  let selection = page.selection(for: NSRange(range, in: string)),
+                  pages.joined().components(separatedBy: label).count == 2 else {
+                throw WordTransferError.incompatible("Missing or repeated \(label) on page \(index + 1) \(pages)")
+            }
+            return selection.bounds(for: page)
+        }
+        let title = try bounds("WideTitle", on: 0)
+        let left = try bounds("LeftBlock", on: 0)
+        let right = try bounds("RightBlock", on: 0)
+        let after = try bounds("WideAgain", on: 0)
+        let note = try bounds("ColumnNote", on: 0)
+        let manual = try bounds("ManualLeft", on: 2)
+        let next = try bounds("ManualRight", on: 2)
+        let one = try bounds("AutoOne", on: 4)
+        let eight = try bounds("AutoEight", on: 4)
+        guard title.minY > left.maxY, left.maxX < right.minX, abs(right.minX - left.minX - 144) < 4,
+              after.maxY < right.minY, abs(after.minX - left.minX) < 4, note.maxY < after.minY,
+              abs(next.minX - manual.minX - 180) < 4, abs(eight.minX - one.minX - 180) < 4 else {
+            throw WordTransferError.incompatible("Wrong column positions \([title, left, right, after, note, manual, next, one, eight])")
+        }
+        for label in ["Two", "Three", "Four", "Five", "Six", "Seven"] {
+            _ = try bounds("Auto" + label, on: 4)
+        }
+        let edited = original.text.string.replacingOccurrences(of: "RightBlock", with: "RightRevised")
+        guard try original.encoded() == bytes, try original.updateText(edited),
+              let nextPreview = try DocxTransfer.openOriginal(original.encoded()).preview,
+              nextPreview.sections[0].bands[1].layout.widths == [120, 192],
+              let revised = PDFDocument(data: try PageComposer.pdf(for: nextPreview)),
+              revised.pageCount == 5, revised.page(at: 0)?.string?.contains("RightRevised") == true else {
+            throw WordTransferError.incompatible("Column break changed editable text offsets")
+        }
+        let invalid = try XMLElement(xmlString: "<w:cols xmlns:w=\"\(DocxTransfer.wordNamespace)\" w:num=\"999999999\"/>")
+        guard WordColumns(invalid, width: 336).widths == [336] else { throw WordTransferError.malformed }
+        print("Word columns verified: 5 pages, equal and custom widths, manual and automatic flow, footnote position, page totals, restart and editing.")
+    }
+
     static func verifyWordFlow(at url: URL) throws {
         let bytes = try Data(contentsOf: url)
         let imported = try DocxTransfer.openOriginal(bytes)

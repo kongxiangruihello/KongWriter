@@ -5,7 +5,9 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 export GH_REPO="kongxiangruihello/KongWriter"
 tag="${1:?Usage: bash Tools/publish-personal-update.sh v0.1.0-alpha.5}"
-if [[ "$tag" == v0.3.0 ]]; then
+if [[ "$tag" == v0.3.1 ]]; then
+    build=45
+elif [[ "$tag" == v0.3.0 ]]; then
     build=44
 elif [[ "$tag" == v0.2.3 ]]; then
     build=43
@@ -46,7 +48,11 @@ if gh release view "$tag" >/dev/null 2>&1; then
 fi
 
 if [[ "$build" -ge 41 ]]; then
-    if [[ "$tag" == v0.3.0 ]]; then previous=v0.2.3; else previous="v0.2.$((build - 41))"; fi
+    case "$tag" in
+        v0.3.1) previous=v0.3.0 ;;
+        v0.3.0) previous=v0.2.3 ;;
+        *) previous="v0.2.$((build - 41))" ;;
+    esac
     gh release view "$previous" --json isDraft,isPrerelease,assets | jq -e --arg dmg "KongWriter-$previous-macos-arm64.dmg" '
         .isDraft == false and .isPrerelease == false and
         any(.assets[]; .name == $dmg and .size > 0)'

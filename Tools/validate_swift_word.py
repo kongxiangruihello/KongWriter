@@ -131,6 +131,84 @@ def verify_paragraph_settings(executable, source, directory):
     assert Document(edited).paragraphs[0].alignment == WD_ALIGN_PARAGRAPH.RIGHT
 
 
+def verify_columns(executable, directory):
+    from docx.enum.section import WD_SECTION
+    from docx.enum.text import WD_BREAK
+
+    word = Document()
+    first = word.sections[0]
+    first.page_width, first.page_height = Pt(432), Pt(540)
+    first.left_margin = first.right_margin = first.top_margin = first.bottom_margin = Pt(48)
+    first.footer_distance = Pt(18)
+    footer = first.footer.paragraphs[0]
+    footer.add_run("P")
+    for key, label in [("PAGE", "of"), ("NUMPAGES", "S"), ("SECTIONPAGES", "")]:
+        if key == "NUMPAGES":
+            for kind in ["begin", "separate", "end"]:
+                field = OxmlElement("w:fldChar")
+                field.set(qn("w:fldCharType"), kind)
+                footer.add_run()._r.append(field)
+                if kind == "begin":
+                    for value in (" NUM", "PAGES "):
+                        code = OxmlElement("w:instrText")
+                        code.text = value
+                        footer.add_run()._r.append(code)
+                if kind == "separate":
+                    footer.add_run("999")
+        else:
+            field = OxmlElement("w:fldSimple")
+            field.set(qn("w:instr"), key)
+            footer._p.append(field)
+        footer.add_run(label)
+
+    def columns(section, count, widths=()):
+        node = section._sectPr.find(qn("w:cols"))
+        node.clear()
+        node.set(qn("w:num"), str(count))
+        node.set(qn("w:space"), "480")
+        node.set(qn("w:sep"), "1")
+        if widths:
+            node.set(qn("w:equalWidth"), "0")
+            for width in widths:
+                col = OxmlElement("w:col")
+                col.set(qn("w:w"), str(width * 20))
+                col.set(qn("w:space"), "480")
+                node.append(col)
+
+    word.add_paragraph("WideTitle")
+    columns(word.add_section(WD_SECTION.CONTINUOUS), 2, [120, 192])
+    p = word.add_paragraph("LeftBlock")
+    p.add_run().add_break(WD_BREAK.COLUMN)
+    p.add_run("RightBlock")
+    note = OxmlElement("w:footnoteReference")
+    note.set(qn("w:id"), "5")
+    p.add_run()._r.append(note)
+    xml = b'<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnote w:id="5"><w:p><w:r><w:footnoteRef/><w:t> ColumnNote</w:t></w:r></w:p></w:footnote></w:footnotes>'
+    part = Part(PackURI("/word/footnotes.xml"),
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml", xml, word.part.package)
+    word.part.relate_to(part, RELATIONSHIP_TYPE.FOOTNOTES)
+    columns(word.add_section(WD_SECTION.CONTINUOUS), 1)
+    word.add_paragraph("WideAgain")
+    second = word.add_section(WD_SECTION.ODD_PAGE)
+    columns(second, 2)
+    start = OxmlElement("w:pgNumType")
+    start.set(qn("w:start"), "7")
+    second._sectPr.append(start)
+    p = word.add_paragraph("ManualLeft")
+    p.add_run().add_break(WD_BREAK.COLUMN)
+    p.add_run("ManualRight")
+    p.add_run().add_break(WD_BREAK.COLUMN)
+    p.add_run("BeforePageBreak")
+    word.add_paragraph("AutoOne").paragraph_format.page_break_before = True
+    for label in ["Two", "Three", "Four", "Five", "Six", "Seven", "Eight"]:
+        word.add_paragraph("Auto" + label)
+    source = directory / "论文分栏与页数.docx"
+    word.save(source)
+    before = sha256(source.read_bytes()).digest()
+    subprocess.run([executable, "--verify-word-columns", source], check=True)
+    assert sha256(source.read_bytes()).digest() == before
+
+
 def verify_page_flow(executable, directory):
     from docx.enum.section import WD_SECTION
     from docx.enum.text import WD_BREAK
@@ -344,6 +422,7 @@ def main(executable):
         assert any("表格" in issue for issue in json.loads(report))
         verify_word_preview(executable, directory)
         verify_page_flow(executable, directory)
+        verify_columns(executable, directory)
         empty = Document()
         empty.add_paragraph()
         path = directory / "empty-paragraph.docx"

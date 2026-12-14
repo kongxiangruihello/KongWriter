@@ -193,7 +193,14 @@ enum PageComposer {
     static func pdf(for preview: WordPreviewDocument) throws -> Data {
         // Finish the body and footnotes once. Page-count fields can only be resolved
         // after every section and any parity padding have been paginated.
-        var parts: [(WordPreviewDocument.Section, CGPDFDocument, Int, Bool)] = []
+        struct Part {
+            let section: WordPreviewDocument.Section
+            let pdf: CGPDFDocument
+            let start: Int
+            let padding: Bool
+            let counts: [Int]
+        }
+        var parts: [Part] = []
         var total = 0
         var firstPage = 1
         for section in preview.sections {
@@ -204,10 +211,12 @@ enum PageComposer {
             let rendered = try render(section.text, notes: [], margin: 0, firstPage: firstPage,
                                       wordSection: section, wordNotes: preview.notes)
             guard let provider = CGDataProvider(data: rendered.data as CFData),
-                  let part = CGPDFDocument(provider), part.numberOfPages > 0 else {
+                  let part = CGPDFDocument(provider), part.numberOfPages > 0,
+                  part.numberOfPages == rendered.starts.count else {
                 throw CocoaError(.fileReadCorruptFile)
             }
-            parts.append((section, part, firstPage, padding))
+            parts.append(Part(section: section, pdf: part, start: firstPage, padding: padding,
+                              counts: section.sectionPageCounts(pageStarts: rendered.starts)))
             firstPage += part.numberOfPages
             total += part.numberOfPages
         }
@@ -216,12 +225,14 @@ enum PageComposer {
         guard let consumer = CGDataConsumer(data: data), let context = CGContext(consumer: consumer, mediaBox: nil, nil) else {
             throw CocoaError(.fileWriteUnknown)
         }
-        for (wordSection, part, start, padding) in parts {
+        for group in parts {
+            let wordSection = group.section
+            let part = group.pdf
             var page = wordSection.page
             let textArea = wordSection.textArea
             let media = Data(bytes: &page, count: MemoryLayout<CGRect>.size)
             let info = [kCGPDFContextMediaBox as String: media] as CFDictionary
-            if padding {
+            if group.padding {
                 context.beginPDFPage(info)
                 context.endPDFPage()
             }
@@ -231,7 +242,7 @@ enum PageComposer {
                 context.saveGState()
                 context.drawPDFPage(source)
                 context.restoreGState()
-                let pageNumber = start + index - 1
+                let pageNumber = group.start + index - 1
                 let variant = wordSection.specialFirst && index == 1 ? "first" :
                     wordSection.evenOdd && pageNumber.isMultiple(of: 2) ? "even" : "default"
                 var number = String(pageNumber)
@@ -246,7 +257,7 @@ enum PageComposer {
                     let label = item.label
                         .replacingOccurrences(of: WordPreviewDocument.pageToken, with: number)
                         .replacingOccurrences(of: WordPreviewDocument.totalToken, with: String(total))
-                        .replacingOccurrences(of: WordPreviewDocument.sectionToken, with: String(part.numberOfPages))
+                        .replacingOccurrences(of: WordPreviewDocument.sectionToken, with: String(group.counts[index - 1]))
                     let y = kind == "header" ? page.maxY - wordSection.headerDistance - item.font.ascender :
                         wordSection.footerDistance - item.font.descender
                     drawRunningText(label, in: context, center: textArea.midX, y: y, width: textArea.width,

@@ -3,6 +3,7 @@ import AppKit
 struct WordFlowBreak {
     let offset: Int
     let column: Bool
+    let paragraph: Bool
 }
 
 struct WordColumnBand {
