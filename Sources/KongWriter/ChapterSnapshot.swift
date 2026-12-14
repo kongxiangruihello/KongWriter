@@ -3,6 +3,8 @@ import AppKit
 /// Immutable editor snapshot. The lock protects the shared encoded representation.
 /// The wire format remains the original single Data value, including old JSON archives.
 final class ChapterSnapshot: Codable, Equatable, @unchecked Sendable {
+    // Identity of this immutable revision. Never persisted in the RTF archive.
+    let revision = UUID()
     private let text: NSAttributedString?
     private let lock = NSLock()
     private var data: Data?
@@ -27,6 +29,11 @@ final class ChapterSnapshot: Codable, Equatable, @unchecked Sendable {
         let encoded = try DraftDocument.encode(text)
         data = encoded
         return encoded
+    }
+
+    func searchText() throws -> String {
+        if let text { return text.string }
+        return try DraftDocument.decode(bytes()).string
     }
 
     @MainActor func attributedText() throws -> NSAttributedString {

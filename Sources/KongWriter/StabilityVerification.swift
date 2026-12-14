@@ -5,6 +5,23 @@ import UniformTypeIdentifiers
 enum StabilityVerification {
     static func journal(in directory: URL) async throws {
         RecoveryCheckpoint.useTestDirectory(directory)
+        let worker = ManuscriptSearch()
+        var book = DraftDocument()
+        book.chapters = [WriterChapter(), WriterChapter()]
+        try book.chapters[0].update(from: NSAttributedString(string: "𠮷孔子孔子"))
+        try book.chapters[1].update(from: NSAttributedString(string: String(repeating: "孔子", count: 20_000)))
+        book = try DraftDocument.readNative(book.verifiedBytes())
+        let result = try await worker.run("孔子", in: book, only: nil)
+        guard result.hits.count == 20_002, result.groups.count == 2,
+              result.next(chapter: 0, offset: 3)?.range.location == 4,
+              result.next(chapter: 1, offset: 40_000)?.range.location == 2,
+              result.matches("孔子", in: book, only: nil), !result.matches("孔子", in: book, only: 0)
+        else { throw CocoaError(.fileReadCorruptFile) }
+        book.chapters.swapAt(0, 1)
+        let limited = try await worker.run("孔子", in: book, only: 1)
+        guard limited.hits.count == 2, !result.matches("孔子", in: book, only: nil) else { throw CocoaError(.fileReadCorruptFile) }
+        try book.chapters[1].update(from: NSAttributedString(string: "孟子"))
+        guard !limited.matches("孔子", in: book, only: 1) else { throw CocoaError(.fileReadCorruptFile) }
         var draft = DraftDocument()
         guard let id = draft.manuscriptID else { throw CocoaError(.fileReadCorruptFile) }
         try draft.chapters[0].update(from: NSAttributedString(string: String(repeating: "古籍", count: 2000)))
@@ -50,6 +67,13 @@ enum StabilityVerification {
             metrics.commit(sample as NSString)
         }
         guard metrics.count == WritingMetrics.measure(sample) else { throw invalid }
+        let proposal = WordTextReplacement(range: NSRange(location: 2, length: 1), value: "甲")
+        for (before, after) in [("𠮷子曰", "𠮷甲曰"), ("𠮷子曰", "𠮷孔子曰"), ("經學", "經"),
+                                ("e\u{301}篇", "é篇"), ("一👩‍💻二", "一𠮷二"), ("", "𠮷")] {
+            guard let change = WordTextReplacement.resolve(from: before, to: after, proposed: proposal),
+                  (before as NSString).replacingCharacters(in: change.range, with: change.value).utf8.elementsEqual(after.utf8)
+            else { throw WordTransferError.incompatible("文字变更范围验证失败。") }
+        }
         let word = try KongWriterWordDocument.open(url)
         defer { word.close() }
         try word.editText("甲乙")
@@ -68,15 +92,32 @@ enum StabilityVerification {
               saved.original?.footnotes.count == 2 else { throw invalid }
 
         var draft = DraftDocument()
-        let full = String(repeating: "学而时习之不亦说乎也", count: 50_000)
+        let full = String(repeating: "学而时习之不亦说乎也", count: 100_000)
         try draft.chapters[0].update(from: NSAttributedString(string: full))
         let reopened = try DraftDocument.readNative(draft.verifiedBytes())
         guard try reopened.chapters[0].attributedText().string == full else { throw invalid }
+        guard full.utf16.count == 1_000_000 else { throw invalid }
+        let storage = NSTextStorage(string: full)
+        metrics.reset(full)
+        var times: [Double] = []
+        for step in 0..<120 {
+            try autoreleasepool {
+                let start = ProcessInfo.processInfo.systemUptime
+                let at = NSRange(location: (step * 7853) % storage.length, length: 0)
+                metrics.prepare(storage.string as NSString, range: at, replacement: "𠮷")
+                storage.replaceCharacters(in: at, with: "𠮷")
+                metrics.commit(storage.string as NSString)
+                try draft.chapters[0].update(from: storage)
+                times.append(1000 * (ProcessInfo.processInfo.systemUptime - start))
+            }
+        }
+        guard metrics.count == 1_000_120, try draft.chapters[0].attributedText().string == storage.string else { throw invalid }
+        print("Million-character storage edit + count + snapshot P95 (120 edits, ms): \(times.sorted()[113])")
         var offsets = WordSpanIndex(count: 10_000)
         for n in 0..<1000 { offsets.shift(after: n, by: 1) }
         guard offsets.offset(0) == 0, offsets.offset(50) == 50, offsets.offset(9999) == 1000 else { throw invalid }
         try exerciseWord(in: url.deletingLastPathComponent())
-        print("500000-character manuscript, incremental counts, stale rollback, journal replay, paragraph split/merge and two citations passed.")
+        print("1000000-character manuscript, incremental counts, stale rollback, journal replay, paragraph split/merge and two citations passed.")
     }
 
     private static func exerciseWord(in directory: URL) throws {
@@ -85,7 +126,7 @@ enum StabilityVerification {
         let scratch = directory.appendingPathComponent("long-notes.docx")
         var notes: [WriterNote] = []
         let body = NSMutableAttributedString(string: "")
-        for i in 1...3000 {
+        for i in 1...10000 {
             let note = WriterNote(number: i, text: "史料出处第\(i)页")
             notes.append(note)
             body.append(NSAttributedString(string: "参见"))
@@ -94,12 +135,12 @@ enum StabilityVerification {
         }
         try DocxTransfer.write(body, notes: notes, to: scratch)
         guard let imported = try DocxTransfer.openOriginal(Data(contentsOf: scratch)).original,
-              imported.footnotes.count == 3000, imported.footnotes[3000] == notes.last?.text else { throw invalid }
+              imported.footnotes.count == 10000, imported.footnotes[10000] == notes.last?.text else { throw invalid }
         var word = try DocxTransfer.openOriginal(DocxTransfer.blankDocument()).original
         guard let first = word else { throw invalid }
         try first.updateText("论语𠮷")
         let selection = NSRange(location: 0, length: 2)
-        for i in 0..<1000 {
+        for i in 0..<10_000 {
             word = try autoreleasepool {
                 guard let active = word else { throw invalid }
                 let updated = try active.applying(.bold(i.isMultiple(of: 2)), to: selection)
@@ -113,6 +154,6 @@ enum StabilityVerification {
                 return reopened
             }
         }
-        print("3000 DOCX notes, 1000 formatting operations and 100 file round trips passed in \(Date().timeIntervalSince(started)) s.")
+        print("10000 DOCX notes, 10000 formatting operations and 1000 file round trips passed in \(Date().timeIntervalSince(started)) s.")
     }
 }

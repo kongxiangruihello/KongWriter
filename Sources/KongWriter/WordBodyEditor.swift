@@ -39,12 +39,26 @@ struct WordBodyEditor: NSViewRepresentable {
         view.isEditable = editing
         context.coordinator.load(view, content: content)
         let binding = $editorView
-        Task { @MainActor in
-            guard view.isEditable else { return }
+        Task { @MainActor [weak view] in
+            guard let view, view.isEditable, view.delegate != nil else { return }
             binding.wrappedValue = view
             view.window?.makeFirstResponder(view)
         }
         return scroll
+    }
+
+    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+        guard let view = scroll.documentView as? WordBodyTextView else { return }
+        view.detachFromEditor()
+        view.followFootnote = nil
+        scroll.documentView = nil
+        let binding = coordinator.editor.editorView
+        let connection = coordinator.editor.$editorView
+        if binding === view {
+            Task { @MainActor [weak view] in
+                if connection.wrappedValue === view { connection.wrappedValue = nil }
+            }
+        }
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
@@ -138,6 +152,14 @@ struct WordBodyEditor: NSViewRepresentable {
 
 @MainActor
 class WordDropTextView: NSTextView {
+    func detachFromEditor() {
+        delegate = nil
+        unregisterDraggedTypes()
+        breakUndoCoalescing()
+        undoManager?.removeAllActions(withTarget: self)
+        if window?.firstResponder === self { window?.makeFirstResponder(nil) }
+    }
+
     private func wordURLs(_ sender: any NSDraggingInfo) -> [URL] {
         let items = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
         return (items as? [URL] ?? []).filter(KongWriterWordDocument.accepts)

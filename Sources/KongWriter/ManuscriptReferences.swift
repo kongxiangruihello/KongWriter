@@ -80,6 +80,7 @@ enum ManuscriptReferences {
     }
 
     static func refresh(_ draft: DraftDocument) throws -> DraftDocument {
+        guard draft.chapters.contains(where: { $0.containsCrossReferences == true }) else { return draft }
         var result = draft
         let labels = Dictionary(try targets(in: draft).map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
         for index in draft.chapters.indices where draft.chapters[index].containsCrossReferences == true {

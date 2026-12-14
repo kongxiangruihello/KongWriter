@@ -26,6 +26,40 @@ struct WordEditableSpan {
 struct WordTextReplacement {
     let range: NSRange
     let value: String
+
+    // Validate the exact UTF-8 slices instead of allocating a second manuscript
+    // with replacingCharacters. IME commits can differ from the proposed edit.
+    static func resolve(from old: String, to new: String, proposed: Self?) -> Self? {
+        guard !old.utf8.elementsEqual(new.utf8) else { return nil }
+        if let proposed, proposed.range.location >= 0, proposed.range.length >= 0,
+           proposed.range.location <= old.utf16.count,
+           proposed.range.length <= old.utf16.count - proposed.range.location,
+           let range = Range(proposed.range, in: old) {
+            let prefix = old[..<range.lowerBound].utf8
+            let suffix = old[range.upperBound...].utf8
+            let insertion = proposed.value.utf8
+            let result = new.utf8
+            if prefix.count + insertion.count + suffix.count == result.count,
+               result.prefix(prefix.count).elementsEqual(prefix),
+               result.suffix(suffix.count).elementsEqual(suffix),
+               result.dropFirst(prefix.count).prefix(insertion.count).elementsEqual(insertion) {
+                return proposed
+            }
+        }
+        var a = old.startIndex, b = new.startIndex
+        while a < old.endIndex && b < new.endIndex && old[a].utf8.elementsEqual(new[b].utf8) {
+            old.formIndex(after: &a)
+            new.formIndex(after: &b)
+        }
+        var x = old.endIndex, y = new.endIndex
+        while x > a && y > b {
+            let i = old.index(before: x), j = new.index(before: y)
+            guard old[i].utf8.elementsEqual(new[j].utf8) else { break }
+            x = i
+            y = j
+        }
+        return Self(range: NSRange(a..<x, in: old), value: String(new[b..<y]))
+    }
 }
 
 @MainActor
@@ -104,30 +138,8 @@ final class WordOriginalFile {
 
     @discardableResult
     func updateText(_ next: String, proposed: WordTextReplacement? = nil) throws -> Bool {
-        let current = storage.string
-        guard current != next else { return false }
-        if let proposed, proposed.range.location != NSNotFound, NSMaxRange(proposed.range) <= storage.length,
-           (current as NSString).replacingCharacters(in: proposed.range, with: proposed.value) == next {
-            try replace(proposed.range, with: proposed.value)
-            return true
-        }
-        var oldStart = current.startIndex
-        var newStart = next.startIndex
-        while oldStart < current.endIndex, newStart < next.endIndex, current[oldStart] == next[newStart] {
-            current.formIndex(after: &oldStart)
-            next.formIndex(after: &newStart)
-        }
-        var oldEnd = current.endIndex
-        var newEnd = next.endIndex
-        while oldEnd > oldStart, newEnd > newStart {
-            let oldPrevious = current.index(before: oldEnd)
-            let newPrevious = next.index(before: newEnd)
-            guard current[oldPrevious] == next[newPrevious] else { break }
-            oldEnd = oldPrevious
-            newEnd = newPrevious
-        }
-        let range = NSRange(oldStart..<oldEnd, in: current)
-        try replace(range, with: String(next[newStart..<newEnd]))
+        guard let change = WordTextReplacement.resolve(from: storage.string, to: next, proposed: proposed) else { return false }
+        try replaceValidated(change)
         return true
     }
 

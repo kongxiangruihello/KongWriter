@@ -3,11 +3,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 extension DraftWindow {
-    var headingItems: [(offset: Int, title: String, level: Int)] {
-        guard let text = try? document.chapters[currentIndex].attributedText() else { return [] }
-        return headings(in: text)
-    }
-
     var statistics: String {
         guard let storage = editor?.textStorage else { return "0 字" }
         let range = selection
@@ -18,25 +13,35 @@ extension DraftWindow {
     }
 
     var replacementSummary: String {
-        let groups = Dictionary(grouping: searchHits, by: \.chapter)
-        return groups.keys.sorted().compactMap { index in
+        (searchResult?.groups ?? []).compactMap { group in
+            let index = group.first.chapter
             guard document.chapters.indices.contains(index) else { return nil }
-            return "\(document.chapters[index].title)：\(groups[index]?.count ?? 0) 处"
+            return "\(document.chapters[index].title)：\(group.count) 处"
         }.joined(separator: "\n")
     }
 
+    private var scope: Int? { searchWholeManuscript ? nil : currentIndex }
+
     func scheduleSearch() {
         searchRefresh?.cancel()
-        if query.isEmpty { searchHits = []; return }
+        searchResult = nil
+        guard showSearch, !query.isEmpty else { searching = false; return }
+        searching = true
         searchRefresh = Task { @MainActor in
-            do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
-            guard editor?.hasMarkedText() != true else { return }
-            refreshSearch()
+            do {
+                try await Task.sleep(for: .milliseconds(220))
+                while editor?.hasMarkedText() == true { try await Task.sleep(for: .milliseconds(120)) }
+                let result = try await searchWorker.run(query, in: document, only: scope)
+                try Task.checkCancellation()
+                searching = false
+                guard showSearch, result.matches(query, in: document, only: scope) else { return }
+                searchResult = result
+            } catch is CancellationError {} catch {
+                guard !Task.isCancelled else { return }
+                searching = false
+                report(error)
+            }
         }
-    }
-
-    func refreshSearch() {
-        searchHits = ManuscriptSearch.find(query, in: document, only: searchWholeManuscript ? nil : currentIndex)
     }
 
     func headings(in text: NSAttributedString) -> [(offset: Int, title: String, level: Int)] {
@@ -66,28 +71,31 @@ extension DraftWindow {
     }
 
     func nextMatch() {
-        if let hit = searchHits.first(where: { $0.chapter > currentIndex ||
-            ($0.chapter == currentIndex && $0.range.location >= NSMaxRange(selection)) }) ?? searchHits.first {
-            navigate(hit)
-        }
+        guard let result = searchResult, result.matches(query, in: document, only: scope),
+              let hit = result.next(chapter: currentIndex, offset: NSMaxRange(selection)) else { return }
+        navigate(hit)
     }
 
     func replaceMatch() {
         guard imported?.readOnly != true, let editor, !editor.hasMarkedText() else { return }
         let range = editor.selectedRange()
-        guard searchHits.contains(where: { $0.chapter == currentIndex && $0.range == range }) else { nextMatch(); return }
+        guard let result = searchResult, result.matches(query, in: document, only: scope),
+              let hit = result.next(chapter: currentIndex, offset: range.location),
+              hit.chapter == currentIndex, hit.range == range,
+              NSMaxRange(range) <= (editor.string as NSString).length,
+              (editor.string as NSString).range(of: query, options: .caseInsensitive, range: range) == range
+        else { nextMatch(); return }
         editor.insertText(replacement, replacementRange: range)
     }
 
     func replaceAll() {
         guard imported?.readOnly != true, editor?.hasMarkedText() != true else { return }
         do {
-            let verified = ManuscriptSearch.find(query, in: document, only: searchWholeManuscript ? nil : currentIndex)
-            guard verified == searchHits else {
-                searchHits = verified
+            guard let result = searchResult, result.matches(query, in: document, only: scope) else {
+                scheduleSearch()
                 throw WordTransferError.incompatible("文稿内容已变动，请重新确认替换范围。")
             }
-            let revised = try ManuscriptSearch.replacing(verified, with: replacement, in: document)
+            let revised = try ManuscriptSearch.replacing(result.hits, with: replacement, in: document)
             performDocumentEdit(revised, name: "全部替换")
         } catch { report(error) }
     }

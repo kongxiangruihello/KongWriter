@@ -7,12 +7,71 @@ import SwiftUI
 enum PageComposer {
     private static let paper = CGRect(x: 0, y: 0, width: 595.28, height: 841.89)
 
-    static func pdf(for source: DraftDocument) throws -> Data {
+    /// Rendering depends on the starting folio as well as the text. Share only
+    /// finished section PDFs within one window, never mutable TextKit objects.
+    @MainActor
+    final class SectionCache {
+        fileprivate struct Key: Equatable {
+            let revision: UUID
+            let title: String
+            let styles: [StyleSpan]
+            let layout: WriterPageLayout
+            let firstPage: Int
+            let margin: CGFloat
+        }
+        fileprivate struct Section {
+            let key: Key
+            let pdf: Rendered
+            let headings: [(title: String, level: Int, page: Int)]
+        }
+        private var items: [UUID: Section] = [:]
+        private var size = 0
+        private var notes: [WriterNote] = []
+        private var numbers: [UUID: Int] = [:]
+        private var restart = false
+        private(set) var reused = 0
+
+        fileprivate func prepare(_ document: DraftDocument, numbers: [UUID: Int], restart: Bool) {
+            reused = 0
+            if notes != document.notes || self.numbers != numbers || self.restart != restart {
+                clear()
+                notes = document.notes
+                self.numbers = numbers
+                self.restart = restart
+            }
+            let live = Set(document.chapters.map(\.id))
+            for id in Array(items.keys) where !live.contains(id) { remove(id) }
+        }
+        fileprivate func lookup(_ id: UUID, key: Key) -> Section? {
+            guard let item = items[id], item.key == key else { return nil }
+            reused += 1
+            return item
+        }
+        private func remove(_ id: UUID) {
+            if let old = items.removeValue(forKey: id) { size -= old.pdf.data.count }
+        }
+        fileprivate func store(_ section: Section, for id: UUID) {
+            remove(id)
+            let cost = section.pdf.data.count
+            guard items.count < 64, cost <= 16 * 1024 * 1024 - size else { return }
+            items[id] = section
+            size += cost
+        }
+        func clear() {
+            items.removeAll()
+            size = 0
+            notes = []
+            numbers = [:]
+        }
+    }
+
+    static func pdf(for source: DraftDocument, cache: SectionCache? = nil) throws -> Data {
         var document = source
         if document.includeContentsInPDF == true, document.chapters.contains(where: { $0.isGeneratedContents != true }) {
             document.chapters.removeAll { $0.isGeneratedContents == true }
         }
-        let numbers = FootnoteAnchors.numbers(for: document)
+        let restartNotes = document.restartFootnotesByChapter == true
+        let numbers = restartNotes ? [:] : FootnoteAnchors.numbers(for: document)
         func notes(numbered numbers: [UUID: Int]) -> [WriterNote] {
             document.notes.compactMap { note in
                 guard let number = numbers[note.id] else { return nil }
@@ -21,10 +80,10 @@ enum PageComposer {
                 return entry
             }
         }
-        let restartNotes = document.restartFootnotesByChapter == true
         let supportsSections = restartNotes || document.chapters.contains { $0.restartPageNumber != nil || $0.pageLayout != nil }
         let includeContents = document.includeContentsInPDF ?? false
         if !supportsSections && !includeContents {
+            cache?.clear()
             return try render(FootnoteAnchors.printable(document.compiledText(), numbers: numbers), notes: notes(numbered: numbers), margin: CGFloat(document.margin), firstPage: 1, pageLayout: document.pageLayout ?? .init()).data
         }
 
@@ -43,29 +102,51 @@ enum PageComposer {
         var chapters: [Rendered] = []
         // On explicit section breaks, page numbering may restart. PDF outline destinations remain physical.
         var nextPage = 1
+        var physicalPage = 0
+        cache?.prepare(document, numbers: numbers, restart: restartNotes)
+        let continuousNotes = restartNotes ? [] : notes(numbered: numbers)
         for chapter in document.chapters {
-            let title = chapter.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            let text = NSMutableAttributedString(string: title + "\n", attributes: WriterParagraphStyle.heading1.attributes())
-            let contents = try chapter.attributedText()
-            let chapterNumbers = restartNotes ? FootnoteAnchors.numbers(in: contents) : numbers
-            text.append(FootnoteAnchors.printable(contents, numbers: chapterNumbers))
             let startPage = chapter.restartPageNumber ?? nextPage
             let layout = chapter.pageLayout ?? document.pageLayout ?? .init()
-            let rendered = try render(text, notes: notes(numbered: chapterNumbers), margin: margin, firstPage: startPage, pageLayout: layout)
-            let value = text.string as NSString
-            var location = 0
-            while location < text.length {
-                let range = value.paragraphRange(for: NSRange(location: location, length: 0))
-                let level = DocxTransfer.semanticStyle(in: text, at: location).headingLevel
-                if level > 0 {
-                    let heading = value.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
-                    let localPage = rendered.starts.lastIndex(where: { $0 <= location }) ?? 0
-                    if !heading.isEmpty { folios.append((heading, level, chapters.reduce(0) { $0 + $1.starts.count } + localPage, layout.numbering.label(startPage + localPage))) }
+            let key = SectionCache.Key(revision: chapter.rtf.revision, title: chapter.title,
+                                       styles: chapter.styles, layout: layout, firstPage: startPage, margin: margin)
+            let section: SectionCache.Section
+            if let hit = cache?.lookup(chapter.id, key: key) {
+                section = hit
+            } else {
+                section = try autoreleasepool {
+                    let title = chapter.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let text = NSMutableAttributedString(string: title + "\n", attributes: WriterParagraphStyle.heading1.attributes())
+                    let contents = try chapter.attributedText()
+                    let chapterNumbers = restartNotes ? FootnoteAnchors.numbers(in: contents) : numbers
+                    text.append(FootnoteAnchors.printable(contents, numbers: chapterNumbers))
+                    let annotation = restartNotes ? notes(numbered: chapterNumbers) : continuousNotes
+                    let rendered = try render(text, notes: annotation, margin: margin, firstPage: startPage, pageLayout: layout)
+                    let value = text.string as NSString
+                    var location = 0, pageIndex = 0
+                    var headings: [(String, Int, Int)] = []
+                    while location < text.length {
+                        let range = value.paragraphRange(for: NSRange(location: location, length: 0))
+                        let level = DocxTransfer.semanticStyle(in: text, at: location).headingLevel
+                        if level > 0 {
+                            let heading = value.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
+                            while pageIndex + 1 < rendered.starts.count && rendered.starts[pageIndex + 1] <= location {
+                                pageIndex += 1
+                            }
+                            if !heading.isEmpty { headings.append((heading, level, pageIndex)) }
+                        }
+                        location = NSMaxRange(range)
+                    }
+                    return SectionCache.Section(key: key, pdf: rendered, headings: headings)
                 }
-                location = NSMaxRange(range)
+                cache?.store(section, for: chapter.id)
             }
-            chapters.append(rendered)
-            nextPage = startPage + rendered.starts.count
+            for h in section.headings {
+                folios.append((h.title, h.level, physicalPage + h.page, layout.numbering.label(startPage + h.page)))
+            }
+            chapters.append(section.pdf)
+            physicalPage += section.pdf.starts.count
+            nextPage = startPage + section.pdf.starts.count
         }
 
         var contentsPageCount = 0
@@ -76,8 +157,10 @@ enum PageComposer {
             }
             var body = "目录\n\n"
             var offsets: [Int: Int] = [:]
+            var length = body.utf16.count
             for (index, line) in lines.enumerated() {
-                offsets[body.utf16.count] = index
+                offsets[length] = index
+                length += line.utf16.count + 1
                 body += line + "\n"
             }
             let contents = NSAttributedString(string: body, attributes: WriterParagraphStyle.body.attributes())
@@ -127,13 +210,13 @@ enum PageComposer {
         return data
     }
 
-    private struct ContentsLink {
+    fileprivate struct ContentsLink {
         let page: Int
         let folio: Int
         let rect: CGRect
     }
 
-    private struct Rendered {
+    fileprivate struct Rendered {
         let data: Data
         let starts: [Int]
         let links: [ContentsLink]
