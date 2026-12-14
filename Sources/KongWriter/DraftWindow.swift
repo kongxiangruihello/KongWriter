@@ -16,6 +16,8 @@ struct DraftWindow: View {
     @State private var reviewTarget: ReviewThread.Target?
     @State private var reviewParagraphRange: NSRange?
     @State private var pendingNoteReview: UUID?
+    @State private var recoveryOwner = UUID()
+    @State private var recoveryActive = false
     @State private var recoveryEntries: [RecoveryCheckpoint.Entry] = []
     @State private var recoverySheet = false
     @State private var recoveryPreview: DraftDocument?
@@ -95,6 +97,9 @@ struct DraftWindow: View {
         editorDialogs
             .onAppear(perform: prepareDocumentWindow)
             .onDisappear(perform: closeDocumentWindow)
+            .onReceive(NotificationCenter.default.publisher(for: .writerRecoveryFailed)) {
+                if let error = $0.object as? String { failure = "自动恢复写入失败。" + error }
+            }
             .onChange(of: fileURL) { trackDocument(fileURL) }
             .onChange(of: editor) { restoreWorkspacePosition() }
             .onChange(of: query) { scheduleSearch() }
@@ -174,7 +179,8 @@ struct DraftWindow: View {
         trackDocument(fileURL)
         do {
             try FootnoteAnchors.migrate(&document)
-            if document.manuscriptID == nil { document.manuscriptID = UUID() }
+            let id = RecoverySession.claim(document.manuscriptID ?? UUID(), owner: recoveryOwner, url: fileURL)
+            if id != document.manuscriptID { document.manuscriptID = id }
             if fileURL != nil { captureDailySnapshot() }
         } catch { report(error) }
     }
@@ -186,7 +192,11 @@ struct DraftWindow: View {
         trackedURL = nil
         referenceRefresh?.cancel()
         searchRefresh?.cancel()
-        if let id = document.manuscriptID { try? RecoveryCheckpoint.flush(id) }
+        if let id = document.manuscriptID {
+            do { try RecoveryCheckpoint.flush(id); RecoverySession.end(id) }
+            catch { RecoveryCheckpoint.notify(error) }
+            RecoverySession.release(id, owner: recoveryOwner)
+        }
     }
 
     private func chapterDidChange() {
@@ -203,7 +213,7 @@ struct DraftWindow: View {
         guard let id = draft.manuscriptID else { return }
         let name = fileURL?.deletingPathExtension().lastPathComponent ?? draft.chapters[0].title
         Task {
-            do { try await WritingHistory.shared.record(id: id, name: name, suffix: "kongwriter", bytes: JSONEncoder().encode(draft)) }
+            do { try await WritingHistory.shared.record(id: id, name: name, suffix: "kongwriter", bytes: try await Task.detached(priority: .utility) { try draft.verifiedBytes() }.value) }
             catch { report(error) }
         }
     }
@@ -211,6 +221,10 @@ struct DraftWindow: View {
     private func documentDidChange() {
         scheduleSearch()
         let name = fileURL?.deletingPathExtension().lastPathComponent ?? importedName ?? document.chapters[0].title
+        if !recoveryActive, let id = document.manuscriptID {
+            RecoverySession.begin(id)
+            recoveryActive = true
+        }
         RecoveryCheckpoint.schedule(document, name: name)
         if fileURL != nil { captureDailySnapshot() }
         scheduleReferenceRefresh()
@@ -1387,7 +1401,7 @@ struct DraftWindow: View {
     }
 
     private func saveVersionCopy(_ copy: DraftDocument, name: String) throws {
-        let data = try JSONEncoder().encode(copy)
+        let data = try copy.verifiedBytes()
         let safeName = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
         try export(type: .kongWriter, name: String(safeName.prefix(100)) + ".kongwriter") {
             try DocxTransfer.writeExclusive(data, to: $0)
@@ -1628,7 +1642,7 @@ struct DraftWindow: View {
         do {
             try FootnoteAnchors.migrate(&copy)
             copy.manuscriptID = UUID()
-            let data = try JSONEncoder().encode(copy)
+            let data = try copy.verifiedBytes()
             try export(type: .kongWriter, name: "检查点-恢复副本.kongwriter") {
                 try DocxTransfer.writeExclusive(data, to: $0)
             }

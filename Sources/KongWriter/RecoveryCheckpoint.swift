@@ -9,7 +9,7 @@ enum RecoveryCheckpoint {
         let chapterCount: Int
     }
 
-    private struct Record: Codable {
+    private struct Record: Codable, Sendable {
         let id: UUID
         let name: String
         let recordedAt: Date
@@ -18,6 +18,9 @@ enum RecoveryCheckpoint {
 
     private static var timers: [UUID: Task<Void, Never>] = [:]
     private static var pending: [UUID: Record] = [:]
+    private static var deadlines: [UUID: Task<Void, Never>] = [:]
+    private static var journals: [UUID: Task<Void, Never>] = [:]
+    private static var revisions: [UUID: UUID] = [:]
     private static var testDirectory: URL?
 
     static func useTestDirectory(_ directory: URL) {
@@ -28,22 +31,85 @@ enum RecoveryCheckpoint {
     static func schedule(_ document: DraftDocument, name: String) {
         guard let id = document.manuscriptID else { return }
         pending[id] = Record(id: id, name: name, recordedAt: Date(), document: document)
+        revisions[id] = UUID()
+        if deadlines[id] == nil {
+            deadlines[id] = Task {
+                do {
+                    try await Task.sleep(for: .seconds(10))
+                    try flush(id)
+                } catch is CancellationError {} catch { notify(error) }
+            }
+        }
+        if journals[id] == nil {
+            journals[id] = Task {
+                do {
+                    while !Task.isCancelled {
+                        try await Task.sleep(for: .seconds(2))
+                        try await persist(id, incremental: true)
+                    }
+                } catch is CancellationError {} catch { journals[id] = nil; notify(error) }
+            }
+        }
         timers[id]?.cancel()
         timers[id] = Task {
             do {
                 try await Task.sleep(for: .milliseconds(600))
-                try flush(id)
+                try await persist(id, incremental: false)
             } catch is CancellationError {}
-            catch { NSLog("KongWriter recovery: %@", error.localizedDescription) }
+            catch { notify(error) }
         }
     }
 
-    static func flush(_ id: UUID) throws {
-        timers[id] = nil
-        guard let record = pending[id] else { return }
-        let destination = try directory().appendingPathComponent("\(id.uuidString).json")
-        try JSONEncoder().encode(record).write(to: destination, options: .atomic)
+    static func notify(_ error: Error) {
+        NotificationCenter.default.post(name: .writerRecoveryFailed, object: error.localizedDescription)
+        NSLog("KongWriter recovery: %@", error.localizedDescription)
+    }
+
+    private nonisolated static func encode(_ record: Record) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let bytes = try WriterLimits.checked(encoder.encode(record))
+        _ = try JSONDecoder().decode(Record.self, from: bytes)
+        return bytes
+    }
+
+    private static func persist(_ id: UUID, incremental: Bool) async throws {
+        guard let record = pending[id], let generation = revisions[id] else { return }
+        let file = try directory().appendingPathComponent(id.uuidString + ".json")
+        let journal = file.deletingPathExtension().appendingPathExtension("delta")
+        let payload = try await Task.detached(priority: .utility) { () throws -> (Data, Bool) in
+            let bytes = try encode(record)
+            if incremental, let base = try? ManuscriptVersions.read(file, limit: WriterLimits.document) {
+                let delta = try PropertyListEncoder().encode(RecoveryJournal(old: base, new: bytes))
+                if delta.count < bytes.count { return (delta, true) }
+            }
+            return (bytes, false)
+        }.value
+        guard !Task.isCancelled, revisions[id] != nil,
+              incremental || generation == revisions[id] else { return }
+        if payload.1 {
+            try payload.0.write(to: journal, options: .atomic)
+        } else {
+            try payload.0.write(to: file, options: .atomic)
+            try? FileManager.default.removeItem(at: journal)
+        }
+        if !incremental && generation == revisions[id] { clear(id) }
+    }
+
+    private static func clear(_ id: UUID) {
+        timers.removeValue(forKey: id)?.cancel()
+        deadlines.removeValue(forKey: id)?.cancel()
+        journals.removeValue(forKey: id)?.cancel()
+        revisions[id] = nil
         pending[id] = nil
+    }
+
+    static func flush(_ id: UUID) throws {
+        guard let record = pending[id] else { return }
+        let destination = try directory().appendingPathComponent(id.uuidString + ".json")
+        try encode(record).write(to: destination, options: .atomic)
+        try? FileManager.default.removeItem(at: destination.deletingPathExtension().appendingPathExtension("delta"))
+        clear(id)
     }
 
     static func flushAll() throws {
@@ -78,7 +144,11 @@ enum RecoveryCheckpoint {
         guard size.isSymbolicLink != true, (size.fileSize ?? Int.max) <= 128 * 1024 * 1024 else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        let record = try JSONDecoder().decode(Record.self, from: Data(contentsOf: url))
+        let base = try Data(contentsOf: url)
+        let journal = url.deletingPathExtension().appendingPathExtension("delta")
+        let replay = try? PropertyListDecoder().decode(RecoveryJournal.self,
+            from: ManuscriptVersions.read(journal, limit: WriterLimits.document)).replay(base)
+        let record = try JSONDecoder().decode(Record.self, from: replay ?? base)
         _ = try DraftDocument.readNative(JSONEncoder().encode(record.document))
         return record
     }
@@ -101,3 +171,5 @@ enum RecoveryCheckpoint {
         return root
     }
 }
+
+extension Notification.Name { static let writerRecoveryFailed = Notification.Name("KongWriter.recoveryFailed") }

@@ -16,7 +16,7 @@ struct StyleSpan: Codable, Equatable, Sendable {
 struct WriterChapter: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
     var title = "正文"
-    var rtf = WriterChapter.emptyRTF
+    var rtf = ChapterSnapshot(WriterChapter.emptyRTF)
     var styles: [StyleSpan] = []
     var restartPageNumber: Int?
     var progress: ChapterProgress?
@@ -31,7 +31,7 @@ struct WriterChapter: Codable, Equatable, Identifiable, Sendable {
 
     @MainActor
     func attributedText() throws -> NSAttributedString {
-        let text = try DraftDocument.decode(rtf)
+        let text = try rtf.attributedText()
         let restored = NSMutableAttributedString(attributedString: text)
         for span in styles {
             guard span.offset >= 0, span.length >= 0, span.offset <= restored.length,
@@ -56,7 +56,7 @@ struct WriterChapter: Codable, Equatable, Identifiable, Sendable {
 
     @MainActor
     mutating func update(from text: NSAttributedString) throws {
-        let serialized = try DraftDocument.encode(text)
+        let serialized = ChapterSnapshot(text: text)
         var semanticSpans: [StyleSpan] = []
         text.enumerateAttribute(.writerParagraphStyle, in: NSRange(location: 0, length: text.length)) { value, range, _ in
             guard let raw = value as? String, let style = WriterParagraphStyle(rawValue: raw), style != .body else { return }
@@ -151,7 +151,7 @@ struct DraftDocument: FileDocument, Codable, Equatable, Sendable {
         if configuration.contentType == .rtf {
             self.init()
             _ = try Self.decode(data)
-            chapters[0].rtf = data
+            chapters[0].rtf = ChapterSnapshot(data)
         } else {
             self = try Self.readNative(data)
         }
@@ -159,7 +159,7 @@ struct DraftDocument: FileDocument, Codable, Equatable, Sendable {
     }
 
     static func readNative(_ data: Data) throws -> Self {
-        let draft = try JSONDecoder().decode(Self.self, from: data)
+        let draft = try JSONDecoder().decode(Self.self, from: WriterLimits.checked(data))
         let threads = draft.reviewThreads ?? []
         guard (1...3).contains(draft.schemaVersion), Set(threads.map(\.id)).count == threads.count,
               threads.allSatisfy({ !$0.messages.isEmpty &&
@@ -176,6 +176,12 @@ struct DraftDocument: FileDocument, Codable, Equatable, Sendable {
         return draft
     }
 
+    func verifiedBytes() throws -> Data {
+        let data = try WriterLimits.checked(JSONEncoder().encode(self))
+        _ = try Self.readNative(data)
+        return data
+    }
+
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         let data: Data
         if configuration.contentType == .rtf {
@@ -185,9 +191,10 @@ struct DraftDocument: FileDocument, Codable, Equatable, Sendable {
                   chapters[0].referenceAnchors?.isEmpty != false, chapters[0].containsCrossReferences != true else {
                 throw WordTransferError.incompatible("此稿包含章节、语义样式或学术资料。请保存为 KongWriter 文稿。")
             }
-            data = chapters[0].rtf
+            data = try WriterLimits.checked(chapters[0].rtf.bytes())
+            _ = try Self.decode(data)
         } else {
-            data = try JSONEncoder().encode(self)
+            data = try verifiedBytes()
         }
         try saveBaseline.checkAndStage(existing: configuration.existingFile?.regularFileContents, output: data)
         return FileWrapper(regularFileWithContents: data)

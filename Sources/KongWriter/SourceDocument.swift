@@ -197,10 +197,10 @@ private final class SourceWindowModel: ObservableObject {
 private struct SourceDocumentWindow: View {
     @ObservedObject var model: SourceWindowModel
     let save: () -> Void
-    let edit: (SourceFile) -> Void
+    let edit: @MainActor @Sendable (SourceFile) -> Void
 
     var body: some View {
-        SourceEditor(document: Binding(get: { model.source }, set: edit), kind: model.kind, fileURL: model.url, save: save)
+        SourceEditor(document: Binding(get: { model.source }, set: { edit($0) }), kind: model.kind, fileURL: model.url, save: save)
     }
 }
 
