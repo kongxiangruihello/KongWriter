@@ -1,0 +1,139 @@
+import AppKit
+import ImageIO
+import ZIPFoundation
+
+/// Offsets always refer to the unmodified UTF-16 editor string.
+struct WordTableRow {
+    struct Cell {
+        var range: NSRange
+        let weight: CGFloat
+    }
+    let table: ObjectIdentifier
+    let header: Bool
+    let cells: [Cell]
+    let range: NSRange
+}
+
+@MainActor
+struct WordTableCollector {
+    private var row: XMLElement?
+    private var cell: XMLElement?
+    private var cells: [WordTableRow.Cell] = []
+    private var end: XMLElement?
+    private var grid: [CGFloat] = []
+    private var currentTable: XMLElement?
+    private var column = 0
+    private var header = false
+
+    mutating func collect(_ paragraph: XMLElement, range: NSRange) -> WordTableRow? {
+        guard let tc = paragraph.parent as? XMLElement, tc.localName == "tc",
+              let tr = tc.parent as? XMLElement, tr.localName == "tr",
+              let tbl = tr.parent as? XMLElement, tbl.localName == "tbl", tbl.parent?.localName == "body" else { return nil }
+        if currentTable !== tbl {
+            currentTable = tbl
+            let definition = DocxTransfer.wordChildren(tbl, named: "tblGrid").first
+            grid = DocxTransfer.wordChildren(definition, named: "gridCol").map {
+                CGFloat(min(57600, max(1, Int(DocxTransfer.attribute("w", of: $0) ?? "") ?? 1)))
+            }
+            header = true
+        }
+        if row !== tr {
+            row = tr
+            cells = []
+            column = 0
+            end = nil
+            let props = DocxTransfer.wordChildren(tr, named: "trPr").first
+            let mark = DocxTransfer.wordChildren(props, named: "tblHeader").first
+            header = header && mark.map { !["0", "false", "off"].contains(DocxTransfer.attribute("val", of: $0) ?? "1") } == true
+            let members = DocxTransfer.wordChildren(tr, named: "tc")
+            // Nested and wrapped structures stay in the lossless sequential text flow.
+            guard members.count <= 64, members.allSatisfy({ member in
+                DocxTransfer.elements(member).allSatisfy { ["tcPr", "p"].contains($0.localName ?? "") }
+            }) else { return nil }
+            end = DocxTransfer.wordChildren(members.last, named: "p").last
+        }
+        guard let end else { return nil }
+        if cell !== tc {
+            cell = tc
+            let props = DocxTransfer.wordChildren(tc, named: "tcPr").first
+            let raw = DocxTransfer.wordChildren(props, named: "gridSpan").first.flatMap { DocxTransfer.attribute("val", of: $0) }
+            let span = min(64, max(1, Int(raw ?? "") ?? 1))
+            let weight = column + span <= grid.count ? grid[column..<(column + span)].reduce(0, +) : CGFloat(span)
+            cells.append(.init(range: range, weight: weight))
+            column += span
+        } else if !cells.isEmpty {
+            cells[cells.count - 1].range.length += range.length
+        }
+        guard end === paragraph, let first = cells.first else { return nil }
+        let extent = NSRange(location: first.range.location, length: NSMaxRange(range) - first.range.location)
+        guard cells.reduce(0, { $0 + $1.range.length }) == extent.length else { return nil }
+        return WordTableRow(table: ObjectIdentifier(tbl), header: header, cells: cells, range: extent)
+    }
+}
+
+@MainActor
+final class WordImageCache {
+    private var loaded: [String: CGImage] = [:]
+    private var tried = Set<String>()
+    private var remaining = 48 * 1024 * 1024
+    private var pixels = 16_000_000
+
+    func image(_ path: String, archive: Archive, entry: Entry) -> CGImage? {
+        if let cached = loaded[path] { return cached }
+        guard tried.insert(path).inserted, entry.type == .file,
+              entry.uncompressedSize <= UInt64(min(remaining, 16 * 1024 * 1024)), pixels > 0 else { return nil }
+        remaining -= Int(entry.uncompressedSize)
+        var bytes = Data()
+        let crc = try? archive.extract(entry) { part in
+            guard bytes.count + part.count <= Int(entry.uncompressedSize) else { throw WordTransferError.tooLarge }
+            bytes.append(part)
+        }
+        guard crc == entry.checksum, bytes.count == Int(entry.uncompressedSize),
+              let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+              let type = CGImageSourceGetType(source) as String?, ["public.png", "public.jpeg"].contains(type),
+              let meta = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = meta[kCGImagePropertyPixelWidth] as? Int, let h = meta[kCGImagePropertyPixelHeight] as? Int,
+              (1...24000).contains(w), (1...24000).contains(h), w * h <= 60_000_000 else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: min(2048, Int(Double(pixels).squareRoot()))
+        ]
+        guard let result = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        pixels -= result.width * result.height
+        loaded[path] = result
+        return result
+    }
+}
+
+struct WordPicture {
+    let image: CGImage
+    let size: CGSize
+    let alignment: String
+    let offset: CGFloat?
+    let wrap: Bool
+    let gap: CGFloat
+
+    @MainActor
+    init?(_ drawing: XMLElement, load: (String) -> CGImage?) {
+        guard let box = DocxTransfer.elements(drawing).first(where: { ["anchor", "inline"].contains($0.localName ?? "") }),
+              let blip = (try? box.nodes(forXPath: ".//*[local-name()='blip']"))?.first as? XMLElement,
+              let id = blip.attribute(forLocalName: "embed", uri: DocxTransfer.officeRelationships)?.stringValue,
+              let image = load(id) else { return nil }
+        self.image = image
+        let parts = DocxTransfer.elements(box)
+        let extent = parts.first { $0.localName == "extent" }
+        func points(_ raw: String?) -> CGFloat? {
+            guard let value = Int(raw ?? ""), (-100_000_000...100_000_000).contains(value) else { return nil }
+            return CGFloat(value) / 12700
+        }
+        size = CGSize(width: max(1, points(extent?.attribute(forName: "cx")?.stringValue) ?? CGFloat(image.width)),
+                      height: max(1, points(extent?.attribute(forName: "cy")?.stringValue) ?? CGFloat(image.height)))
+        let horizontal = DocxTransfer.elements(parts.first { $0.localName == "positionH" })
+        alignment = horizontal.first { $0.localName == "align" }?.stringValue ?? "left"
+        offset = points(horizontal.first { $0.localName == "posOffset" }?.stringValue)
+        wrap = box.localName == "anchor" && parts.contains { ["wrapSquare", "wrapTight", "wrapThrough"].contains($0.localName ?? "") }
+        gap = max(3, min(48, max(points(box.attribute(forName: "distL")?.stringValue) ?? 0,
+                                 points(box.attribute(forName: "distR")?.stringValue) ?? 0)))
+    }
+}

@@ -194,6 +194,13 @@ enum PageComposer {
         let output = PDFDocument()
         var firstPage = 1
         for section in preview.sections {
+            let parity = ["oddPage": 1, "evenPage": 0][section.start]
+            if output.pageCount > 0, let parity, (output.pageCount + 1) % 2 != parity {
+                let blank = PDFPage()
+                blank.setBounds(section.page, for: .mediaBox)
+                output.insert(blank, at: output.pageCount)
+                firstPage += 1
+            }
             firstPage = section.firstPage ?? firstPage
             let rendered = try render(section.text, notes: [], margin: 0, firstPage: firstPage,
                                       wordSection: section, wordNotes: preview.notes)
@@ -233,13 +240,33 @@ enum PageComposer {
                 text.addAttribute(.foregroundColor, value: NSColor.black, range: range)
             }
         }
+        if wordSection != nil {
+            // Word uses the larger adjacent paragraph gap. Core Text adds the two gaps.
+            let string = manuscript.string as NSString
+            var location = 0
+            var previous: CGFloat = 0
+            while location < manuscript.length {
+                let range = string.paragraphRange(for: NSRange(location: location, length: 0))
+                guard NSMaxRange(range) > location else { break }
+                if let style = manuscript.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle {
+                    if previous > 0, style.paragraphSpacingBefore > 0,
+                       let adjusted = style.mutableCopy() as? NSMutableParagraphStyle {
+                        adjusted.paragraphSpacingBefore = max(0, style.paragraphSpacingBefore - previous)
+                        text.addAttribute(.paragraphStyle, value: adjusted, range: range)
+                    }
+                    previous = style.paragraphSpacing
+                }
+                location = NSMaxRange(range)
+            }
+        }
         var page = wordSection?.page ?? paper
         let data = NSMutableData()
         guard let consumer = CGDataConsumer(data: data), let context = CGContext(consumer: consumer, mediaBox: &page, nil) else {
             throw CocoaError(.fileWriteUnknown)
         }
         let textArea = wordSection?.textArea ?? page.insetBy(dx: margin, dy: margin)
-        let breaks = wordSection?.breaks.filter { $0 > 0 && $0 < text.length } ?? []
+        let breaks = wordSection?.breaks.filter { $0 < text.length } ?? []
+        let flow = wordSection.map { WordPageFlow($0, text: text) }
         var nextBreak = 0
         let framesetter = CTFramesetterCreateWithAttributedString(text)
         let marker = try NSRegularExpression(pattern: "〔注([0-9]+)〕")
@@ -251,10 +278,11 @@ enum PageComposer {
         var starts: [Int] = []
         var links: [ContentsLink] = []
         let plain = text.string as NSString
-        func bodyFrame(start: Int, rect: CGRect) -> CTFrame {
-            while nextBreak < breaks.count && breaks[nextBreak] <= start { nextBreak += 1 }
-            let limit = nextBreak < breaks.count ? breaks[nextBreak] : text.length
-            let layout = frame(framesetter, start: start, length: limit - start, rect: rect)
+        func bodyFrame(start: Int, limit: Int, path: CGPath) -> CTFrame {
+            func fit(_ stop: Int) -> CTFrame {
+                CTFramesetterCreateFrame(framesetter, CFRange(location: start, length: stop - start), path, nil)
+            }
+            let layout = fit(limit)
             let length = CTFrameGetVisibleStringRange(layout).length
             let stop = start + length
             guard stop < limit, length > 0 else { return layout }
@@ -274,7 +302,7 @@ enum PageComposer {
                     } else if lineStart > start && lineStart > last.location,
                               min(limit, NSMaxRange(last)) > stop {
                         let remaining = frame(framesetter, start: stop,
-                            length: min(limit, NSMaxRange(last)) - stop, rect: rect)
+                            length: min(limit, NSMaxRange(last)) - stop, rect: textArea)
                         let tail = CTFrameGetVisibleStringRange(remaining)
                         if CFArrayGetCount(CTFrameGetLines(remaining)) == 1, stop + tail.length >= NSMaxRange(last) {
                             let prior = lines.dropLast().last.map { CTLineGetStringRange($0).location }
@@ -285,15 +313,21 @@ enum PageComposer {
                 while boundary > start {
                     let previous = plain.paragraphRange(for: NSRange(location: boundary - 1, length: 0))
                     guard previous.location > start, NSMaxRange(previous) == boundary,
-                          DocxTransfer.semanticStyle(in: text, at: previous.location).headingLevel > 0 else { break }
+                          text.attribute(.wordKeepNext, at: previous.location, effectiveRange: nil) as? Bool == true else { break }
                     boundary = previous.location
                 }
-                if boundary < stop { return frame(framesetter, start: start, length: boundary - start, rect: rect) }
+                if boundary < stop { return fit(boundary) }
             } else if last.location > start, NSMaxRange(last) == stop,
                       DocxTransfer.semanticStyle(in: text, at: last.location).headingLevel > 0 {
-                return frame(framesetter, start: start, length: last.location - start, rect: rect)
+                return fit(last.location)
             }
             return layout
+        }
+        func layoutPage(in area: CGRect) -> WordPageFlow.Body {
+            let limit = nextBreak < breaks.count ? breaks[nextBreak] : text.length
+            if let flow { return flow.page(start: cursor, limit: limit, area: area, makeFrame: bodyFrame) }
+            let frame = bodyFrame(start: cursor, limit: limit, path: CGPath(rect: area, transform: nil))
+            return WordPageFlow.Body(length: CTFrameGetVisibleStringRange(frame).length, frames: [frame])
         }
         func noteNumbers(in range: NSRange) -> [Int] {
             if wordSection != nil {
@@ -319,9 +353,8 @@ enum PageComposer {
             let isContinuation = pending.length > 0
             let maximumReservation = min(140, textArea.height * 0.4)
             var reservation: CGFloat = 0
-            var body = bodyFrame(start: cursor, rect: textArea)
-            var visible = CTFrameGetVisibleStringRange(body)
-            var noteIDs = noteNumbers(in: NSRange(location: cursor, length: visible.length))
+            var body = layoutPage(in: textArea)
+            var noteIDs = noteNumbers(in: NSRange(location: cursor, length: body.length))
             if isContinuation || !noteIDs.isEmpty {
                 reservation = maximumReservation
                 if wordSection != nil {
@@ -336,27 +369,29 @@ enum PageComposer {
                 }
                 let reduced = CGRect(x: textArea.minX, y: textArea.minY + reservation,
                                      width: textArea.width, height: textArea.height - reservation)
-                body = bodyFrame(start: cursor, rect: reduced)
-                visible = CTFrameGetVisibleStringRange(body)
-                noteIDs = noteNumbers(in: NSRange(location: cursor, length: visible.length))
+                body = layoutPage(in: reduced)
+                noteIDs = noteNumbers(in: NSRange(location: cursor, length: body.length))
             }
-            guard cursor >= text.length || visible.length > 0 else {
+            let explicitBlank = nextBreak < breaks.count && breaks[nextBreak] == cursor
+            guard cursor >= text.length || body.length > 0 || explicitBlank || isContinuation else {
                 throw WordTransferError.incompatible("有一行正文无法放入当前页面，请缩小字号或页边距。")
             }
             for id in noteIDs where included.insert(id).inserted { pending.append(noteText(id)) }
             context.beginPDFPage(nil)
             context.textMatrix = .identity
             if cursor < text.length {
-                CTFrameDraw(body, context)
+                body.draw(in: context)
                 if wordSection != nil {
-                    drawWordBorders(in: body, text: text, context: context)
+                    for frame in body.paragraphFrames {
+                        drawWordBorders(in: frame, text: text, context: context)
+                    }
                 }
-                if !contentsOffsets.isEmpty {
-                    let lines = CTFrameGetLines(body) as? [CTLine] ?? []
+                if !contentsOffsets.isEmpty, let content = body.frames.first {
+                    let lines = CTFrameGetLines(content) as? [CTLine] ?? []
                     var origins = [CGPoint](repeating: .zero, count: lines.count)
                     if !lines.isEmpty {
                         origins.withUnsafeMutableBufferPointer {
-                            CTFrameGetLineOrigins(body, CFRange(location: 0, length: 0), $0.baseAddress!)
+                            CTFrameGetLineOrigins(content, CFRange(location: 0, length: 0), $0.baseAddress!)
                         }
                     }
                     for (index, line) in lines.enumerated() {
@@ -394,13 +429,23 @@ enum PageComposer {
                 pending.deleteCharacters(in: NSRange(location: 0, length: used))
             }
             if let wordSection {
-                let header = wordSection.header.replacingOccurrences(of: WordPreviewDocument.pageToken, with: String(pageNumber))
-                let footer = wordSection.footer.replacingOccurrences(of: WordPreviewDocument.pageToken, with: String(pageNumber))
-                drawRunningText(header, in: context, center: textArea.midX,
-                                y: page.maxY - wordSection.headerDistance - wordSection.headerSize, width: textArea.width,
-                                fontSize: wordSection.headerSize)
-                drawRunningText(footer, in: context, center: textArea.midX,
-                                y: wordSection.footerDistance, width: textArea.width, fontSize: wordSection.footerSize)
+                let variant = wordSection.specialFirst && starts.count == 1 ? "first" :
+                    wordSection.evenOdd && pageNumber.isMultiple(of: 2) ? "even" : "default"
+                var number = String(pageNumber)
+                switch wordSection.numbering {
+                case "lowerRoman": number = WriterPageLayout.Numbering.roman.label(pageNumber)
+                case "upperRoman": number = WriterPageLayout.Numbering.roman.label(pageNumber).uppercased()
+                case "decimalZero" where pageNumber < 10: number = "0" + number
+                default: break
+                }
+                for kind in ["header", "footer"] {
+                    guard let item = wordSection.running[kind + variant] else { continue }
+                    let label = item.label.replacingOccurrences(of: WordPreviewDocument.pageToken, with: number)
+                    let y = kind == "header" ? page.maxY - wordSection.headerDistance - item.font.ascender :
+                        wordSection.footerDistance - item.font.descender
+                    drawRunningText(label, in: context, center: textArea.midX, y: y, width: textArea.width,
+                                    font: item.font, alignment: item.alignment)
+                }
             } else {
                 drawRunningText(pageLayout.header, in: context, center: page.midX, y: page.maxY - max(19, margin / 2),
                                 width: textArea.width)
@@ -409,7 +454,8 @@ enum PageComposer {
                 drawRunningText(footer, in: context, center: page.midX, y: max(14, margin / 2), width: textArea.width)
             }
             context.endPDFPage()
-            cursor += visible.length
+            cursor += body.length
+            if nextBreak < breaks.count && breaks[nextBreak] == cursor { nextBreak += 1 }
             pageNumber += 1
         } while cursor < text.length || pending.length > 0
         context.closePDF()
@@ -447,16 +493,18 @@ enum PageComposer {
     }
 
     private static func drawRunningText(_ label: String, in context: CGContext, center: CGFloat, y: CGFloat,
-                                        width: CGFloat, fontSize: CGFloat = 10) {
+                                        width: CGFloat, font: NSFont? = nil, alignment: NSTextAlignment = .center) {
         guard !label.isEmpty else { return }
-        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: fontSize), .foregroundColor: NSColor.black]
+        let attributes: [NSAttributedString.Key: Any] = [.font: font ?? NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.black]
         let oneLine = label.components(separatedBy: .newlines).joined(separator: " ")
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: oneLine, attributes: attributes))
         let ellipsis = CTLineCreateWithAttributedString(NSAttributedString(string: "…", attributes: attributes))
         let fitted = CTLineCreateTruncatedLine(line, Double(width), .end, ellipsis) ?? line
         let measured = CTLineGetTypographicBounds(fitted, nil, nil, nil)
         context.textMatrix = .identity
-        context.textPosition = CGPoint(x: center - CGFloat(measured) / 2, y: y)
+        let slack = width - CGFloat(measured)
+        let shift = alignment == .center ? slack / 2 : alignment == .right ? slack : 0
+        context.textPosition = CGPoint(x: center - width / 2 + shift, y: y)
         CTLineDraw(fitted, context)
     }
 

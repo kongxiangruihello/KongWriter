@@ -333,10 +333,15 @@ enum DocxTransfer {
             }
         }
         if paragraphs.isEmpty { throw WordTransferError.malformed }
+        let images = WordImageCache()
         let preview = findings.isEmpty && originalBytes == nil ? nil : WordPreviewDocument(
             body: body, styles: relatedPart("styles"), theme: relatedPart("theme"),
             settings: relatedPart("settings"), footnotes: footnotePart,
             endnotes: relatedPart("endnotes"), recordEdits: originalBytes != nil,
+            imagePart: { id in
+                guard let path = relatedPath("image", id: id), let entry = entries[path] else { return nil }
+                return images.image(path, archive: archive, entry: entry)
+            },
             runningPart: { kind, id in relatedPart(kind, id: id) }
         )
         let original = originalBytes.flatMap { bytes in
