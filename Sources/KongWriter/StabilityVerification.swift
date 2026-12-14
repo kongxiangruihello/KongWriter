@@ -10,7 +10,7 @@ enum StabilityVerification {
         try draft.chapters[0].update(from: NSAttributedString(string: String(repeating: "古籍", count: 2000)))
         RecoveryCheckpoint.schedule(draft, name: "测试")
         try RecoveryCheckpoint.flush(id)
-        for n in 0..<100 {
+        for n in 0..<240 {
             draft.chapters[0].title = "连续写作\(n)"
             RecoveryCheckpoint.schedule(draft, name: "测试")
             try await Task.sleep(for: .milliseconds(120))
@@ -29,10 +29,16 @@ enum StabilityVerification {
         let journal = RecoveryJournal(old: a, new: c)
         guard try journal.replay(a) == c, (try? journal.replay(b)) == nil else { throw invalid }
         let pad = Data(repeating: 65, count: 8193)
-        for (old, new) in [(pad, Data()), (Data(), pad), (pad, pad), (pad + a + pad, pad + b + c + pad),
-                           (pad + b + pad, pad + pad), (pad.dropFirst(), pad.dropFirst(5))] {
-            guard try RecoveryJournal(old: old, new: new).replay(old) == new else { throw invalid }
+        func checkJournal(_ old: Data, _ new: Data) throws {
+            let change = RecoveryJournal(old: old, new: new)
+            guard try change.replay(old) == new else { throw invalid }
         }
+        try checkJournal(pad, Data())
+        try checkJournal(Data(), pad)
+        try checkJournal(pad, pad)
+        try checkJournal(pad + a + pad, pad + b + c + pad)
+        try checkJournal(pad + b + pad, pad + pad)
+        try checkJournal(pad.dropFirst(), pad.dropFirst(5))
         let metrics = WritingMetrics()
         var sample = "𠮷学，孔子"
         metrics.reset(sample)
