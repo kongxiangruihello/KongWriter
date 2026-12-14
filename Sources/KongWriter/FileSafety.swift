@@ -1,6 +1,7 @@
 import Darwin
 import CryptoKit
 import Foundation
+import SwiftUI
 
 enum FileSafety {
     static func check(bytes: Int, available: Int64?, conflict: Bool) throws {
@@ -14,17 +15,37 @@ enum FileSafety {
         }
     }
 
+    static func hasConflict(_ target: URL) throws -> Bool {
+        guard FileManager.default.fileExists(atPath: target.path) else { return false }
+        // Avoid the per-URL metadata cache when the same file remains open for hours.
+        var fresh = target
+        fresh.removeAllCachedResourceValues()
+        let info = try fresh.resourceValues(forKeys: [.ubiquitousItemHasUnresolvedConflictsKey])
+        return info.ubiquitousItemHasUnresolvedConflicts == true ||
+            NSFileVersion.unresolvedConflictVersionsOfItem(at: fresh)?.isEmpty == false
+    }
+
+    static func freeBytes(in folder: URL) -> Int64? {
+        let attributes = try? FileManager.default.attributesOfFileSystem(forPath: folder.path)
+        return (attributes?[.systemFreeSize] as? NSNumber)?.int64Value
+    }
+
     static func preflight(_ target: URL, bytes: Int, checkVersions: Bool = true) throws {
-        let fm = FileManager.default
-        var conflict = false
-        if checkVersions && fm.fileExists(atPath: target.path) {
-            let info = try target.resourceValues(forKeys: [.ubiquitousItemHasUnresolvedConflictsKey])
-            conflict = info.ubiquitousItemHasUnresolvedConflicts == true ||
-                NSFileVersion.unresolvedConflictVersionsOfItem(at: target)?.isEmpty == false
+        let conflict = try checkVersions && hasConflict(target)
+        try check(bytes: bytes, available: freeBytes(in: target.deletingLastPathComponent()), conflict: conflict)
+    }
+
+    static func warning(for url: URL?) -> String? {
+        if let url, (try? hasConflict(url)) == true {
+            return "检测到未解决的同步冲突，请先另存本地副本。"
         }
-        let folder = target.deletingLastPathComponent()
-        let available = (try? fm.attributesOfFileSystem(forPath: folder.path)[.systemFreeSize] as? NSNumber)?.int64Value
-        try check(bytes: bytes, available: available, conflict: conflict)
+        let backup = URL.applicationSupportDirectory
+        let locations = [url?.deletingLastPathComponent(), backup].compactMap { $0 }
+        if let free = locations.compactMap({ freeBytes(in: $0) }).min(), free < 128 * 1024 * 1024 {
+            let label = ByteCountFormatter.string(fromByteCount: free, countStyle: .file)
+            return "文稿或恢复记录所在磁盘仅余 \(label)。请及时释放空间或另存到其他磁盘。"
+        }
+        return nil
     }
 
     static func digest(_ data: Data) -> Data { Data(SHA256.hash(data: data)) }
@@ -73,5 +94,31 @@ enum FileSafety {
         let staged = try stage(data, at: target)
         defer { staged.discard() }
         try staged.publish()
+    }
+}
+
+// Advisory only. A low-space warning does not prevent a smaller save.
+struct StorageNotice: View {
+    let url: URL?
+    @State private var warning: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let warning {
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout).padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.14))
+            }
+        }
+        .task(id: url) {
+            while !Task.isCancelled {
+                let result = await Task.detached(priority: .utility) { [url] in
+                    FileSafety.warning(for: url)
+                }.value
+                guard !Task.isCancelled else { return }
+                warning = result
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+            }
+        }
     }
 }

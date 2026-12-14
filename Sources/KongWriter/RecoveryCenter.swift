@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import SwiftUI
 
 struct RecoveryItem: Identifiable, Sendable {
@@ -45,6 +46,14 @@ struct RecoveryItem: Identifiable, Sendable {
             let draft = try await RecoveryCheckpoint.open(uuid)
             return try await Task.detached(priority: .userInitiated) { try draft.verifiedBytes() }.value
         }
+    }
+
+    @MainActor
+    static func copyBytes(_ data: Data, suffix: String) throws -> Data {
+        guard suffix == "kongwriter" else { return data }
+        var restored = try draft(data, suffix: suffix)
+        restored.manuscriptID = UUID()
+        return try restored.verifiedBytes()
     }
 
     @MainActor
@@ -208,14 +217,11 @@ struct RecoveryCenter: View {
     private func restore(_ item: RecoveryItem) {
         guard let bytes, selected == item.id, loaded == item.id else { return }
         let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: item.suffix) ?? .data]
         panel.nameFieldStringValue = item.name.replacingOccurrences(of: "/", with: "-") + "-恢复副本." + item.suffix
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            if item.suffix == "kongwriter" {
-                var draft = try RecoveryItem.draft(bytes, suffix: item.suffix)
-                draft.manuscriptID = UUID()
-                try DocxTransfer.writeExclusive(draft.verifiedBytes(), to: url)
-            } else { try DocxTransfer.writeExclusive(bytes, to: url) }
+            try DocxTransfer.writeExclusive(RecoveryItem.copyBytes(bytes, suffix: item.suffix), to: url)
             dismiss()
         } catch { self.error = error.localizedDescription }
     }

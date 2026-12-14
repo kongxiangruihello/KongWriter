@@ -35,6 +35,7 @@ struct SourceEditor: View {
     var body: some View {
         VStack(spacing: 0) {
             if !immersive { sourceToolbar }
+            StorageNotice(url: fileURL)
             if originalChanged { conflictNotice }
             HSplitView {
                 SourceTextView(text: $document.text, view: $editor, pointSize: CGFloat(pointSize.wrappedValue),

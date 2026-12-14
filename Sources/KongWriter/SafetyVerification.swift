@@ -55,8 +55,28 @@ enum SafetyVerification {
         guard delta.count == 1, delta.first?.before == "原文", delta.first?.after == "新版" else {
             throw WordTransferError.incompatible("历史正文对照失败。")
         }
+        var native = DraftDocument()
+        let long = String(repeating: "文", count: 12_001) + "尾部"
+        try native.chapters[0].update(from: NSAttributedString(string: long))
+        let copy = try DraftDocument.readNative(RecoveryItem.copyBytes(native.verifiedBytes(), suffix: "kongwriter"))
+        guard native.manuscriptID != copy.manuscriptID, try copy.compiledText().string == long else { throw FileSafety.mismatch }
+        let original = try DocxTransfer.blankDocument()
+        guard let word = try DocxTransfer.openOriginal(original).original else { throw FileSafety.mismatch }
+        try word.updateText("Word文稿𠮷")
+        let edited = try word.encoded()
+        let wordCopy = try RecoveryItem.copyBytes(edited, suffix: "docx")
+        let wordDiff = try ManuscriptComparison.compare(earlier: RecoveryItem.draft(original, suffix: "docx"),
+                                                       later: RecoveryItem.draft(edited, suffix: "docx"))
+        guard edited == wordCopy, wordDiff.contains(where: { $0.after?.contains("Word文稿𠮷") == true }) else {
+            throw WordTransferError.incompatible("Word 历史文字对照或恢复副本校验失败。")
+        }
+        try await history.record(id: UUID(), name: "讲稿", suffix: "txt", bytes: b)
+        let other = try await history.all().first { $0.manuscript != id }
+        guard let other, !RecoveryItem(point).canCompare(with: RecoveryItem(other)) else {
+            throw WordTransferError.incompatible("同名文稿未正确区分。")
+        }
         try retention(in: root)
-        print("Save readback, stale verification, checksum damage, legacy history, text diff, tiered retention and simulated storage/conflict gates passed.")
+        NSLog("Save readback, stale verification, checksum damage, legacy history, text diff, tiered retention and simulated storage/conflict gates passed.")
     }
 
     private static func retention(in root: URL) throws {

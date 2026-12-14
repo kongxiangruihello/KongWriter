@@ -285,6 +285,7 @@ struct DraftWindow: View {
             HSplitView {
                 if showOutline { outline.frame(minWidth: 160, idealWidth: 210, maxWidth: 340) }
                 VStack(spacing: 0) {
+                    StorageNotice(url: fileURL)
                     if showSearch { searchBar }
                     if let externalChange {
                         HStack {
