@@ -16,6 +16,58 @@ enum ProductionVerification {
         try verifyLongManuscript()
     }
 
+    static func verifyWordFlow(at url: URL) throws {
+        let bytes = try Data(contentsOf: url)
+        let imported = try DocxTransfer.openOriginal(bytes)
+        guard let preview = imported.preview, let original = imported.original,
+              preview.sections.count == 2, let section = preview.sections.first,
+              let picture = section.images.values.first?.first, picture.wrap, picture.alignment == "right",
+              picture.size == CGSize(width: 72, height: 52), section.rows.count == 33,
+              section.rows.values.filter({ $0.header }).count == 1 else {
+            throw WordTransferError.incompatible("Missing DOCX table, embedded picture or continuous section")
+        }
+        let attrs = section.text.attributes(at: 0, effectiveRange: nil)
+        guard let style = attrs[.paragraphStyle] as? NSParagraphStyle,
+              style.minimumLineHeight == 21, style.maximumLineHeight == 21, style.paragraphSpacing == 12,
+              style.lineBreakStrategy.contains(.standard),
+              (attrs[.font] as? NSFont)?.pointSize == 12.5, (attrs[.kern] as? NSNumber)?.doubleValue == 0.75,
+              attrs[.wordKeepNext] as? Bool == true, attrs[.wordPreviewKeepLines] as? Bool == true,
+              attrs[.wordWidowControl] as? Bool == true, attrs[.writerParagraphStyle] == nil else {
+            throw WordTransferError.incompatible("Word typography or pagination properties lost")
+        }
+        guard let pdf = PDFDocument(data: try PageComposer.pdf(for: preview)) else { throw WordTransferError.malformed }
+        let pages = (0..<pdf.pageCount).map { index in
+            (pdf.page(at: index)?.string ?? "").filter { !$0.isWhitespace }
+        }
+        let all = pages.joined()
+        guard pages.count >= 5, pages.count.isMultiple(of: 2) == false,
+              pages[0].contains("Wrappedtext"), pages[0].contains("FirstI"),
+              pages[1] == "EvenII", pages[2].contains("OddIII"), pages[2].contains("Tablebegins"),
+              pages.last?.contains("LastSection") == true, all.contains("AfterTable") else {
+            throw WordTransferError.incompatible("Incorrect section or page fields \(pages.map { String($0.prefix(70)) })")
+        }
+        let tablePages = pages.filter { $0.contains("KeyTitle") && $0.contains("ValueTitle") }
+        guard tablePages.count >= 2 else { throw WordTransferError.incompatible("No repeating DOCX table header") }
+        for row in 1...32 {
+            for key in ["R", "V"] {
+                let label = key + String(format: "%03d", row)
+                guard all.components(separatedBy: label).count == 2,
+                      tablePages.contains(where: { $0.contains(label) }) else {
+                    throw WordTransferError.incompatible("Lost or duplicated table data \(label)")
+                }
+            }
+        }
+        let unchanged = try original.encoded()
+        let edited = original.text.string.replacingOccurrences(of: "AfterTable", with: "CheckedTable")
+        guard unchanged == bytes, try original.updateText(edited),
+              let next = try DocxTransfer.openOriginal(original.encoded()).preview,
+              next.sections.first?.rows.count == 33, next.sections.first?.images.count == 1,
+              next.sections.first?.text.string.contains("CheckedTable") == true else {
+            throw WordTransferError.incompatible("DOCX preview changed editing offsets or original objects")
+        }
+        print("Word flow verified: typography, continuous and odd sections, blank page, PAGE fields, wrapped picture, \(tablePages.count) table pages and lossless editing.")
+    }
+
     static func verifyWordPreview(at url: URL) throws {
         func expect(_ condition: Bool, _ message: String) throws {
             guard condition else { throw WordTransferError.incompatible(message) }

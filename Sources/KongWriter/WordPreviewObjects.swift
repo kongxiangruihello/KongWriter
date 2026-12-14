@@ -12,6 +12,12 @@ struct WordTableRow {
     let header: Bool
     let cells: [Cell]
     let range: NSRange
+
+    func shifted(by offset: Int) -> Self {
+        func move(_ value: NSRange) -> NSRange { NSRange(location: value.location + offset, length: value.length) }
+        return Self(table: table, header: header, cells: cells.map { Cell(range: move($0.range), weight: $0.weight) },
+                    range: move(range))
+    }
 }
 
 @MainActor

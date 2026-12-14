@@ -131,6 +131,72 @@ def verify_paragraph_settings(executable, source, directory):
     assert Document(edited).paragraphs[0].alignment == WD_ALIGN_PARAGRAPH.RIGHT
 
 
+def verify_page_flow(executable, directory):
+    from docx.enum.section import WD_SECTION
+    from docx.enum.text import WD_BREAK
+    from io import BytesIO
+    import base64
+
+    word = Document()
+    section = word.sections[0]
+    section.page_width, section.page_height = Pt(396), Pt(432)
+    section.left_margin = section.right_margin = section.top_margin = section.bottom_margin = Pt(48)
+    section.header_distance = section.footer_distance = Pt(18)
+    word.settings.odd_and_even_pages_header_footer = True
+    section.different_first_page_header_footer = True
+    for part, label in [(section.first_page_footer, "First"), (section.footer, "Odd"),
+                        (section.even_page_footer, "Even")]:
+        p = part.paragraphs[0]
+        p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        p.add_run(label + " ")
+        field = OxmlElement("w:fldSimple")
+        field.set(qn("w:instr"), " PAGE ")
+        p._p.append(field)
+    page = OxmlElement("w:pgNumType")
+    page.set(qn("w:fmt"), "upperRoman")
+    section._sectPr.append(page)
+
+    p = word.add_paragraph()
+    p.paragraph_format.keep_with_next = True
+    p.paragraph_format.keep_together = True
+    p.paragraph_format.line_spacing = Pt(21)
+    p.paragraph_format.space_after = Pt(12)
+    run = p.add_run("排版“测试”与《论语》")
+    run.font.size = Pt(12.5)
+    space = OxmlElement("w:spacing")
+    space.set(qn("w:val"), "15")
+    run._r.get_or_add_rPr().append(space)
+    word.add_section(WD_SECTION.CONTINUOUS).different_first_page_header_footer = False
+    p = word.add_paragraph()
+    png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC")
+    picture = p.add_run().add_picture(BytesIO(png), width=Pt(72), height=Pt(52))._inline
+    picture.tag = qn("wp:anchor")
+    pos = OxmlElement("wp:positionH")
+    align = OxmlElement("wp:align")
+    align.text = "right"
+    pos.append(align)
+    picture.insert(0, pos)
+    picture.insert(2, OxmlElement("wp:wrapSquare"))
+    p.add_run("Wrapped text " + "书稿正文，注意标点。" * 6)
+    p = word.add_paragraph()
+    p.add_run().add_break(WD_BREAK.PAGE)
+    p.add_run().add_break(WD_BREAK.PAGE)
+    p.add_run("Table begins")
+    table = word.add_table(rows=33, cols=2)
+    table.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
+    for i, row in enumerate(table.rows):
+        row.cells[0].text = f"R{i:03d}" if i else "KeyTitle"
+        row.cells[1].text = f"V{i:03d}" if i else "ValueTitle"
+    word.add_paragraph("AfterTable")
+    word.add_section(WD_SECTION.ODD_PAGE)
+    word.add_paragraph("LastSection")
+    source = directory / "分节与图表.docx"
+    word.save(source)
+    before = sha256(source.read_bytes()).digest()
+    subprocess.run([executable, "--verify-word-flow", source], check=True)
+    assert sha256(source.read_bytes()).digest() == before
+
+
 def verify_word_preview(executable, directory):
     word = Document()
     section = word.sections[0]
@@ -277,6 +343,7 @@ def main(executable):
         report = subprocess.check_output([executable, "--inspect-docx", complex_path], text=True)
         assert any("表格" in issue for issue in json.loads(report))
         verify_word_preview(executable, directory)
+        verify_page_flow(executable, directory)
         empty = Document()
         empty.add_paragraph()
         path = directory / "empty-paragraph.docx"

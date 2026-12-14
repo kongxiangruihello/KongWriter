@@ -111,16 +111,41 @@ struct WordPreviewDocument {
             let pageNumber = DocxTransfer.wordChildren(properties, named: "pgNumType").first
                 .flatMap { DocxTransfer.attribute("start", of: $0) }.flatMap(Int.init)
                 .flatMap { (0...1_000_000).contains($0) ? $0 : nil }
-            sections.append(Section(
-                text: NSAttributedString(attributedString: source),
-                page: CGRect(x: 0, y: 0, width: width, height: height),
-                textArea: CGRect(x: left, y: bottom, width: width - left - right, height: height - top - bottom),
-                breaks: breaks, running: running, specialFirst: enabled("titlePg", in: properties),
-                evenOdd: evenOdd, start: start, numbering: numbering, rows: rows, images: images,
-                headerDistance: points("header", in: margin, default: 36),
-                footerDistance: points("footer", in: margin, default: 36), firstPage: pageNumber
-            ))
+            let page = CGRect(x: 0, y: 0, width: width, height: height)
+            let area = CGRect(x: left, y: bottom, width: width - left - right, height: height - top - bottom)
+            let headerDistance = points("header", in: margin, default: 36)
+            let footerDistance = points("footer", in: margin, default: 36)
+            let specialFirst = enabled("titlePg", in: properties)
             sectionOffset += source.length
+            var origin = start
+            var first = pageNumber
+            var title = specialFirst
+            // Compatible continuous sections share one text flow. Never change editor offsets.
+            if start == "continuous", let previous = sections.last, previous.page == page, previous.textArea == area,
+               previous.numbering == numbering, pageNumber == nil, !specialFirst,
+               previous.headerDistance == headerDistance, previous.footerDistance == footerDistance,
+               DocxTransfer.wordChildren(properties, named: "headerReference").isEmpty,
+               DocxTransfer.wordChildren(properties, named: "footerReference").isEmpty {
+                sections.removeLast()
+                let shift = previous.text.length
+                source.insert(previous.text, at: 0)
+                breaks = previous.breaks + breaks.map { $0 + shift }
+                let nextRows = rows
+                rows = previous.rows
+                for (key, row) in nextRows { rows[key + shift] = row.shifted(by: shift) }
+                let nextImages = images
+                images = previous.images
+                for (key, list) in nextImages { images[key + shift] = list }
+                origin = previous.start
+                first = previous.firstPage
+                title = previous.specialFirst
+            }
+            sections.append(Section(
+                text: NSAttributedString(attributedString: source), page: page, textArea: area,
+                breaks: breaks, running: running, specialFirst: title, evenOdd: evenOdd,
+                start: origin, numbering: numbering, rows: rows, images: images,
+                headerDistance: headerDistance, footerDistance: footerDistance, firstPage: first
+            ))
             source = NSMutableAttributedString(string: "")
             breaks = []
             rows = [:]

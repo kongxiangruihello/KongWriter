@@ -27,6 +27,11 @@ struct KongWriterLauncher {
             print(String(decoding: encoded, as: UTF8.self))
             return
         }
+        if arguments.first == "--verify-word-flow", arguments.count == 2 {
+            _ = NSApplication.shared
+            try ProductionVerification.verifyWordFlow(at: URL(fileURLWithPath: arguments[1]))
+            return
+        }
         if arguments.first == "--verify-docx-preview", arguments.count == 2 {
             _ = NSApplication.shared
             try ProductionVerification.verifyWordPreview(at: URL(fileURLWithPath: arguments[1]))
