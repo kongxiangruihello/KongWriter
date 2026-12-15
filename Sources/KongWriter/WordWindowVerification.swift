@@ -97,6 +97,20 @@ extension KongWriterWordDocument {
         guard refused, try Data(contentsOf: url) == proof.data else {
             throw WordTransferError.incompatible("预览导出内容或保护已有文件的行为异常。")
         }
+        let before = editor.string
+        let span = (before as NSString).range(of: "Second page")
+        let line = WordProof.Hit(page: target.page, range: span, rect: target.rect, note: nil, picture: false)
+        try editOnPage(line, revision: proof.id, value: "Second page 校订")
+        guard let content = model.content,
+              try DocxTransfer.openOriginal(content.encoded()).original?.text.string.contains("Second page 校订") == true
+        else { throw WordTransferError.incompatible("页面修改未写回 DOCX。") }
+        do {
+            try editOnPage(line, revision: proof.id, value: "旧页")
+            throw CocoaError(.fileWriteUnknown)
+        } catch WordTransferError.incompatible {}
+        // Restore the fixture before the following save/reopen checks.
+        try editText(before)
+        Swift.print("Page editing passed: DOCX reopen and stale revision protection.")
         Swift.print("Paired proof passed: background layout, return to source, selection, undo and exact PDF export.")
     }
 

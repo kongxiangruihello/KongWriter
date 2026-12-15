@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
     paths:
-      - .github/releases/v0.3.3.md
+      - .github/releases/v0.3.4.md
   workflow_dispatch:
     inputs:
       version:
@@ -11,6 +11,7 @@ on:
         required: true
         type: choice
         options:
+          - v0.3.4
           - v0.3.3
           - v0.3.2
           - v0.3.1
@@ -93,5 +94,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           KONGWRITER_SPARKLE_PRIVATE_KEY: ${{ secrets.KONGWRITER_SPARKLE_PRIVATE_KEY }}
-          VERSION: ${{ github.event_name == 'push' && 'v0.3.3' || inputs.version }}
+          VERSION: ${{ github.event_name == 'push' && 'v0.3.4' || inputs.version }}
         run: bash Tools/publish-personal-update.sh "$VERSION"

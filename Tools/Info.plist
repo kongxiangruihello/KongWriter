@@ -7,9 +7,9 @@
     <key>CFBundleName</key><string>KongWriter</string>
     <key>CFBundleIconFile</key><string>KongWriter.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.3.3</string>
-    <key>CFBundleVersion</key><string>47</string>
-    <key>KongWriterReleaseTag</key><string>v0.3.3</string>
+    <key>CFBundleShortVersionString</key><string>0.3.4</string>
+    <key>CFBundleVersion</key><string>48</string>
+    <key>KongWriterReleaseTag</key><string>v0.3.4</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
     <key>UTExportedTypeDeclarations</key>
