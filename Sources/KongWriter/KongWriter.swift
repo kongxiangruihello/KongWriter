@@ -9,6 +9,11 @@ struct KongWriterLauncher {
     @MainActor
     static func main() throws {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments == ["--word-proof-worker"] {
+            do { try WordProofWorker.serve() }
+            catch { exit(1) }
+            return
+        }
         if arguments.first == "--verify-endurance", arguments.count == 2,
            let seconds = Int(arguments[1]), (1...86400).contains(seconds) {
             _ = NSApplication.shared

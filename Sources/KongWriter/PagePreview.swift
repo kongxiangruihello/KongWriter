@@ -190,7 +190,13 @@ enum PageComposer {
         return data
     }
 
-    static func pdf(for preview: WordPreviewDocument) throws -> Data {
+    static func proof(for preview: WordPreviewDocument) throws -> WordProof {
+        let builder = WordProofBuilder()
+        let data = try pdf(for: preview, index: builder)
+        return builder.finish(data)
+    }
+
+    static func pdf(for preview: WordPreviewDocument, index: WordProofBuilder? = nil) throws -> Data {
         // Finish the body and footnotes once. Page-count fields can only be resolved
         // after every section and any parity padding have been paginated.
         struct Part {
@@ -208,8 +214,9 @@ enum PageComposer {
             let padding = total > 0 && parity.map { (total + 1) % 2 != $0 } == true
             if padding { total += 1; firstPage += 1 }
             firstPage = section.firstPage ?? firstPage
+            index?.begin(section, padding: padding)
             let rendered = try render(section.text, notes: [], margin: 0, firstPage: firstPage,
-                                      wordSection: section, wordNotes: preview.notes)
+                                      wordSection: section, wordNotes: preview.notes, index: index)
             guard let provider = CGDataProvider(data: rendered.data as CFData),
                   let part = CGPDFDocument(provider), part.numberOfPages > 0,
                   part.numberOfPages == rendered.starts.count else {
@@ -285,7 +292,7 @@ enum PageComposer {
     private static func render(_ manuscript: NSAttributedString, notes: [WriterNote], margin: CGFloat,
                                firstPage: Int, pageLayout: WriterPageLayout = .init(),
                                contentsOffsets: [Int: Int] = [:], wordSection: WordPreviewDocument.Section? = nil,
-                               wordNotes: [Int: NSAttributedString] = [:]) throws -> Rendered {
+                               wordNotes: [Int: NSAttributedString] = [:], index: WordProofBuilder? = nil) throws -> Rendered {
         let text = NSMutableAttributedString(attributedString: manuscript)
         let full = NSRange(location: 0, length: text.length)
         manuscript.enumerateAttribute(.foregroundColor, in: full) { value, range, _ in
@@ -458,19 +465,25 @@ enum PageComposer {
             guard cursor >= text.length || body.length > 0 || body.carry != nil || explicitBlank || isContinuation else {
                 throw WordTransferError.incompatible("有一行正文无法放入当前页面，请缩小字号或页边距。")
             }
-            for (index, id) in noteIDs.enumerated() where included.insert(id).inserted {
-                let value = label(id, index)
+            for (ordinal, id) in noteIDs.enumerated() where included.insert(id).inserted {
+                let value = label(id, ordinal)
                 displayed[id] = value
+                let start = pending.length
                 pending.append(noteText(id, label: value))
+                if index != nil, pending.length > start {
+                    pending.addAttribute(.wordNoteBodyID, value: id, range: NSRange(location: start, length: pending.length - start))
+                }
             }
+            index?.page()
             context.beginPDFPage(nil)
             context.textMatrix = .identity
             if cursor < text.length {
                 if wordSection == nil, let frame = body.frames.first {
                     CTFrameDraw(frame, context)
                 } else {
-                    body.draw(in: context, labels: displayed)
+                    body.draw(in: context, labels: displayed, index: index)
                     for frame in body.paragraphFrames {
+                        index?.record(frame)
                         drawWordBorders(in: frame, text: text, context: context)
                     }
                 }
@@ -508,6 +521,7 @@ enum PageComposer {
                     let output = rules.frames(setter, length: pending.length, area: noteArea, bodyColumns: columns)
                     guard output.used > 0 else { throw WordTransferError.incompatible("脚注无法放入当前页面。") }
                     for part in output.parts {
+                        index?.record(part, footnotes: pending)
                         context.textMatrix = .identity
                         CTFrameDraw(part, context)
                     }
@@ -533,6 +547,7 @@ enum PageComposer {
             nextBreak += body.consumedBreaks
             pageNumber += 1
         } while cursor < text.length || pending.length > 0
+        index?.remember(displayed)
         context.closePDF()
         return Rendered(data: data as Data, starts: starts, links: links)
     }

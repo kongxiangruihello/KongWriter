@@ -111,10 +111,12 @@ struct WordPaintCell {
     var rect: CGRect
     let frame: CTFrame?
     let contentHeight: CGFloat
+    let sourceOffset: Int
     var openTop = false
     var openBottom = false
 
-    static func draw(_ cells: [Self], in context: CGContext, labels: [Int: String]) {
+    @MainActor
+    static func draw(_ cells: [Self], in context: CGContext, labels: [Int: String], builder: WordProofBuilder?) {
         var merged: [Self] = []
         var active: [Int: Int] = [:]
         for cell in cells {
@@ -151,6 +153,7 @@ struct WordPaintCell {
                 let free = max(0, r.height - cell.contentHeight - 8)
                 let dy = cell.style.vertical == "center" ? free / 2 : cell.style.vertical == "bottom" ? free : 0
                 context.saveGState()
+                builder?.record(frame, offset: cell.sourceOffset, shift: dy)
                 context.translateBy(x: 0, y: -dy)
                 WordInline.draw(frame, in: context, labels: labels)
                 context.restoreGState()

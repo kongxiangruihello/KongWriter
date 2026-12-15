@@ -2,7 +2,7 @@ import AppKit
 import ZIPFoundation
 
 /// The detached worker receives only immutable bytes, never live XML or editor objects.
-struct WordSnapshot: Sendable {
+struct WordSnapshot: Sendable, Codable {
     let original: Data
     let replacements: [String: Data]
 

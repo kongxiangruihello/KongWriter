@@ -107,8 +107,7 @@ final class KongWriterWordDocument: NSDocument {
         model.notices = imported.unsupported
         model.content = original
         limitUndo(original)
-        model.pdf = try? PageComposer.pdf(for: preview)
-        model.previewNeedsRefresh = false
+        model.loadPreview(preview)
     }
 
     override func writeSafely(to url: URL, ofType typeName: String,
@@ -172,6 +171,7 @@ final class KongWriterWordDocument: NSDocument {
 
     override func close() {
         if let fileURL { WriterWorkspace.shared.closed(fileURL) }
+        model.stopPreview()
         recovery.finish()
         super.close()
     }
@@ -240,7 +240,7 @@ final class KongWriterWordDocument: NSDocument {
     }
 
     private func recordChange() {
-        model.previewNeedsRefresh = true
+        model.invalidatePreview()
         updateChangeCount(.changeDone)
         if let file = model.content { recovery.changed(file, url: fileURL) }
         if let fileURL { WriterWorkspace.shared.edited(fileURL, chapterName: nil, historyID: recovery.id) }
@@ -261,16 +261,115 @@ final class WordDocumentModel: ObservableObject {
     @Published var content: WordOriginalFile?
     @Published var recoveryFailure: String?
     @Published var notices: [String] = []
-    @Published var pdf: Data?
-    @Published var isEditing = false
-    var previewNeedsRefresh = false
+    @Published private(set) var proof: WordProof?
+    @Published var isEditing = false {
+        didSet { updateScheduling() }
+    }
+    @Published var paired = false {
+        didSet { updateScheduling() }
+    }
+    @Published private(set) var previewNeedsRefresh = false
+    @Published private(set) var previewFailure: String?
+    private var generation: UInt64 = 0
+    private var delay: Task<Void, Never>?
+    private var rendering = false
+    private var closed = false
+    var pdf: Data? { proof?.data }
+    private var live: Bool { !closed && (!isEditing || paired) }
 
+    func loadPreview(_ preview: WordPreviewDocument) {
+        generation &+= 1
+        delay?.cancel()
+        closed = false
+        do {
+            proof = try PageComposer.proof(for: preview)
+            previewFailure = nil
+            previewNeedsRefresh = false
+        } catch {
+            proof = nil
+            previewNeedsRefresh = true
+            previewFailure = error.localizedDescription
+            isEditing = content?.canEdit == true
+        }
+    }
+
+    func stopPreview() {
+        closed = true
+        generation &+= 1
+        delay?.cancel()
+        delay = nil
+    }
+
+    func invalidatePreview() {
+        generation &+= 1
+        if !previewNeedsRefresh { previewNeedsRefresh = true }
+        if previewFailure != nil { previewFailure = nil }
+        updateScheduling()
+    }
+
+    private func updateScheduling() {
+        delay?.cancel()
+        delay = nil
+        guard live, previewNeedsRefresh, !rendering, previewFailure == nil else { return }
+        let long = (content?.text.length ?? 0) > 100_000
+        delay = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(long ? 1600 : 650)) }
+            catch { return }
+            self?.startPreview()
+        }
+    }
+
+    private func startPreview() {
+        guard live, previewNeedsRefresh, !rendering, let content else { return }
+        let snapshot: WordSnapshot
+        do { snapshot = try content.snapshot() }
+        catch { previewFailure = error.localizedDescription; return }
+        guard let executable = Bundle.main.executableURL else {
+            previewFailure = "无法启动分页预览，请手动刷新。"
+            return
+        }
+        let revision = generation
+        rendering = true
+        Task { [weak self] in
+            let result = await Task.detached(priority: .utility) {
+                try WordProofWorker.generate(snapshot, using: executable)
+            }.result
+            guard let self else { return }
+            rendering = false
+            guard !closed else { return }
+            guard revision == generation, previewNeedsRefresh else {
+                updateScheduling()
+                return
+            }
+            switch result {
+            case .success(let output):
+                proof = output
+                previewFailure = nil
+                previewNeedsRefresh = false
+            case .failure:
+                previewFailure = "自动分页未完成，请手动刷新。"
+            }
+        }
+    }
+
+    /// Explicit preview and export always use the latest revision. A renderer
+    /// finishing later cannot replace it with a stale result.
     func refreshPreview() throws {
         guard previewNeedsRefresh, let content else { return }
-        let refreshed = try DocxTransfer.openOriginal(content.encoded())
+        generation &+= 1
+        delay?.cancel()
+        let snapshot = try content.snapshot()
+        let refreshed = try DocxTransfer.openOriginal(snapshot.original, replacing: snapshot.replacements)
         guard let preview = refreshed.preview else { throw WordTransferError.malformed }
-        pdf = try PageComposer.pdf(for: preview)
+        proof = try PageComposer.proof(for: preview)
+        previewFailure = nil
         previewNeedsRefresh = false
+    }
+
+    func exportPDF(to url: URL) throws {
+        try refreshPreview()
+        guard let pdf, !previewNeedsRefresh else { throw WordTransferError.malformed }
+        try DocxTransfer.writeExclusive(pdf, to: url)
     }
 }
 
