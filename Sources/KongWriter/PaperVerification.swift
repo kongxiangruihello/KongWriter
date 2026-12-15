@@ -11,9 +11,10 @@ enum PaperVerification {
               try original.encoded() == bytes else { throw WordTransferError.malformed }
         let pages = (0..<pdf.pageCount).map { (pdf.page(at: $0)?.string ?? "").filter { !$0.isWhitespace } }
         let all = pages.joined()
+        var failures: [String] = []
         func check(_ test: Bool, _ reason: String) throws {
             if !test {
-                throw WordTransferError.incompatible("Paper \(key) \(reason) \(pages.map { String($0.prefix(105)) })")
+                failures.append(reason)
             }
         }
         func once(_ label: String) throws {
@@ -33,7 +34,7 @@ enum PaperVerification {
             func kern(_ i: Int) -> Double {
                 (prepared.attribute(.kern, at: i, effectiveRange: nil) as? NSNumber)?.doubleValue ?? 0
             }
-            try check(style?.minimumLineHeight == 20 && kern(0) > 0.25 && kern(2) > 0.25 && kern(4) < 0, "grid or spacing")
+            try check(style?.minimumLineHeight == 20 && kern(0) > 0.25 && kern(2) > 0.25 && kern(4) < 0, "grid or spacing \(String(describing: style?.minimumLineHeight)) \(kern(0)), \(kern(2)), \(kern(4))")
             guard let row = section.rows.values.min(by: { $0.range.location < $1.range.location }),
                   let pictures = section.images.values.first, pictures.count == 2 else { throw WordTransferError.malformed }
             let bounds = row.style.bounds(in: section.textArea)
@@ -60,7 +61,7 @@ enum PaperVerification {
                   let result = PDFDocument(data: try PageComposer.pdf(for: reopened)) else { throw WordTransferError.malformed }
             try check(result.page(at: 0)?.string?.contains("CheckedPic") == true &&
                       reopened.sections.first?.images.values.first?.count == 2, "post-image edit")
-            print("Paper objects passed: inline and two anchors, pixel coverage \(colors), grid, spacing, merged cells and 80 row lines across \(pdf.pageCount) pages.")
+            print("Paper objects measured: inline and two anchors, pixel coverage \(colors), grid, spacing, merged cells and 80 row lines across \(pdf.pageCount) pages.")
         } else {
             let rule = section.layoutRules[0].notes
             try check(rule.columns == 2 && rule.separator.left == 10 && rule.separator.right == 110 &&
@@ -77,7 +78,10 @@ enum PaperVerification {
             try check(pages[0].contains("II") && pages[1].contains("I") && !pages[1].contains("III"), "Roman restart")
             let changed = try original.editingFootnote(3, source: "RevisedNote")
             try check(changed.footnotes[3] == "RevisedNote" && changed.footnotes[1] == original.footnotes[1], "stable note IDs")
-            print("Paper notes passed: 6 distinct notes, per-page and per-section restart, 2 columns, separator, 85 continuation lines and editing.")
+            print("Paper notes measured: 6 distinct notes, per-page and per-section restart, 2 columns, separator, 85 continuation lines and editing.")
+        }
+        if !failures.isEmpty {
+            throw WordTransferError.incompatible("Paper \(key) \(failures) \(pages.map { String($0.prefix(105)) })")
         }
     }
 

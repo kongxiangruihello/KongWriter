@@ -341,7 +341,13 @@ enum PageComposer {
                         let tail = CTFrameGetVisibleStringRange(remaining)
                         if CFArrayGetCount(CTFrameGetLines(remaining)) == 1, stop + tail.length >= NSMaxRange(last) {
                             let prior = lines.dropLast().last.map { CTLineGetStringRange($0).location }
-                            boundary = prior == last.location && last.location > start ? last.location : lineStart
+                            // A three-line paragraph at the very top cannot fit two lines
+                            // on both pages. Avoid turning a 2+1 split into 1+2.
+                            if prior == last.location {
+                                if last.location > start { boundary = last.location }
+                            } else if prior != start {
+                                boundary = lineStart
+                            }
                         }
                     }
                 }
@@ -460,8 +466,10 @@ enum PageComposer {
             context.beginPDFPage(nil)
             context.textMatrix = .identity
             if cursor < text.length {
-                body.draw(in: context, labels: displayed)
-                if wordSection != nil {
+                if wordSection == nil, let frame = body.frames.first {
+                    CTFrameDraw(frame, context)
+                } else {
+                    body.draw(in: context, labels: displayed)
                     for frame in body.paragraphFrames {
                         drawWordBorders(in: frame, text: text, context: context)
                     }
@@ -521,7 +529,7 @@ enum PageComposer {
             }
             context.endPDFPage()
             cursor += body.length
-            flow?.commit(body, at: cursor)
+            if body.length > 0 || body.carry != nil { flow?.commit(body, at: cursor) }
             nextBreak += body.consumedBreaks
             pageNumber += 1
         } while cursor < text.length || pending.length > 0

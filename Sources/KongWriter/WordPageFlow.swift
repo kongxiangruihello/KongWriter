@@ -303,7 +303,32 @@ final class WordPageFlow {
                 bottom = rect.maxY
                 frame = makeFrame(cursor, next, CGPath(rect: rect, transform: nil))
             }
-            let used = CTFrameGetVisibleStringRange(frame).length
+            var used = CTFrameGetVisibleStringRange(frame).length
+            if cursor + used == next, next < limit, used > 0, let row = section.rows[next],
+               text.attribute(.wordKeepNext, at: next - 1, effectiveRange: nil) as? Bool == true,
+               let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty {
+                // Headings and tables live in separate frames. Move the heading
+                // with the table if even its first row won't fit in this column.
+                var origin = CGPoint.zero
+                CTFrameGetLineOrigins(frame, CFRange(location: lines.count - 1, length: 1), &origin)
+                let style = text.attribute(.paragraphStyle, at: next - 1, effectiveRange: nil) as? NSParagraphStyle
+                var available = rect
+                available.size.height = max(0, min(origin.y - (style?.paragraphSpacing ?? 0) - 5, bottom - rect.minY))
+                var check = Body()
+                if place(row, in: available, body: &check) == nil {
+                    let plain = text.string as NSString
+                    var boundary = next
+                    while boundary > cursor, text.attribute(.wordKeepNext, at: boundary - 1, effectiveRange: nil) as? Bool == true {
+                        let previous = plain.paragraphRange(for: NSRange(location: boundary - 1, length: 0))
+                        guard previous.location > cursor, previous.location < boundary else { break }
+                        boundary = previous.location
+                    }
+                    if boundary < next {
+                        frame = makeFrame(cursor, boundary, path)
+                        used = CTFrameGetVisibleStringRange(frame).length
+                    }
+                }
+            }
             guard used > 0 else { break }
             body.pictures += images
             body.frames.append(frame)

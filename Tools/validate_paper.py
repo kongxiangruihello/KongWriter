@@ -34,11 +34,18 @@ def sheet():
 
 def objects():
     doc = sheet()
+    # The default Word template may explicitly disable punctuation compression.
+    control = doc.settings.element.find(qn("w:characterSpacingControl"))
+    if control is None:
+        control = prop(doc.settings.element, "characterSpacingControl")
+    control.set(qn("w:val"), "compressPunctuation")
     grid = doc.sections[0]._sectPr.find(qn("w:docGrid"))
     grid.set(qn("w:type"), "linesAndChars")
     grid.set(qn("w:linePitch"), "400")
     grid.set(qn("w:charSpace"), "1024")
     p = doc.add_paragraph()
+    for key in ["snapToGrid", "autoSpaceDE", "autoSpaceDN", "kinsoku"]:
+        prop(p._p.get_or_add_pPr(), key, val="1")
     font = p.add_run("学A史8。“孔子”")._r.get_or_add_rPr().get_or_add_rFonts()
     font.set(qn("w:eastAsia"), "楷体_GB2312")
     p = doc.add_paragraph("BeforePic")
@@ -121,9 +128,13 @@ def notes():
 
 
 def verify_paper(executable, directory):
+    failures = []
     for key, sample in [("objects", objects()), ("notes", notes())]:
         path = directory / (key + ".docx")
         sample.save(path)
         original = sha256(path.read_bytes()).digest()
-        run([executable, "--verify-paper", path, key], check=True, timeout=90)
+        if run([executable, "--verify-paper", path, key], timeout=90).returncode:
+            failures.append(key)
         assert sha256(path.read_bytes()).digest() == original
+    assert not failures, failures
+    print("Academic layout and original document integrity passed.")
