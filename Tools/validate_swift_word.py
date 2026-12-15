@@ -423,6 +423,8 @@ def main(executable):
         verify_word_preview(executable, directory)
         verify_page_flow(executable, directory)
         verify_columns(executable, directory)
+        from Tools.validate_paper import verify_paper
+        verify_paper(executable, directory)
         empty = Document()
         empty.add_paragraph()
         path = directory / "empty-paragraph.docx"
