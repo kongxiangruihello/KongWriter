@@ -6,8 +6,11 @@ enum PaperVerification {
     static func run(_ url: URL, key: String) throws {
         let bytes = try Data(contentsOf: url)
         let doc = try DocxTransfer.openOriginal(bytes)
-        guard let original = doc.original, let preview = doc.preview, let section = preview.sections.first,
-              let pdf = PDFDocument(data: try PageComposer.pdf(for: preview)),
+        guard let original = doc.original, let preview = doc.preview, let section = preview.sections.first else {
+            throw WordTransferError.malformed
+        }
+        let proof = try PageComposer.proof(for: preview)
+        guard let pdf = PDFDocument(data: proof.data), proof.pages.count == pdf.pageCount,
               try original.encoded() == bytes else { throw WordTransferError.malformed }
         let pages = (0..<pdf.pageCount).map { (pdf.page(at: $0)?.string ?? "").filter { !$0.isWhitespace } }
         let all = pages.joined()
@@ -55,6 +58,16 @@ enum PaperVerification {
             try check(colors.red > 1800 && colors.green > 900 && colors.blue > 100, "rendered images, shading or lines \(colors)")
             let source = original.text.string
             try check(source.contains("BeforePicAfterPic") && !source.contains("\u{FFFC}"), "editor projection")
+            try check(proof.pages.joined().filter(\.picture).count == 2, "floating objects missing from map")
+            for label in ["BeforePic", "AfterPic", "Vertical", "Line073", "AfterTable"] {
+                let target = (source as NSString).range(of: label)
+                guard target.location != NSNotFound, let p = pages.firstIndex(where: { $0.contains(label) }),
+                      let forward = proof.line(at: target.location) else { throw WordTransferError.malformed }
+                let actual = try box(label, p)
+                let back = proof.hit(page: p, point: CGPoint(x: actual.midX, y: actual.midY))
+                try check(forward.page == p && forward.rect.intersects(actual) && back == forward,
+                          "map \(label) \(target) \(forward) vs \(actual) \(String(describing: back))")
+            }
             let changed = source.replacingOccurrences(of: "AfterPic", with: "CheckedPic")
             guard try original.updateText(changed),
                   let reopened = try DocxTransfer.openOriginal(original.encoded()).preview,
@@ -76,6 +89,15 @@ enum PaperVerification {
             for id in 1...6 { try once("Note\(id)") }
             for n in 0..<85 { try once(String(format: "Long%03d", n)) }
             try check(pages[0].contains("II") && pages[1].contains("I") && !pages[1].contains("III"), "Roman restart")
+            for id in 1...6 {
+                let key = "Note\(id)"
+                guard let p = pages.firstIndex(where: { $0.contains(key) }),
+                      let anchor = original.footnoteRange(for: id) else { throw WordTransferError.malformed }
+                let rect = try box(key, p)
+                let hit = proof.hit(page: p, point: CGPoint(x: rect.midX, y: rect.midY))
+                try check(hit?.note == id && hit?.range == anchor, "map \(key) \(anchor) vs \(String(describing: hit))")
+            }
+            try check(proof.labels[3] == "I" && proof.labels[4] == "①" && proof.labels[6] == "①", "map note labels")
             let changed = try original.editingFootnote(3, source: "RevisedNote")
             try check(changed.footnotes[3] == "RevisedNote" && changed.footnotes[1] == original.footnotes[1], "stable note IDs")
             print("Paper notes measured: 6 distinct notes, per-page and per-section restart, 2 columns, separator, 85 continuation lines and editing.")

@@ -97,6 +97,7 @@ struct KongWriterLauncher {
                     throw WordTransferError.incompatible("光标处的段落对齐或光标位置未正确更新。")
                 }
             }
+            try document.verifyPairedProof(editor)
             try document.writeSafely(to: url, ofType: type, for: .saveOperation)
             print("Saved the directly opened DOCX in its original package")
             return

@@ -11,6 +11,13 @@
 | [技术决策](docs/decisions/0001-editor-and-docx.md) | TextKit 2、分页与 DOCX 兼容策略 |
 | [版本历史](CHANGELOG.md) | 开发进度与版本记录 |
 
+## 0.3.3 编辑与分页同步预览
+
+在 DOCX 预览窗口点「同步编辑」，即可一边改稿一边查看页面。双击预览正文、表格文字或脚注返回编辑位置。导出 PDF 会包含未保存的修改。
+
+- [功能和兼容范围](.github/releases/v0.3.3.md)
+- [回退版本 0.3.2](https://github.com/kongxiangruihello/KongWriter/releases/tag/v0.3.2)
+
 ## 0.3.2 复杂文档分页预览
 
 改善学术稿件的表格续排、行内与浮动图片、脚注编排和中文网格。原格式编辑仍按文档中的稳定标识定位脚注。
