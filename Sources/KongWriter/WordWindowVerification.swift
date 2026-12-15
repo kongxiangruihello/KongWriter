@@ -108,8 +108,26 @@ extension KongWriterWordDocument {
             try editOnPage(line, revision: proof.id, value: "旧页")
             throw CocoaError(.fileWriteUnknown)
         } catch WordTransferError.incompatible {}
-        // Restore the fixture before the following save/reopen checks.
+        guard let undoManager, undoManager.canUndo else { throw WordTransferError.malformed }
+        undoManager.undo()
+        guard model.content?.text.string == before else { throw WordTransferError.incompatible("页面修改撤销失败。") }
+        let long = String(repeating: "学术段落中的春秋经传。", count: 900)
+        let expanded = before.replacingOccurrences(of: "Second page", with: long)
+        try editText(expanded)
+        try model.refreshPreview()
+        let source = expanded as NSString
+        let paragraph = source.range(of: long)
+        guard let pages = model.proof, let first = pages.line(at: paragraph.location),
+              let last = pages.line(at: NSMaxRange(paragraph) - 3), first.page < last.page,
+              let range = WordProofPane.editRange(last.range, in: source, paragraph: true),
+              range == paragraph else { throw WordTransferError.incompatible("跨页段落范围错误。") }
+        let whole = WordProof.Hit(page: last.page, range: range, rect: last.rect, note: nil, picture: false)
+        try editOnPage(whole, revision: pages.id, value: long + "校")
+        guard let changed = model.content,
+              try DocxTransfer.openOriginal(changed.encoded()).original?.text.string == expanded.replacingOccurrences(of: long, with: long + "校")
+        else { throw WordTransferError.malformed }
         try editText(before)
+        Swift.print("Cross-page paragraph editing, undo and DOCX reopen passed.")
         Swift.print("Page editing passed: DOCX reopen and stale revision protection.")
         Swift.print("Paired proof passed: background layout, return to source, selection, undo and exact PDF export.")
     }

@@ -8,6 +8,7 @@ struct WordProofPane: View {
     let jump: (WordProof.Hit) -> Void
     let export: () -> Void
     let apply: (WordProof.Hit, UUID, String) throws -> Void
+    @AppStorage("word.pageEdit.wholeParagraph") private var wholeParagraph = true
     @State private var editingPage = false
     @State private var follow = true
     @State private var page = 1
@@ -21,14 +22,22 @@ struct WordProofPane: View {
             initial = value
         } else {
             let source = content.text.string as NSString
-            guard hit.range.location <= source.length else { return nil }
-            var length = min(hit.range.length, source.length - hit.range.location)
-            while length > 0 && [10, 13].contains(source.character(at: hit.range.location + length - 1)) { length -= 1 }
-            target = WordProof.Hit(page: hit.page, range: NSRange(location: hit.range.location, length: length),
+            guard let range = Self.editRange(hit.range, in: source, paragraph: wholeParagraph) else { return nil }
+            target = WordProof.Hit(page: hit.page, range: range,
                                    rect: hit.rect, note: nil, picture: false)
             initial = source.substring(with: target.range)
         }
         return PageDraft(text: initial) { value in try apply(target, proof.id, value) }
+    }
+
+    static func editRange(_ line: NSRange, in source: NSString, paragraph: Bool) -> NSRange? {
+        guard line.location <= source.length, line.length <= source.length - line.location else { return nil }
+        var range = paragraph && line.location < source.length
+            ? source.paragraphRange(for: NSRange(location: line.location, length: 0)) : line
+        while range.length > 0 && [10, 13, 0x2029].contains(source.character(at: NSMaxRange(range) - 1)) {
+            range.length -= 1
+        }
+        return range
     }
 
     private var toolbar: some View {
@@ -63,6 +72,12 @@ struct WordProofPane: View {
     var body: some View {
         VStack(spacing: 0) {
             toolbar
+            if editingPage && !model.isEditing {
+                Picker("编辑范围", selection: $wholeParagraph) {
+                    Text("整段").tag(true)
+                    Text("当前行").tag(false)
+                }.pickerStyle(.segmented).frame(maxWidth: 230).padding(.bottom, 5)
+            }
             Divider()
             if let proof = model.proof {
                 WordProofSurface(proof: proof, selection: selection,
@@ -203,7 +218,7 @@ private struct PageDraftEditor: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            TextEditor(text: $text).focused($focused).frame(width: 330, height: 84)
+            TextEditor(text: $text).focused($focused).frame(width: 360, height: entry.text.utf16.count > 100 ? 200 : 100)
                 .accessibilityLabel("页面文字")
             if let failure { Text(failure).font(.caption).foregroundStyle(.red) }
             HStack {
