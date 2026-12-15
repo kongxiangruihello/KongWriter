@@ -1,4 +1,5 @@
 import AppKit
+import PDFKit
 
 extension KongWriterWordDocument {
     func verificationText() -> String? { model.content?.text.string }
@@ -46,6 +47,57 @@ extension KongWriterWordDocument {
                 throw WordTransferError.incompatible("点击脚注后，列表高亮与正文上标未同步。")
             }
         }
+    }
+
+    func verifyPairedProof(_ editor: WordBodyTextView) throws {
+        guard let root = editor.window?.contentView else { throw WordTransferError.malformed }
+        func find(_ view: NSView) -> WordProofView? {
+            if let surface = view as? WordProofView { return surface }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        let initial = model.proof?.id
+        model.paired = true
+        defer { model.paired = false }
+        model.invalidatePreview()
+        model.invalidatePreview()
+        let deadline = Date().addingTimeInterval(20)
+        repeat {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            if let failure = model.previewFailure { throw WordTransferError.incompatible(failure) }
+            if !model.previewNeedsRefresh, find(root)?.proof?.id == model.proof?.id { break }
+        } while Date() < deadline
+        guard !model.previewNeedsRefresh, let proof = model.proof, proof.id != initial,
+              let pane = find(root), pane.proof?.id == proof.id,
+              let target = proof.line(at: (editor.string as NSString).range(of: "Second page").location),
+              let page = pane.document?.page(at: target.page), page.string?.contains("Second page") == true else {
+            throw WordTransferError.incompatible("同步预览未显示第二页新内容。")
+        }
+        pane.activate(page: target.page, point: CGPoint(x: target.rect.midX, y: target.rect.midY))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.18))
+        guard editor.selectedRange().location == target.range.location else {
+            throw WordTransferError.incompatible("预览未定位到正文。")
+        }
+        let selected = NSRange(location: target.range.location, length: 2)
+        editor.setSelectedRange(selected)
+        let undo = editor.undoManager
+        let canUndo = undo?.canUndo
+        model.isEditing = false
+        RunLoop.current.run(until: Date().addingTimeInterval(0.18))
+        guard !editor.isEditable else { throw WordTransferError.malformed }
+        model.isEditing = true
+        guard try verifyEditorWindow(enterEditing: false) === editor, editor.selectedRange() == selected,
+              editor.undoManager === undo, undo?.canUndo == canUndo else {
+            throw WordTransferError.incompatible("切换预览后编辑状态丢失。")
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        try model.exportPDF(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var refused = false
+        do { try model.exportPDF(to: url) } catch { refused = true }
+        guard refused, try Data(contentsOf: url) == proof.data else {
+            throw WordTransferError.incompatible("预览导出内容或保护已有文件的行为异常。")
+        }
+        Swift.print("Paired proof passed: background layout, return to source, selection, undo and exact PDF export.")
     }
 
     func verificationPreview() throws -> Data? {

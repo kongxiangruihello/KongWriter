@@ -12,6 +12,9 @@ struct WordEditorToolbar: View {
     let paragraph: () -> Void
     let format: (WordFormat) -> Void
 
+    var paired = false
+    var togglePair: () -> Void = {}
+
     var body: some View {
         VStack(spacing: 0) {
             ViewThatFits(in: .horizontal) {
@@ -50,12 +53,18 @@ struct WordEditorToolbar: View {
             Button("引用", systemImage: "quote.opening", action: citation)
                 .help("插入引用脚注")
                 .disabled(editor == nil)
+            if !compact {
+                Button("同步预览", systemImage: "rectangle.split.2x1", action: togglePair)
+                    .foregroundStyle(paired ? Color.accentColor : Color.primary)
+                    .help(paired ? "关闭同步预览" : "并排显示正文与分页结果")
+            }
             if !compact { Button(action: preview) { Label("分页预览", systemImage: "doc.richtext") } }
             if compact {
                 Menu {
                     Button("撤销") { editor?.undoManager?.undo() }
                     Button("重做") { editor?.undoManager?.redo() }
                     Button("查找", action: find)
+                    Button(paired ? "关闭同步预览" : "同步预览", action: togglePair)
                     Button("分页预览", action: preview)
                 } label: { Label("更多", systemImage: "ellipsis.circle") }
                 .disabled(editor == nil)

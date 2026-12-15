@@ -11,7 +11,7 @@ final class WordPageFlow {
         var cells: [WordPaintCell] = []
         var carry: [Int]?
         var partialNotes: [Int] = []
-        var pictures: [(CGImage, CGRect)] = []
+        var pictures: [(CGImage, CGRect, Int)] = []
         var paragraphFrames: [CTFrame] = []
         var separators: [CGRect] = []
         var usedHeight: CGFloat = 0
@@ -30,11 +30,15 @@ final class WordPageFlow {
             consumedBreaks += other.consumedBreaks
         }
 
-        func draw(in context: CGContext, labels: [Int: String] = [:]) {
+        @MainActor
+        func draw(in context: CGContext, labels: [Int: String], index: WordProofBuilder?) {
             context.saveGState()
             context.interpolationQuality = .high
-            for (image, rect) in pictures { context.draw(image, in: rect) }
-            WordPaintCell.draw(cells, in: context, labels: labels)
+            for (image, rect, location) in pictures {
+                index?.picture(at: location, rect: rect)
+                context.draw(image, in: rect)
+            }
+            WordPaintCell.draw(cells, in: context, labels: labels, builder: index)
             context.setFillColor(NSColor.darkGray.cgColor)
             for rect in separators { context.fill(rect) }
             context.restoreGState()
@@ -105,7 +109,7 @@ final class WordPageFlow {
                 frame = part
             }
             staged.append(WordPaintCell(table: row.table, style: cell.style, rect: rect,
-                                        frame: frame, contentHeight: usedHeight))
+                                        frame: frame, contentHeight: usedHeight, sourceOffset: cell.range.location))
             x += width
         }
         if !finished {
@@ -330,7 +334,7 @@ final class WordPageFlow {
                 }
             }
             guard used > 0 else { break }
-            body.pictures += images
+            body.pictures += images.map { ($0.0, $0.1, cursor) }
             body.frames.append(frame)
             body.paragraphFrames.append(frame)
             cursor += used

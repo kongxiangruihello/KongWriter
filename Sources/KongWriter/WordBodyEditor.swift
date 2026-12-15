@@ -120,7 +120,10 @@ struct WordBodyEditor: NSViewRepresentable {
         func textViewDidChangeSelection(_ notification: Notification) {
             guard !restoring, let view = notification.object as? WordBodyTextView else { return }
             let range = view.selectedRange()
-            Task { @MainActor in editor.selection = range }
+            Task { @MainActor [weak view] in
+                guard let view, view.delegate === self, view.selectedRange() == range else { return }
+                editor.selection = range
+            }
         }
 
         func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
