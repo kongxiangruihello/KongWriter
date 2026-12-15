@@ -1,5 +1,13 @@
 # 版本历史
 
+## v0.3.5
+
+KongWriter 0.3.5（构建 49）
+
+在 DOCX 分页预览启用「页面编辑」，可选择「整段」或「当前行」。整段模式按原文段落定位，适合跨页校改。脚注按整条编辑。编辑范围会在下次使用时恢复，较长文字使用更高的输入框。
+
+适用于 Apple 芯片 Mac，macOS 15 及以上。个人版采用临时签名，未经 Apple 公证。[回退至 0.3.4](https://github.com/kongxiangruihello/KongWriter/releases/tag/v0.3.4)
+
 ## v0.3.4
 
 KongWriter 0.3.4（构建 48）
