@@ -31,8 +31,7 @@ struct WordProofPane: View {
         return PageDraft(text: initial) { value in try apply(target, proof.id, value) }
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
+    private var toolbar: some View {
             HStack(spacing: 10) {
                 if let proof = model.proof {
                     Text("\(min(page, proof.pages.count)) / \(proof.pages.count) 页")
@@ -54,12 +53,22 @@ struct WordProofPane: View {
                 Button("导出 PDF…", action: export)
             }
             .font(.callout).controlSize(.small).padding(8)
+    }
+
+    private var draftAction: ((WordProof.Hit) -> PageDraft?)? {
+        guard editingPage && !model.isEditing else { return nil }
+        return { hit in makeDraft(hit) }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            toolbar
             Divider()
             if let proof = model.proof {
                 WordProofSurface(proof: proof, selection: selection,
                                  follow: follow && model.isEditing && !model.previewNeedsRefresh,
                                  enabled: !model.previewNeedsRefresh && model.content?.canEdit == true,
-                                 page: $page, jump: jump, draft: editingPage && !model.isEditing ? makeDraft : nil)
+                                 page: $page, jump: jump, draft: draftAction)
             } else {
                 Spacer()
             }
