@@ -103,9 +103,15 @@ codesign --verify --deep --strict "$app"
 
 ditto -c -k --sequesterRsrc --keepParent "$app" "$destination/KongWriter-development.zip"
 hdiutil create -ov -format UDZO -volname KongWriter -srcfolder "$staging" "$destination/KongWriter-development.dmg"
-# macOS may briefly hold the image open after hdiutil create returns.
+# diskimages-helper can keep the freshly created inode locked for minutes.
+# Verify a byte-for-byte copy in our private temporary directory. Never
+# publish an image if its contents differ from the verified bytes.
+image="$destination/KongWriter-development.dmg"
+check_image="$staging/check.dmg"
+cat "$image" > "$check_image"
+cmp "$image" "$check_image"
 for delay in 1 2 4 8 16 30 0; do
-    if verification=$(LC_ALL=C hdiutil verify "$destination/KongWriter-development.dmg" 2>&1); then
+    if verification=$(LC_ALL=C hdiutil verify "$check_image" 2>&1); then
         printf '%s\n' "$verification"
         break
     fi
@@ -115,6 +121,7 @@ for delay in 1 2 4 8 16 30 0; do
     fi
     sleep "$delay"
 done
+cmp "$image" "$check_image"
 unzip -tq "$destination/KongWriter-development.zip"
 
 cd "$destination"
