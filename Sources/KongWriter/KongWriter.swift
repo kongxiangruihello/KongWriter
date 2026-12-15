@@ -27,6 +27,11 @@ struct KongWriterLauncher {
             print(String(decoding: encoded, as: UTF8.self))
             return
         }
+        if arguments.first == "--verify-paper", arguments.count == 3 {
+            _ = NSApplication.shared
+            try PaperVerification.run(URL(fileURLWithPath: arguments[1]), key: arguments[2])
+            return
+        }
         if arguments.first == "--verify-word-columns", arguments.count == 2 {
             _ = NSApplication.shared
             try ProductionVerification.verifyWordColumns(at: URL(fileURLWithPath: arguments[1]))

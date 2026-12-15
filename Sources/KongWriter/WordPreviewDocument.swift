@@ -1,6 +1,7 @@
 import AppKit
 
 extension NSAttributedString.Key {
+    static let wordInlineImage = NSAttributedString.Key("KongWriter.WordInlineImage")
     static let wordKeepNext = NSAttributedString.Key("KongWriter.WordKeepNext")
     static let wordWidowControl = NSAttributedString.Key("KongWriter.WordWidowControl")
     static let wordPreviewKeepLines = NSAttributedString.Key("KongWriter.WordPreviewKeepLines")
@@ -17,10 +18,26 @@ struct WordPreviewBorder {
 struct WordPreviewDocument {
     struct Section {
         let text: NSAttributedString
+
+        // The PDF has inline image placeholders. Editable spans and XML positions
+        // use the same text-only projection as previous releases.
+        func appendEditorText(to storage: NSMutableAttributedString) {
+            var start = 0
+            text.enumerateAttribute(.wordInlineImage, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+                guard value != nil else { return }
+                storage.append(text.attributedSubstring(from: NSRange(location: start, length: range.location - start)))
+                start = NSMaxRange(range)
+            }
+            if start == 0 { storage.append(text) }
+            else if start < text.length {
+                storage.append(text.attributedSubstring(from: NSRange(location: start, length: text.length - start)))
+            }
+        }
         let page: CGRect
         let textArea: CGRect
         let breaks: [WordFlowBreak]
         let bands: [WordColumnBand]
+        let layoutRules: [WordLayoutRules]
         let sectionStarts: [Int]
 
         /// Count shared pages for both continuous sections. The page header
@@ -73,6 +90,7 @@ struct WordPreviewDocument {
         var sections: [Section] = []
         var source = NSMutableAttributedString(string: "")
         var sectionOffset = 0
+        var inlineCount = 0
         var fieldDepth = 0
         var spans: [WordEditableSpan] = []
         var breaks: [WordFlowBreak] = []
@@ -82,6 +100,7 @@ struct WordPreviewDocument {
             let type = DocxTransfer.attribute("type", of: note) ?? "normal"
             if type == "normal", let raw = DocxTransfer.attribute("id", of: note), let id = Int(raw) { noteParts[id] = note }
         }
+        var firstNoteID = 1
         var footnoteNumbers: [Int: Int] = [:]
         var endnoteNumbers: [Int: Int] = [:]
         var running: [String: Running] = [:]
@@ -138,6 +157,8 @@ struct WordPreviewDocument {
             let columns = WordColumns(DocxTransfer.wordChildren(properties, named: "cols").first, width: area.width)
             var bands = [WordColumnBand(start: 0, layout: columns)]
             var sectionStarts = [0]
+            var rules = [WordLayoutRules(properties, settings: settings, footnotes: footnotes, firstID: firstNoteID)]
+            firstNoteID = orderedNotes.count + 1
             let headerDistance = points("header", in: margin, default: 36)
             let footerDistance = points("footer", in: margin, default: 36)
             let specialFirst = enabled("titlePg", in: properties)
@@ -155,6 +176,7 @@ struct WordPreviewDocument {
                 let shift = previous.text.length
                 source.insert(previous.text, at: 0)
                 breaks = previous.breaks + breaks.map { WordFlowBreak(offset: $0.offset + shift, column: $0.column, paragraph: $0.paragraph) }
+                rules = previous.layoutRules + rules
                 sectionStarts = previous.sectionStarts + [shift]
                 bands = previous.bands
                 if bands.last?.layout != columns {
@@ -175,7 +197,7 @@ struct WordPreviewDocument {
             }
             sections.append(Section(
                 text: NSAttributedString(attributedString: source), page: page, textArea: area,
-                breaks: breaks, bands: bands, sectionStarts: sectionStarts,
+                breaks: breaks, bands: bands, layoutRules: rules, sectionStarts: sectionStarts,
                 running: running, specialFirst: title, evenOdd: evenOdd,
                 start: origin, numbering: numbering, rows: rows, images: images,
                 headerDistance: headerDistance, footerDistance: footerDistance, firstPage: first
@@ -207,7 +229,7 @@ struct WordPreviewDocument {
                     case "t":
                         let value = child.stringValue ?? ""
                         if editable, fieldDepth == 0, run.parent === paragraph, !value.isEmpty,
-                           let span = WordEditableSpan(node: child, offset: sectionOffset + target.length, text: value) {
+                           let span = WordEditableSpan(node: child, offset: sectionOffset + target.length - inlineCount, text: value) {
                             spans.append(span)
                         }
                         formatter.append(value, style: style, to: target)
@@ -229,7 +251,14 @@ struct WordPreviewDocument {
                         }
                     case "drawing":
                         if noteNumber == nil, let picture = WordPicture(child, load: imagePart) {
-                            images[start, default: []].append(picture)
+                            if picture.inline {
+                                let position = target.length
+                                formatter.append("\u{FFFC}", style: style, to: target)
+                                target.addAttribute(.wordInlineImage, value: picture, range: NSRange(location: position, length: 1))
+                                inlineCount += 1
+                            } else {
+                                images[max(start, breaks.last?.offset ?? 0), default: []].append(picture)
+                            }
                         }
                     case "br", "cr":
                         formatter.append("\u{2028}", style: style, to: target)
@@ -261,7 +290,7 @@ struct WordPreviewDocument {
                     .flatMap { DocxTransfer.wordChildren($0, named: "t") }.first
                 let emptyParagraph = DocxTransfer.elements(paragraph).allSatisfy { $0.localName == "pPr" }
                 if let anchor = emptyText ?? (emptyParagraph ? paragraph : nil),
-                   let span = WordEditableSpan(node: anchor, offset: sectionOffset + start, text: "") {
+                   let span = WordEditableSpan(node: anchor, offset: sectionOffset + start - inlineCount, text: "") {
                     spans.append(span)
                 }
             }

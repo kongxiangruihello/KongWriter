@@ -103,7 +103,7 @@ final class WordOriginalFile {
             }
             return body.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        for section in preview.sections { storage.append(section.text) }
+        for section in preview.sections { section.appendEditorText(to: storage) }
         if storage.string.hasSuffix("\n") {
             storage.deleteCharacters(in: NSRange(location: storage.length - 1, length: 1))
         }

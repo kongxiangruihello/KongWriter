@@ -293,25 +293,8 @@ enum PageComposer {
                 text.addAttribute(.foregroundColor, value: NSColor.black, range: range)
             }
         }
-        if wordSection != nil {
-            // Word uses the larger adjacent paragraph gap. Core Text adds the two gaps.
-            let string = manuscript.string as NSString
-            var location = 0
-            var previous: CGFloat = 0
-            while location < manuscript.length {
-                let range = string.paragraphRange(for: NSRange(location: location, length: 0))
-                guard NSMaxRange(range) > location else { break }
-                if let style = manuscript.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle {
-                    if previous > 0, style.paragraphSpacingBefore > 0,
-                       let adjusted = style.mutableCopy() as? NSMutableParagraphStyle {
-                        adjusted.paragraphSpacingBefore = max(0, style.paragraphSpacingBefore - previous)
-                        text.addAttribute(.paragraphStyle, value: adjusted, range: range)
-                    }
-                    previous = style.paragraphSpacing
-                }
-                location = NSMaxRange(range)
-            }
-        }
+        let noteRules = wordSection?.prepare(text) ?? [:]
+        var displayed: [Int: String] = [:]
         var page = wordSection?.page ?? paper
         let data = NSMutableData()
         guard let consumer = CGDataConsumer(data: data), let context = CGContext(consumer: consumer, mediaBox: &page, nil) else {
@@ -358,7 +341,13 @@ enum PageComposer {
                         let tail = CTFrameGetVisibleStringRange(remaining)
                         if CFArrayGetCount(CTFrameGetLines(remaining)) == 1, stop + tail.length >= NSMaxRange(last) {
                             let prior = lines.dropLast().last.map { CTLineGetStringRange($0).location }
-                            boundary = prior == last.location && last.location > start ? last.location : lineStart
+                            // A three-line paragraph at the very top cannot fit two lines
+                            // on both pages. Avoid turning a 2+1 split into 1+2.
+                            if prior == last.location {
+                                if last.location > start { boundary = last.location }
+                            } else if prior != start {
+                                boundary = lineStart
+                            }
                         }
                     }
                 }
@@ -393,46 +382,94 @@ enum PageComposer {
                 return number.flatMap { included.contains($0) || noteByNumber[$0] == nil ? nil : $0 }
             }
         }
-        func noteText(_ number: Int) -> NSAttributedString {
-            if let styled = wordNotes[number] { return styled }
+        func noteText(_ number: Int, label: String) -> NSAttributedString {
+            if let styled = wordNotes[number] {
+                if label == String(number) { return styled }
+                let copy = NSMutableAttributedString(attributedString: styled)
+                let all = NSRange(location: 0, length: styled.length)
+                styled.enumerateAttribute(.wordPreviewFootnote, in: all, options: .reverse) { marker, range, _ in
+                    if marker as? Int == number { copy.replaceCharacters(in: range, with: label) }
+                }
+                return copy
+            }
             return NSAttributedString(string: "[\(number)] \(noteByNumber[number] ?? "")\n", attributes: [
                 .font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.black
             ])
         }
+        func references(_ body: WordPageFlow.Body) -> [Int] {
+            var seen = Set<Int>()
+            let ids = noteNumbers(in: NSRange(location: cursor, length: body.length)) + body.partialNotes
+            return ids.filter { !included.contains($0) && seen.insert($0).inserted }
+        }
+        func label(_ id: Int, _ index: Int) -> String {
+            noteRules[id]?.label(id, onPage: index) ?? String(id)
+        }
         repeat {
             starts.append(cursor)
             let isContinuation = pending.length > 0
-            let maximumReservation = min(140, textArea.height * 0.4)
+            let rules = wordSection.map { $0.layoutRules[$0.ruleIndex(cursor)].notes }
+            let columns = wordSection?.bands.last(where: { $0.start <= cursor })?.layout.widths.count ?? 1
+            let separator = isContinuation ? rules?.continuation : rules?.separator
+            let inset = min(textArea.height * 0.3, (isContinuation ? 26 : 11) + (separator?.gap ?? 5))
             var reservation: CGFloat = 0
             var body = layoutPage(in: textArea)
-            var noteIDs = noteNumbers(in: NSRange(location: cursor, length: body.length))
+            var noteIDs = references(body)
+            func reduced(_ amount: CGFloat) -> WordPageFlow.Body {
+                layoutPage(in: CGRect(x: textArea.minX, y: textArea.minY + amount,
+                                      width: textArea.width, height: textArea.height - amount))
+            }
             if isContinuation || !noteIDs.isEmpty {
-                reservation = maximumReservation
-                if wordSection != nil {
-                    let candidate = NSMutableAttributedString(attributedString: pending)
-                    var measured = Set<Int>()
-                    for id in noteIDs where measured.insert(id).inserted { candidate.append(noteText(id)) }
-                    let fit = CTFramesetterSuggestFrameSizeWithConstraints(
-                        CTFramesetterCreateWithAttributedString(candidate), CFRange(location: 0, length: 0),
-                        nil, CGSize(width: textArea.width, height: .greatestFiniteMagnitude), nil
-                    )
-                    reservation = min(maximumReservation, ceil(fit.height) + (isContinuation ? 31 : 16))
+                if let rules {
+                    let cap = cursor >= text.length ? textArea.height : textArea.height * 0.52
+                    func required(_ ids: [Int]) -> CGFloat {
+                        if ids.isEmpty && !isContinuation { return 0 }
+                        let candidate = NSMutableAttributedString(attributedString: pending)
+                        for (i, id) in ids.enumerated() { candidate.append(noteText(id, label: label(id, i))) }
+                        return inset + rules.height(candidate, area: textArea, bodyColumns: columns, limit: cap - inset)
+                    }
+                    // If a late reference moves off this page, reclaim unused space
+                    // without inviting it back into a body with no room for its note.
+                    reservation = required(noteIDs)
+                    body = reduced(reservation)
+                    var finalIDs = references(body)
+                    if finalIDs != noteIDs {
+                        var low = required(finalIDs)
+                        var high = reservation
+                        for _ in 0..<8 where high - low > 1 {
+                            let amount = (low + high) / 2
+                            let trial = reduced(amount)
+                            let refs = references(trial)
+                            if refs == finalIDs || required(refs) <= amount {
+                                high = amount
+                                body = trial
+                                finalIDs = refs
+                            } else { low = amount }
+                        }
+                        reservation = high
+                    }
+                    noteIDs = finalIDs
+                } else {
+                    reservation = min(140, textArea.height * 0.4)
+                    body = reduced(reservation)
+                    noteIDs = references(body)
                 }
-                let reduced = CGRect(x: textArea.minX, y: textArea.minY + reservation,
-                                     width: textArea.width, height: textArea.height - reservation)
-                body = layoutPage(in: reduced)
-                noteIDs = noteNumbers(in: NSRange(location: cursor, length: body.length))
             }
             let explicitBlank = body.consumedBreaks > 0
-            guard cursor >= text.length || body.length > 0 || explicitBlank || isContinuation else {
+            guard cursor >= text.length || body.length > 0 || body.carry != nil || explicitBlank || isContinuation else {
                 throw WordTransferError.incompatible("有一行正文无法放入当前页面，请缩小字号或页边距。")
             }
-            for id in noteIDs where included.insert(id).inserted { pending.append(noteText(id)) }
+            for (index, id) in noteIDs.enumerated() where included.insert(id).inserted {
+                let value = label(id, index)
+                displayed[id] = value
+                pending.append(noteText(id, label: value))
+            }
             context.beginPDFPage(nil)
             context.textMatrix = .identity
             if cursor < text.length {
-                body.draw(in: context)
-                if wordSection != nil {
+                if wordSection == nil, let frame = body.frames.first {
+                    CTFrameDraw(frame, context)
+                } else {
+                    body.draw(in: context, labels: displayed)
                     for frame in body.paragraphFrames {
                         drawWordBorders(in: frame, text: text, context: context)
                     }
@@ -456,28 +493,32 @@ enum PageComposer {
             }
             if pending.length > 0 {
                 let noteArea = CGRect(x: textArea.minX, y: textArea.minY, width: textArea.width,
-                                      height: max(1, reservation - (isContinuation ? 31 : 16)))
+                                      height: max(1, reservation - inset))
                 if isContinuation {
                     let continued = NSAttributedString(string: "脚注续", attributes: [
                         .font: NSFont.boldSystemFont(ofSize: 9), .foregroundColor: NSColor.black
                     ])
-                    context.textPosition = CGPoint(x: noteArea.minX, y: noteArea.maxY + 4)
+                    context.textMatrix = .identity
+                    context.textPosition = CGPoint(x: noteArea.minX, y: noteArea.maxY + 4 + (separator?.gap ?? 0))
                     CTLineDraw(CTLineCreateWithAttributedString(continued), context)
                 }
-                if wordSection != nil && !isContinuation {
-                    context.saveGState()
-                    context.setStrokeColor(NSColor.black.cgColor)
-                    context.setLineWidth(0.5)
-                    context.move(to: CGPoint(x: noteArea.minX, y: noteArea.maxY + 5))
-                    context.addLine(to: CGPoint(x: noteArea.minX + min(108, noteArea.width), y: noteArea.maxY + 5))
-                    context.strokePath()
-                    context.restoreGState()
+                let setter = CTFramesetterCreateWithAttributedString(pending)
+                if let rules {
+                    separator?.draw(in: noteArea, context: context)
+                    let output = rules.frames(setter, length: pending.length, area: noteArea, bodyColumns: columns)
+                    guard output.used > 0 else { throw WordTransferError.incompatible("脚注无法放入当前页面。") }
+                    for part in output.parts {
+                        context.textMatrix = .identity
+                        CTFrameDraw(part, context)
+                    }
+                    pending.deleteCharacters(in: NSRange(location: 0, length: output.used))
+                } else {
+                    let noteFrame = frame(setter, start: 0, rect: noteArea)
+                    let used = CTFrameGetVisibleStringRange(noteFrame).length
+                    guard used > 0 else { throw WordTransferError.incompatible("脚注无法放入当前页面。") }
+                    CTFrameDraw(noteFrame, context)
+                    pending.deleteCharacters(in: NSRange(location: 0, length: used))
                 }
-                let noteFrame = frame(CTFramesetterCreateWithAttributedString(pending), start: 0, rect: noteArea)
-                let used = CTFrameGetVisibleStringRange(noteFrame).length
-                guard used > 0 else { throw WordTransferError.incompatible("脚注无法放入当前页面。") }
-                CTFrameDraw(noteFrame, context)
-                pending.deleteCharacters(in: NSRange(location: 0, length: used))
             }
             if wordSection == nil {
                 drawRunningText(pageLayout.header, in: context, center: page.midX, y: page.maxY - max(19, margin / 2),
@@ -488,6 +529,7 @@ enum PageComposer {
             }
             context.endPDFPage()
             cursor += body.length
+            if body.length > 0 || body.carry != nil { flow?.commit(body, at: cursor) }
             nextBreak += body.consumedBreaks
             pageNumber += 1
         } while cursor < text.length || pending.length > 0
