@@ -97,7 +97,7 @@ extension KongWriterWordDocument {
         guard refused, try Data(contentsOf: url) == proof.data else {
             throw WordTransferError.incompatible("预览导出内容或保护已有文件的行为异常。")
         }
-        print("Paired proof passed: background layout, return to source, selection, undo and exact PDF export.")
+        Swift.print("Paired proof passed: background layout, return to source, selection, undo and exact PDF export.")
     }
 
     func verificationPreview() throws -> Data? {
