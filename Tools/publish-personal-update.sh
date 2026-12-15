@@ -5,7 +5,9 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 export GH_REPO="kongxiangruihello/KongWriter"
 tag="${1:?Usage: bash Tools/publish-personal-update.sh v0.1.0-alpha.5}"
-if [[ "$tag" == v0.3.3 ]]; then
+if [[ "$tag" == v0.3.4 ]]; then
+    build=48
+elif [[ "$tag" == v0.3.3 ]]; then
     build=47
 elif [[ "$tag" == v0.3.2 ]]; then
     build=46
@@ -53,6 +55,7 @@ fi
 
 if [[ "$build" -ge 41 ]]; then
     case "$tag" in
+        v0.3.4) previous=v0.3.3 ;;
         v0.3.3) previous=v0.3.2 ;;
         v0.3.2) previous=v0.3.1 ;;
         v0.3.1) previous=v0.3.0 ;;

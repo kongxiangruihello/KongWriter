@@ -159,6 +159,10 @@ final class KongWriterWordDocument: NSDocument {
                                       edit: { [weak self] value, proposed in try self?.editText(value, proposed: proposed) },
                                       format: { [weak self] command, range in try self?.apply(command, to: range) },
                                       cite: { [weak self] source, range in try self?.insertCitation(source, at: range) },
+                                      pageEdit: { [weak self] hit, revision, value in
+                                          guard let self else { throw WordTransferError.malformed }
+                                          try self.editOnPage(hit, revision: revision, value: value)
+                                      },
                                       revise: { [weak self] number, source in try self?.editFootnote(number, source: source) })
         let window = NSWindow(contentViewController: NSHostingController(rootView: view))
         window.styleMask.insert([.titled, .closable, .miniaturizable, .resizable])
@@ -212,6 +216,31 @@ final class KongWriterWordDocument: NSDocument {
         guard let revised = imported.original else { throw WordTransferError.malformed }
         replaceContent(revised, actionName: "插入引用脚注")
         return revised.footnoteNumber(at: NSMaxRange(selection))
+    }
+
+    func editOnPage(_ hit: WordProof.Hit, revision: UUID, value: String) throws {
+        guard model.proof?.id == revision, !model.previewNeedsRefresh, let original = model.content,
+              original.canEdit else { throw WordTransferError.incompatible("文稿已更新，请重新打开页面上的文字。") }
+        if let note = hit.note { try editFootnote(note, source: value); return }
+        guard let range = Range(hit.range, in: original.text.string),
+              value.unicodeScalars.allSatisfy({ $0.value >= 32 || [9, 10, 13].contains($0.value) }) else {
+            throw WordTransferError.malformed
+        }
+        let old = original.text.string
+        let fragment = String(old[range])
+        guard let diff = WordTextReplacement.resolve(from: fragment, to: value, proposed: nil) else { return }
+        let change = WordTextReplacement(range: NSRange(location: hit.range.location + diff.range.location,
+                                                         length: diff.range.length), value: diff.value)
+        let expected = old.replacingCharacters(in: range, with: value)
+        let copy = try DocxTransfer.openOriginal(original.encoded())
+        guard let revised = copy.original else { throw WordTransferError.malformed }
+        if diff.value.contains("\n") || (old as NSString).substring(with: change.range).contains("\n") {
+            replaceContent(try revised.structuralEdit(change, expected: expected), actionName: "页面编辑")
+        } else {
+            try revised.replaceValidated(change)
+            guard revised.text.string.utf16.elementsEqual(expected.utf16) else { throw WordTransferError.malformed }
+            replaceContent(revised, actionName: "页面编辑")
+        }
     }
 
     func editFootnote(_ number: Int, source: String) throws {
@@ -379,6 +408,7 @@ private struct WordDocumentWindow: View {
     let edit: (String, WordTextReplacement?) throws -> Void
     let format: (WordFormat, NSRange) throws -> Void
     let cite: (String, NSRange) throws -> Int?
+    let pageEdit: (WordProof.Hit, UUID, String) throws -> Void
     let revise: (Int, String) throws -> Void
     @State private var showingFootnotes = true
     @State private var footnoteJump: WordFootnoteJump?
@@ -458,7 +488,7 @@ private struct WordDocumentWindow: View {
                                         })
                                     .help("拖动调整同步预览宽度")
                             }
-                            WordProofPane(model: model, selection: selection, jump: jumpBack, export: exportPDF)
+                            WordProofPane(model: model, selection: selection, jump: jumpBack, export: exportPDF, apply: pageEdit)
                                 .frame(width: paired ? side : width)
                         }
                     }

@@ -7,18 +7,40 @@ struct WordProofPane: View {
     let selection: NSRange
     let jump: (WordProof.Hit) -> Void
     let export: () -> Void
+    let apply: (WordProof.Hit, UUID, String) throws -> Void
+    @State private var editingPage = false
     @State private var follow = true
     @State private var page = 1
     @State private var error: String?
 
-    var body: some View {
-        VStack(spacing: 0) {
+    private func makeDraft(_ hit: WordProof.Hit) -> PageDraft? {
+        guard let proof = model.proof, !model.previewNeedsRefresh, let content = model.content, !hit.picture else { return nil }
+        var target = hit
+        let initial: String
+        if let note = hit.note, let value = content.footnotes[note] {
+            initial = value
+        } else {
+            let source = content.text.string as NSString
+            guard hit.range.location <= source.length else { return nil }
+            var length = min(hit.range.length, source.length - hit.range.location)
+            while length > 0 && [10, 13].contains(source.character(at: hit.range.location + length - 1)) { length -= 1 }
+            target = WordProof.Hit(page: hit.page, range: NSRange(location: hit.range.location, length: length),
+                                   rect: hit.rect, note: nil, picture: false)
+            initial = source.substring(with: target.range)
+        }
+        return PageDraft(text: initial) { value in try apply(target, proof.id, value) }
+    }
+
+    private var toolbar: some View {
             HStack(spacing: 10) {
                 if let proof = model.proof {
                     Text("\(min(page, proof.pages.count)) / \(proof.pages.count) 页")
                         .monospacedDigit()
                 }
                 Spacer()
+                if !model.isEditing && model.content?.canEdit == true {
+                    Toggle("页面编辑", isOn: $editingPage).toggleStyle(.button)
+                }
                 if model.isEditing {
                     Toggle("跟随光标", isOn: $follow).toggleStyle(.checkbox)
                 }
@@ -31,12 +53,22 @@ struct WordProofPane: View {
                 Button("导出 PDF…", action: export)
             }
             .font(.callout).controlSize(.small).padding(8)
+    }
+
+    private var draftAction: ((WordProof.Hit) -> PageDraft?)? {
+        guard editingPage && !model.isEditing else { return nil }
+        return { hit in makeDraft(hit) }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            toolbar
             Divider()
             if let proof = model.proof {
                 WordProofSurface(proof: proof, selection: selection,
                                  follow: follow && model.isEditing && !model.previewNeedsRefresh,
                                  enabled: !model.previewNeedsRefresh && model.content?.canEdit == true,
-                                 page: $page, jump: jump)
+                                 page: $page, jump: jump, draft: draftAction)
             } else {
                 Spacer()
             }
@@ -44,7 +76,7 @@ struct WordProofPane: View {
                 Text(error ?? model.previewFailure ?? "正在更新分页，当前显示上次结果…")
                     .foregroundStyle(.orange).font(.caption).padding(6)
             } else if model.content?.canEdit == true {
-                Text("双击正文、表格或脚注可返回编辑位置")
+                Text(editingPage && !model.isEditing ? "双击纸面上的文字或脚注进行修改" : "双击正文、表格或脚注可返回编辑位置")
                     .foregroundStyle(.secondary).font(.caption).padding(6)
             }
         }
@@ -62,6 +94,8 @@ private struct WordProofSurface: NSViewRepresentable {
     @Binding var page: Int
     let jump: (WordProof.Hit) -> Void
 
+    let draft: ((WordProof.Hit) -> PageDraft?)?
+
     func makeNSView(context: Context) -> WordProofView {
         let view = WordProofView()
         view.displayMode = .singlePageContinuous
@@ -72,6 +106,7 @@ private struct WordProofSurface: NSViewRepresentable {
     }
 
     func updateNSView(_ view: WordProofView, context: Context) {
+        view.draft = enabled ? draft : nil
         view.jump = enabled ? jump : nil
         let binding = $page
         view.changed = { binding.wrappedValue = $0 }
@@ -88,6 +123,8 @@ final class WordProofView: PDFView {
     var changed: ((Int) -> Void)?
     var jump: ((WordProof.Hit) -> Void)?
     private(set) var proof: WordProof?
+    fileprivate var draft: ((WordProof.Hit) -> PageDraft?)?
+    private var popover: NSPopover?
     private var caret: Int?
 
     func configure() {
@@ -114,7 +151,15 @@ final class WordProofView: PDFView {
 
     func activate(page: Int, point: CGPoint) {
         guard let target = proof?.hit(page: page, point: point) else { return }
-        jump?(target)
+        if let draft {
+            guard let entry = draft(target), let sheet = document?.page(at: page) else { return }
+            popover?.close()
+            let panel = NSPopover()
+            panel.behavior = .transient
+            panel.contentViewController = NSHostingController(rootView: PageDraftEditor(entry: entry) { [weak panel] in panel?.close() })
+            popover = panel
+            panel.show(relativeTo: convert(target.rect, from: sheet), of: self, preferredEdge: .minY)
+        } else { jump?(target) }
     }
 
     func display(_ output: WordProof, caret offset: Int?) {
@@ -135,5 +180,40 @@ final class WordProofView: PDFView {
         guard let offset, let hit = output.line(at: offset), let page = document?.page(at: hit.page) else { return }
         go(to: hit.rect.insetBy(dx: -6, dy: -14), on: page)
         if let line = page.selection(for: hit.rect) { setCurrentSelection(line, animate: false) }
+    }
+}
+
+private struct PageDraft {
+    let text: String
+    let apply: (String) throws -> Void
+}
+
+private struct PageDraftEditor: View {
+    let entry: PageDraft
+    let close: () -> Void
+    @State private var text: String
+    @State private var failure: String?
+    @FocusState private var focused: Bool
+
+    init(entry: PageDraft, close: @escaping () -> Void) {
+        self.entry = entry
+        self.close = close
+        _text = State(initialValue: entry.text)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            TextEditor(text: $text).focused($focused).frame(width: 330, height: 84)
+                .accessibilityLabel("页面文字")
+            if let failure { Text(failure).font(.caption).foregroundStyle(.red) }
+            HStack {
+                Spacer()
+                Button("取消", action: close)
+                Button("应用") {
+                    do { try entry.apply(text); close() }
+                    catch { failure = error.localizedDescription }
+                }.keyboardShortcut(.return, modifiers: .command)
+            }
+        }.padding(12).onAppear { focused = true }
     }
 }
