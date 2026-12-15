@@ -388,18 +388,25 @@ private struct WordDocumentWindow: View {
     @State private var selection = NSRange(location: 0, length: 0)
     @State private var status = ""
 
+    @State private var fraction: CGFloat = 0.46
+    @GestureState private var drag: CGFloat = 0
+    @State private var destination: WordProof.Hit?
+
     private var editing: Bool { model.isEditing }
 
     var body: some View {
         VStack(spacing: 0) {
             if editing {
                 WordEditorToolbar(editor: editor, text: model.content?.text, selection: selection, save: save, preview: toggleEditor,
-                                  citation: requestCitation, paragraph: requestParagraph, format: applyFormat)
+                                  citation: requestCitation, paragraph: requestParagraph, format: applyFormat,
+                                  paired: model.paired, togglePair: { model.paired.toggle() })
                 Divider()
             } else {
                 HStack {
                     Text("DOCX 分页预览").font(.headline)
                     Spacer()
+                    Button("同步编辑") { model.paired = true; toggleEditor() }
+                        .disabled(model.content?.canEdit != true)
                     Button("编辑文字", action: toggleEditor)
                         .disabled(model.content?.canEdit != true)
                 }
@@ -427,29 +434,51 @@ private struct WordDocumentWindow: View {
                     ScrollView { Text(model.notices.joined(separator: "、")).textSelection(.enabled) }.frame(maxHeight: 90)
                 }.font(.caption).padding(.horizontal, 14).padding(.vertical, 4)
             }
-            if let content = model.content, editing || model.pdf == nil {
-                WordBodyEditor(content: content, editing: editing, editorView: $editor,
-                               selection: $selection, edit: edit, followFootnote: showFootnote) { status = $0 }
-                if editing {
-                    if !content.footnotes.isEmpty {
-                        Divider()
-                        WordFootnotesPane(notes: content.footnotes, expanded: $showingFootnotes,
-                                          jump: footnoteJump, edit: { number in
-                            guard editor?.hasMarkedText() != true, let text = content.footnotes[number] else { return }
-                            if footnoteJump?.number != number { showFootnote(number, nil) }
-                            citationRequest = .edit(number, text)
-                        }) { number in
-                            let anchor = footnoteJump?.number == number ? footnoteJump?.anchor : nil
-                            editor?.navigateToFootnote(number, in: content, preferred: anchor)
+            GeometryReader { geometry in
+                let width = geometry.size.width
+                let paired = editing && model.paired && width >= 720
+                let side = max(326, min(width - 372, width * fraction - drag))
+                ZStack(alignment: .trailing) {
+                    if let content = model.content, editing || editor != nil || model.pdf == nil {
+                        let visible = editing || model.pdf == nil
+                        bodyPane(content, narrow: editing && model.paired && !paired)
+                            .padding(.trailing, paired ? side + 7 : 0)
+                            .opacity(visible ? 1 : 0)
+                            .accessibilityHidden(!visible)
+                            .allowsHitTesting(visible)
+                    }
+                    if paired || !editing && model.pdf != nil {
+                        HStack(spacing: 0) {
+                            if paired {
+                                Divider().frame(width: 7).contentShape(Rectangle())
+                                    .gesture(DragGesture(coordinateSpace: .global)
+                                        .updating($drag) { value, state, _ in state = value.translation.width }
+                                        .onEnded { value in
+                                            fraction = max(326, min(width - 372, width * fraction - value.translation.width)) / width
+                                        })
+                                    .help("拖动调整同步预览宽度")
+                            }
+                            WordProofPane(model: model, selection: selection, jump: jumpBack, export: exportPDF)
+                                .frame(width: paired ? side : width)
                         }
                     }
-                    Text(status.isEmpty ? "回车新建段落，Shift + 回车段内换行。" : status)
-                        .font(.caption).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(8)
                 }
-            } else if let pdf = model.pdf {
-                PagePreview(data: pdf)
+                .frame(width: width, height: geometry.size.height)
+                .clipped()
             }
+            .onChange(of: editing) {
+                if !editing {
+                    if let editor, editor.window?.firstResponder === editor { editor.window?.makeFirstResponder(nil) }
+                } else {
+                    Task { @MainActor in
+                        guard editing, let editor, editor.isEditable else { return }
+                        editor.window?.makeFirstResponder(editor)
+                        editor.scrollRangeToVisible(editor.selectedRange())
+                        finishJump()
+                    }
+                }
+            }
+            .onChange(of: editor != nil) { finishJump() }
         }
         .dropDestination(for: URL.self) { urls, _ in KongWriterWordDocument.openDropped(urls) }
         .sheet(item: $paragraphRequest) { request in
@@ -475,6 +504,66 @@ private struct WordDocumentWindow: View {
                 }
             }
         }
+    }
+
+    private func bodyPane(_ content: WordOriginalFile, narrow: Bool) -> some View {
+        let hint = narrow ? "加宽窗口即可显示同步预览，或从“更多”打开分页预览。" : "回车新建段落，Shift + 回车段内换行。"
+        return VStack(spacing: 0) {
+            WordBodyEditor(content: content, editing: editing, editorView: $editor,
+                           selection: $selection, edit: edit, followFootnote: showFootnote) { status = $0 }
+            if editing {
+                if !content.footnotes.isEmpty {
+                    Divider()
+                    WordFootnotesPane(notes: content.footnotes,
+                                      labels: model.previewNeedsRefresh ? [:] : model.proof?.labels ?? [:],
+                                      expanded: $showingFootnotes,
+                                      jump: footnoteJump, edit: { number in
+                        guard editor?.hasMarkedText() != true, let text = content.footnotes[number] else { return }
+                        if footnoteJump?.number != number { showFootnote(number, nil) }
+                        citationRequest = .edit(number, text)
+                    }) { number in
+                        let anchor = footnoteJump?.number == number ? footnoteJump?.anchor : nil
+                        editor?.navigateToFootnote(number, in: content, preferred: anchor)
+                    }
+                }
+                Text(status.isEmpty ? hint : status)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(8)
+            }
+        }
+    }
+
+    private func exportPDF() {
+        guard editor?.hasMarkedText() != true else { NSSound.beep(); return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.nameFieldStringValue = (model.location?.deletingPathExtension().lastPathComponent ?? "文稿") + ".pdf"
+        panel.message = "请选择新文件名，已有文件将受到保护。"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try model.exportPDF(to: url) }
+        catch { NSAlert(error: error).runModal() }
+    }
+
+    private func jumpBack(_ hit: WordProof.Hit) {
+        guard model.content?.canEdit == true, !model.previewNeedsRefresh,
+              editor?.hasMarkedText() != true else { return }
+        destination = hit
+        if !editing { model.isEditing = true }
+        Task { @MainActor in finishJump() }
+    }
+
+    private func finishJump() {
+        guard let hit = destination, let editor, editing, editor.isEditable, let content = model.content else { return }
+        destination = nil
+        guard !model.previewNeedsRefresh, !editor.hasMarkedText() else { return }
+        editor.window?.makeFirstResponder(editor)
+        if let note = hit.note, editor.navigateToFootnote(note, in: content, preferred: hit.range) { return }
+        let length = editor.textStorage?.length ?? 0
+        let start = min(length, hit.range.location)
+        let line = NSRange(location: start, length: min(hit.range.length, length - start))
+        editor.setSelectedRange(NSRange(location: start, length: 0))
+        editor.scrollRangeToVisible(line)
+        if line.length > 0 { editor.showFindIndicator(for: line) }
     }
 
     private struct ParagraphRequest: Identifiable {
@@ -512,6 +601,7 @@ private struct WordDocumentWindow: View {
     }
 
     private func toggleEditor() {
+        guard editor?.hasMarkedText() != true else { NSSound.beep(); return }
         if editing {
             do { try model.refreshPreview() }
             catch { status = error.localizedDescription; return }
@@ -531,6 +621,7 @@ private struct WordDocumentWindow: View {
 
 private struct WordFootnotesPane: View {
     let notes: [Int: String]
+    let labels: [Int: String]
     @Binding var expanded: Bool
     let jump: WordFootnoteJump?
     let edit: (Int) -> Void
@@ -557,7 +648,7 @@ private struct WordFootnotesPane: View {
                                         navigate(number)
                                     } label: {
                                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                            Text("\(number)")
+                                            Text(labels[number] ?? String(number))
                                                 .foregroundStyle(Color.accentColor)
                                                 .frame(minWidth: 18, alignment: .trailing)
                                             Text(notes[number, default: ""])
