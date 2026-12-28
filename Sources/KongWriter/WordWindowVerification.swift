@@ -111,9 +111,15 @@ extension KongWriterWordDocument {
             throw WordTransferError.incompatible("同步预览未显示第二页新内容。")
         }
         pane.activate(page: target.page, point: CGPoint(x: target.rect.midX, y: target.rect.midY))
-        RunLoop.current.run(until: Date().addingTimeInterval(0.18))
+        // jumpBack schedules finishJump on the main actor. Wait for its selection
+        // on busy CI machines without changing the expected document offset.
+        let jumpDeadline = Date().addingTimeInterval(4)
+        repeat {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.04))
+            if let failure = model.previewFailure { throw WordTransferError.incompatible(failure) }
+        } while editor.selectedRange().location != target.range.location && Date() < jumpDeadline
         guard editor.selectedRange().location == target.range.location else {
-            throw WordTransferError.incompatible("预览未定位到正文。")
+            throw WordTransferError.incompatible("预览未定位到正文。目标位置 \(target.range.location)，实际位置 \(editor.selectedRange().location)。")
         }
         let selected = NSRange(location: target.range.location, length: 2)
         editor.setSelectedRange(selected)
