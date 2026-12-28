@@ -24,7 +24,19 @@ actor WritingHistory {
         try record(id: id, name: name, suffix: "kongwriter", bytes: draft.verifiedBytes())
     }
 
+    private let historyLock = NSLock()
+
+    nonisolated func recordSync(id: UUID, name: String, suffix: String, bytes: Data) throws {
+        historyLock.lock()
+        defer { historyLock.unlock() }
+        try storeVersion(id: id, name: name, suffix: suffix, bytes: bytes)
+    }
+
     func record(id: UUID, name: String, suffix: String, bytes: Data) throws {
+        try recordSync(id: id, name: name, suffix: suffix, bytes: bytes)
+    }
+
+    private nonisolated func storeVersion(id: UUID, name: String, suffix: String, bytes: Data) throws {
         _ = try WriterLimits.checked(bytes)
         guard ["kongwriter", "docx", "md", "txt", "html"].contains(suffix) else { throw CocoaError(.fileWriteUnknown) }
         let directory = root.appending(path: id.uuidString)
@@ -90,13 +102,13 @@ actor WritingHistory {
         return bytes
     }
 
-    private func isFolder(_ url: URL) -> Bool {
+    private nonisolated func isFolder(_ url: URL) -> Bool {
         guard UUID(uuidString: url.lastPathComponent) != nil,
               let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return false }
         return values.isDirectory == true && values.isSymbolicLink == false
     }
 
-    private func points(in directory: URL) throws -> [Point] {
+    private nonisolated func points(in directory: URL) throws -> [Point] {
         let fm = FileManager.default
         let versions = try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
                                                   options: [.skipsHiddenFiles])
@@ -112,6 +124,8 @@ actor WritingHistory {
     }
 
     func all() throws -> [Point] {
+        historyLock.lock()
+        defer { historyLock.unlock() }
         guard FileManager.default.fileExists(atPath: root.path) else { return [] }
         return try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
             .filter { isFolder($0) }.flatMap { (try? points(in: $0)) ?? [] }.sorted { $0.date > $1.date }

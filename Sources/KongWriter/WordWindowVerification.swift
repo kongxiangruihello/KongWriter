@@ -97,6 +97,12 @@ extension KongWriterWordDocument {
         guard refused, try Data(contentsOf: url) == proof.data else {
             throw WordTransferError.incompatible("预览导出内容或保护已有文件的行为异常。")
         }
+        let baseline = SaveBaseline()
+        let oldBytes = Data("original".utf8), copyBytes = Data("copy".utf8)
+        baseline.accept(oldBytes)
+        try baseline.checkAndStage(existing: nil, output: copyBytes)
+        guard baseline.confirm(copyBytes, commit: false), baseline.accepts(oldBytes),
+              !baseline.accepts(copyBytes) else { throw WordTransferError.malformed }
         let before = editor.string
         let span = (before as NSString).range(of: "Second page")
         let line = WordProof.Hit(page: target.page, range: span, rect: target.rect, note: nil, picture: false)
@@ -111,6 +117,7 @@ extension KongWriterWordDocument {
         guard let undoManager, undoManager.canUndo else { throw WordTransferError.malformed }
         undoManager.undo()
         guard model.content?.text.string == before else { throw WordTransferError.incompatible("页面修改撤销失败。") }
+        try WordRecovery.flushAll()
         let long = String(repeating: "学术段落中的春秋经传。", count: 900)
         let expanded = before.replacingOccurrences(of: "Second page", with: long)
         try editText(expanded)

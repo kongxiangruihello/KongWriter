@@ -1,5 +1,15 @@
 # 版本历史
 
+## v0.3.6
+
+KongWriter 0.3.6（构建 50）
+
+- 关闭文稿及准备更新时，等待 DOCX 恢复记录写入完成。大型文档关闭时可能需要稍候。
+- 另存到新路径时单独检查目标文件。保存副本后仍按原文件检测外部修改。
+- 页面编辑期间点击窗口外部会保留输入，取消时确认是否放弃修改。
+
+适用于 Apple 芯片 Mac，macOS 15 及以上。个人版采用临时签名，未经 Apple 公证。[回退至 0.3.5](https://github.com/kongxiangruihello/KongWriter/releases/tag/v0.3.5)
+
 ## v0.3.5
 
 KongWriter 0.3.5（构建 49）

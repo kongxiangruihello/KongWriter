@@ -114,11 +114,14 @@ final class KongWriterWordDocument: NSDocument {
                               for saveOperation: NSDocument.SaveOperationType) throws {
         do {
             try FileSafety.preflight(url, bytes: 0)
+            let separate = saveOperation == .saveAsOperation || saveOperation == .saveToOperation
+            baseline.setIndependentDestination(separate ? url : nil)
+            defer { baseline.setIndependentDestination(nil) }
             try super.writeSafely(to: url, ofType: typeName, for: saveOperation)
-            if saveOperation == .saveOperation || saveOperation == .saveAsOperation ||
+            if saveOperation == .saveOperation || separate ||
                 saveOperation == .autosaveInPlaceOperation {
                 let actual = try ManuscriptVersions.read(url, limit: Self.limit)
-                guard baseline.confirm(actual) else {
+                guard baseline.confirm(actual, commit: saveOperation != .saveToOperation) else {
                     throw WordTransferError.incompatible("保存后磁盘内容未通过校验，请另存副本。")
                 }
             }
@@ -138,6 +141,12 @@ final class KongWriterWordDocument: NSDocument {
             throw CocoaError(.fileWriteUnknown)
         }
         let output = try WriterLimits.checked(content.encoded())
+        if let destination = baseline.independentDestination,
+           destination.standardizedFileURL.resolvingSymlinksInPath() != fileURL?.standardizedFileURL.resolvingSymlinksInPath() {
+            try FileSafety.preflight(destination, bytes: output.count)
+            try baseline.checkAndStage(existing: nil, output: output)
+            return output
+        }
         if let fileURL { try FileSafety.preflight(fileURL, bytes: output.count) }
         let existing: Data?
         if let fileURL, FileManager.default.fileExists(atPath: fileURL.path) {

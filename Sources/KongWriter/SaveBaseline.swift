@@ -8,6 +8,9 @@ final class SaveBaseline: @unchecked Sendable, Equatable {
     private var candidate: SHA256.Digest?
     private var externallyChanged = false
     private var target: URL?
+    private var independent: URL?
+    func setIndependentDestination(_ url: URL?) { lock.withLock { independent = url } }
+    var independentDestination: URL? { lock.withLock { independent } }
     private var revision = UUID()
 
     func bind(_ url: URL?) {
@@ -59,12 +62,12 @@ final class SaveBaseline: @unchecked Sendable, Equatable {
         candidate = next
     }
 
-    func confirm(_ actual: Data) -> Bool {
+    func confirm(_ actual: Data, commit: Bool = true) -> Bool {
         let digest = SHA256.hash(data: actual)
         lock.lock()
         defer { lock.unlock() }
         guard digest == (candidate ?? committed) else { return false }
-        committed = digest
+        if commit { committed = digest }
         candidate = nil
         return true
     }

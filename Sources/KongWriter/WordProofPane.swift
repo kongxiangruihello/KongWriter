@@ -139,7 +139,6 @@ final class WordProofView: PDFView {
     var jump: ((WordProof.Hit) -> Void)?
     private(set) var proof: WordProof?
     fileprivate var draft: ((WordProof.Hit) -> PageDraft?)?
-    private var popover: NSPopover?
     private var caret: Int?
 
     func configure() {
@@ -167,13 +166,15 @@ final class WordProofView: PDFView {
     func activate(page: Int, point: CGPoint) {
         guard let target = proof?.hit(page: page, point: point) else { return }
         if let draft {
-            guard let entry = draft(target), let sheet = document?.page(at: page) else { return }
-            popover?.close()
-            let panel = NSPopover()
-            panel.behavior = .transient
-            panel.contentViewController = NSHostingController(rootView: PageDraftEditor(entry: entry) { [weak panel] in panel?.close() })
-            popover = panel
-            panel.show(relativeTo: convert(target.rect, from: sheet), of: self, preferredEdge: .minY)
+            guard let entry = draft(target), let window, window.attachedSheet == nil else { return }
+            let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 410, height: 300),
+                                styleMask: [.titled], backing: .buffered, defer: false)
+            panel.title = "页面编辑"
+            panel.contentViewController = NSHostingController(rootView: PageDraftEditor(entry: entry) {
+                [weak panel] in
+                if let panel { panel.sheetParent?.endSheet(panel) }
+            })
+            window.beginSheet(panel)
         } else { jump?(target) }
     }
 
@@ -208,6 +209,7 @@ private struct PageDraftEditor: View {
     let close: () -> Void
     @State private var text: String
     @State private var failure: String?
+    @State private var confirmDiscard = false
     @FocusState private var focused: Bool
 
     init(entry: PageDraft, close: @escaping () -> Void) {
@@ -223,7 +225,14 @@ private struct PageDraftEditor: View {
             if let failure { Text(failure).font(.caption).foregroundStyle(.red) }
             HStack {
                 Spacer()
-                Button("取消", action: close)
+                Button("取消") {
+                    if text.utf8.elementsEqual(entry.text.utf8) { close() }
+                    else { confirmDiscard = true }
+                }.keyboardShortcut(.cancelAction)
+                .alert("放弃尚未应用的文字修改？", isPresented: $confirmDiscard) {
+                    Button("继续编辑", role: .cancel) { focused = true }
+                    Button("放弃修改", role: .destructive, action: close)
+                }
                 Button("应用") {
                     do { try entry.apply(text); close() }
                     catch { failure = error.localizedDescription }

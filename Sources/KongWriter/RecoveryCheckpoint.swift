@@ -112,7 +112,12 @@ enum RecoveryCheckpoint {
     }
 
     static func flushAll() throws {
-        for id in Array(pending.keys) { try flush(id) }
+        var failure: Error?
+        for id in Array(pending.keys) {
+            do { try flush(id) } catch { failure = error }
+        }
+        do { try WordRecovery.flushAll() } catch { failure = error }
+        if let failure { throw failure }
     }
 
     // An index is disposable. It is never consulted when opening a manuscript.
