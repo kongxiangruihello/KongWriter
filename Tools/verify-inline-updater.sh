@@ -38,7 +38,9 @@ feed = Path(sys.argv[1])
 payload = feed.read_bytes()
 expected = b"/releases/download/v0.3.6/"
 assert expected in payload
-feed.write_bytes(payload.replace(expected, b"/releases/download/v0.3.6/", 1))
+modified = payload.replace(expected, b"/releases/download/invalid/", 1)
+assert modified != payload
+feed.write_bytes(modified)
 PYTAMPER
 if "$tool" --verify --ed-key-file "$scratch/ed-key" "$scratch/appcast.xml" >/dev/null 2>&1; then
     echo "A modified signed update feed unexpectedly passed verification." >&2
