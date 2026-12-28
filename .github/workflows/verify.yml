@@ -1,7 +1,7 @@
 name: Verify KongWriter probes
 on:
   push:
-    branches: [main, inline-update-verification]
+    branches: [main, inline-update-verification, release/kongwriter-0.3.7]
   pull_request:
   workflow_dispatch:
   workflow_call:
