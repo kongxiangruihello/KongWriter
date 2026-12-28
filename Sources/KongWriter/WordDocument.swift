@@ -237,19 +237,25 @@ final class KongWriterWordDocument: NSDocument {
         }
         let old = original.text.string
         let fragment = String(old[range])
-        guard let diff = WordTextReplacement.resolve(from: fragment, to: value, proposed: nil) else { return }
-        let change = WordTextReplacement(range: NSRange(location: hit.range.location + diff.range.location,
-                                                         length: diff.range.length), value: diff.value)
+        let changes = try WordTextReplacement.pageChanges(from: fragment, to: value, base: hit.range.location)
+        guard !changes.isEmpty else { return }
         let expected = old.replacingCharacters(in: range, with: value)
-        let copy = try DocxTransfer.openOriginal(original.encoded())
-        guard let revised = copy.original else { throw WordTransferError.malformed }
-        if diff.value.contains("\n") || (old as NSString).substring(with: change.range).contains("\n") {
-            replaceContent(try revised.structuralEdit(change, expected: expected), actionName: "页面编辑")
-        } else {
-            try revised.replaceValidated(change)
-            guard revised.text.string.utf16.elementsEqual(expected.utf16) else { throw WordTransferError.malformed }
-            replaceContent(revised, actionName: "页面编辑")
+        let snapshot = try original.snapshot()
+        let copy = try DocxTransfer.openOriginal(snapshot.original, replacing: snapshot.replacements)
+        guard var revised = copy.original else { throw WordTransferError.malformed }
+        // Right to left, on a private copy. Reject the entire edit if any protected span fails.
+        for change in changes {
+            let current = revised.text.string as NSString
+            if change.value.contains("\n") || current.substring(with: change.range).contains("\n") {
+                let next = current.replacingCharacters(in: change.range, with: change.value)
+                revised = try revised.structuralEdit(change, expected: next)
+            } else {
+                try revised.replaceValidated(change)
+            }
         }
+        guard revised.text.string.utf16.elementsEqual(expected.utf16),
+              revised.footnotes == original.footnotes else { throw WordTransferError.malformed }
+        replaceContent(revised, actionName: "页面编辑")
     }
 
     func editFootnote(_ number: Int, source: String) throws {

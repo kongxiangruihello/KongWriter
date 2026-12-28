@@ -49,7 +49,45 @@ extension KongWriterWordDocument {
         }
     }
 
+    private func verifyMultiplePageChanges() throws {
+        let sample = "甲林乐知乙"
+        let base = try DocxTransfer.openOriginal(DocxTransfer.blankDocument())
+        guard let original = base.original else { throw WordTransferError.malformed }
+        let introduction = WordTextReplacement(range: NSRange(location: 0, length: 0), value: sample)
+        let populated = try original.structuralEdit(introduction, expected: sample + original.text.string)
+        let formatted = try populated.applying(.bold(true), to: NSRange(location: 1, length: 3))
+        let withNote = try formatted.encoded(selection: NSRange(location: 4, length: 0), citation: "《万国公报》")
+        guard let file = try DocxTransfer.openOriginal(withNote).original,
+              !file.footnotes.isEmpty else { throw WordTransferError.malformed }
+        let source = file.text.string
+        let replacement = source.replacingOccurrences(of: "甲", with: "前言")
+            .replacingOccurrences(of: "乙", with: "结语")
+        let edits = try WordTextReplacement.pageChanges(from: source, to: replacement, base: 0)
+        guard edits.count == 2 else { throw WordTransferError.malformed }
+        for edit in edits { try file.replaceValidated(edit) }
+        guard let check = try DocxTransfer.openOriginal(file.encoded()).original,
+              check.text.string == replacement, check.footnotes == file.footnotes,
+              let font = check.text.attribute(.font, at: 2, effectiveRange: nil) as? NSFont,
+              font.fontDescriptor.symbolicTraits.contains(.bold) else {
+            throw WordTransferError.incompatible("多处校订未保留中间的粗体和脚注。")
+        }
+        let cases = [("甲𠀀👩‍🏫乙", "新𠀀👩‍🏫尾"), ("甲甲丙乙乙", "乙丙甲"), ("e\u{301}中甲", "é中乙"),
+                     ("甲" + String(repeating: "学", count: 9000) + "乙",
+                      "左" + String(repeating: "学", count: 9000) + "右")]
+        for (old, new) in cases {
+            let reconstructed = NSMutableString(string: "前" + old + "后")
+            for change in try WordTextReplacement.pageChanges(from: old, to: new, base: 1) {
+                reconstructed.replaceCharacters(in: change.range, with: change.value)
+            }
+            guard (reconstructed as String).utf8.elementsEqual(("前" + new + "后").utf8) else {
+                throw WordTransferError.malformed
+            }
+        }
+        Swift.print("Multi-range page edits preserved bold text, footnotes and Unicode.")
+    }
+
     func verifyPairedProof(_ editor: WordBodyTextView) throws {
+        try verifyMultiplePageChanges()
         guard let root = editor.window?.contentView else { throw WordTransferError.malformed }
         func find(_ view: NSView) -> WordProofView? {
             if let surface = view as? WordProofView { return surface }

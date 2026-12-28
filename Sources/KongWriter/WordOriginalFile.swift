@@ -269,7 +269,7 @@ final class WordOriginalFile {
             return element
         }
 
-        let changed = try spans.filter { $0.value != $0.original }.map { (try target(of: $0), $0.value) }
+        let changed = try spans.filter { !$0.value.utf8.elementsEqual($0.original.utf8) }.map { (try target(of: $0), $0.value) }
         var formatted = Set<ObjectIdentifier>()
         if let format {
             guard selection.location >= 0, selection.location <= storage.length,
