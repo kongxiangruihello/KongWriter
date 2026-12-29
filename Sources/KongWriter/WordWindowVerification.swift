@@ -230,7 +230,7 @@ extension KongWriterWordDocument {
               try DocxTransfer.openOriginal(content.encoded()).original?.text.string == result else {
             throw WordTransferError.incompatible("跨页中文输入或 DOCX 回读失败。")
         }
-        print("Continuous paper: native page gap, cross-page delete, undo, IME commit and DOCX readback passed.")
+        Swift.print("Continuous paper: native page gap, cross-page delete, undo, IME commit and DOCX readback passed.")
     }
 
     private func verifyMultiplePageChanges() throws {
