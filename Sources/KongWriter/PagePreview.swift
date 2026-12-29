@@ -384,10 +384,15 @@ enum PageComposer {
                 }
                 return numbers
             }
-            return marker.matches(in: text.string, range: range).compactMap { match in
-                let number = Int(plain.substring(with: match.range(at: 1)))
-                return number.flatMap { included.contains($0) || noteByNumber[$0] == nil ? nil : $0 }
+            let source = text.string
+            let characters = source as NSString
+            var numbers: [Int] = []
+            for match in marker.matches(in: source, range: range) {
+                guard let number = Int(characters.substring(with: match.range(at: 1))),
+                      !included.contains(number), noteByNumber[number] != nil else { continue }
+                numbers.append(number)
             }
+            return numbers
         }
         func noteText(_ number: Int, label: String) -> NSAttributedString {
             if let styled = wordNotes[number] {
