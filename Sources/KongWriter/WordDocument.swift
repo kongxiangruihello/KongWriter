@@ -556,7 +556,7 @@ private struct WordDocumentWindow: View {
         return VStack(spacing: 0) {
             WordBodyEditor(content: content, editing: editing, editorView: $editor,
                            selection: $selection, edit: edit, followFootnote: showFootnote,
-                           format: applyFormat, citation: requestCitation) { status = $0 }
+                           format: format, citation: { citationRequest = .insert($0) }) { status = $0 }
             if editing {
                 if !content.footnotes.isEmpty {
                     Divider()

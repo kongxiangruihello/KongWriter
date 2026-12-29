@@ -8,8 +8,8 @@ struct WordBodyEditor: NSViewRepresentable {
     @Binding var selection: NSRange
     let edit: (String, WordTextReplacement?) throws -> Void
     let followFootnote: (Int, NSRange) -> Void
-    let format: (WordFormat) -> Void
-    let citation: () -> Void
+    let format: (WordFormat, NSRange) throws -> Void
+    let citation: (NSRange) -> Void
     let report: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -37,10 +37,19 @@ struct WordBodyEditor: NSViewRepresentable {
         view.followFootnote = { [weak coordinator = context.coordinator] number, range in
             coordinator?.editor.followFootnote(number, range)
         }
-        view.formatCommand = { [weak coordinator = context.coordinator] command in
-            coordinator?.editor.format(command)
+        // Capture the selection on the receiving text view even while the
+        // window's SwiftUI editor binding is still being installed.
+        view.formatCommand = { [weak coordinator = context.coordinator, weak view] command in
+            guard let view, let coordinator else { return }
+            view.scheduleFormat(command, apply: coordinator.editor.format) { [weak coordinator] error in
+                coordinator?.editor.report(error?.localizedDescription ?? "")
+                if error != nil { NSSound.beep() }
+            }
         }
-        view.citationCommand = { [weak coordinator = context.coordinator] in coordinator?.editor.citation() }
+        view.citationCommand = { [weak coordinator = context.coordinator, weak view] in
+            guard let view else { return }
+            coordinator?.editor.citation(view.selectedRange())
+        }
         scroll.documentView = view
         view.isEditable = editing
         context.coordinator.load(view, content: content)

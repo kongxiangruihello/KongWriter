@@ -79,9 +79,12 @@ struct KongWriterLauncher {
             try document.editText(edited)
             let selected = (edited as NSString).range(of: "后的")
             let currentEditor = try document.verifyEditorWindow()
-            currentEditor.window?.makeFirstResponder(currentEditor)
+            guard currentEditor.window?.makeFirstResponder(currentEditor) == true,
+                  currentEditor.window?.firstResponder === currentEditor, currentEditor.formatCommand != nil
+            else { throw WordTransferError.incompatible("正文编辑器尚未接收键盘操作。") }
             currentEditor.setSelectedRange(selected)
-            guard let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            guard currentEditor.selectedRange() == selected, !currentEditor.hasMarkedText(),
+                  let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
                 timestamp: 0, windowNumber: currentEditor.window?.windowNumber ?? 0, context: nil,
                 characters: "u", charactersIgnoringModifiers: "u", isARepeat: false, keyCode: 32),
                 currentEditor.performKeyEquivalent(with: key) else { throw WordTransferError.malformed }
@@ -92,7 +95,10 @@ struct KongWriterLauncher {
                    WordTextStyle.underline.active(attributes) { break }
             }
             guard let attributes = currentEditor.textStorage?.attributes(at: selected.location, effectiveRange: nil),
-                  WordTextStyle.underline.active(attributes), currentEditor.selectedRange() == selected else {
+                  WordTextStyle.underline.active(attributes) else {
+                throw WordTransferError.incompatible("下划线快捷键未写入正文。")
+            }
+            guard currentEditor.selectedRange() == selected else {
                 throw WordTransferError.incompatible("下划线快捷键未保留选区。")
             }
             try document.apply(.size(18), to: selected)
