@@ -363,6 +363,8 @@ def verify_word_preview(executable, directory):
     assert [run.text for run in reopened.paragraphs[0].runs] == ["修改", "后的", "论文标题"]
     assert reopened.paragraphs[0].runs[1].underline is True
     assert reopened.paragraphs[0].runs[1].font.size.pt == 18
+    assert str(reopened.paragraphs[0].runs[1].font.color.rgb) == "17365D"
+    assert reopened.paragraphs[0].runs[1]._r.find("./" + qn("w:rPr") + "/" + qn("w:highlight")).get(qn("w:val")) == "yellow"
     assert reopened.paragraphs[0]._p.find(".//" + qn("w:bottom")) is not None
     assert reopened.paragraphs[1]._p.find(".//" + qn("w:footnoteReference")) is not None
     assert reopened.paragraphs[2].text == "Second page"

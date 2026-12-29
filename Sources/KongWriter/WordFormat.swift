@@ -4,6 +4,8 @@ import AppKit
 @MainActor
 enum WordFormat {
     case font(String)
+    case ink(String), highlight(String), clear, paint([WordFormat])
+    case families(String, String), halfPoints(Int), lineSpacing(Int)
     case size(Int)
     case bold(Bool)
     case italic(Bool)
@@ -16,13 +18,23 @@ enum WordFormat {
 
     var formatsParagraph: Bool {
         switch self {
-        case .alignment, .paragraph: true
+        case .alignment, .paragraph, .lineSpacing: true
         default: false
         }
     }
 
     func apply(to container: XMLElement) throws {
         switch self {
+        case .paint(let commands):
+            for command in commands { try command.apply(to: container) }
+        case .lineSpacing(let units):
+            let properties = Self.child("pPr", in: container, first: true)
+            let spacing = Self.child("spacing", in: properties, before: [
+                "ind", "contextualSpacing", "mirrorIndents", "suppressOverlap", "jc", "textDirection",
+                "textAlignment", "textboxTightWrap", "outlineLvl", "divId", "cnfStyle", "rPr", "sectPr", "pPrChange"
+            ])
+            Self.set("line", String(units), on: spacing)
+            Self.set("lineRule", "auto", on: spacing)
         case .paragraph(let change):
             try change.apply(to: Self.child("pPr", in: container, first: true))
         case .alignment(let alignment):
@@ -45,6 +57,24 @@ enum WordFormat {
                 return Self.child(name, in: properties, before: Set(following))
             }
             switch self {
+            case .clear:
+                let removable: Set<String> = ["rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps",
+                    "strike", "dstrike", "color", "spacing", "w", "kern", "position", "sz", "szCs",
+                    "highlight", "u", "shd", "vertAlign", "outline", "shadow", "emboss", "imprint"]
+                for node in DocxTransfer.elements(properties) where node.uri == DocxTransfer.wordNamespace
+                    && removable.contains(node.localName ?? "") { node.detach() }
+            case .ink(let hex):
+                let color = property("color")
+                for key in ["themeColor", "themeTint", "themeShade"] {
+                    color.attribute(forLocalName: key, uri: DocxTransfer.wordNamespace)?.detach()
+                }
+                Self.set("val", hex, on: color)
+            case .highlight(let name): Self.set("val", name, on: property("highlight"))
+            case .families(let latin, let asian):
+                let fonts = property("rFonts")
+                for key in ["ascii", "hAnsi", "eastAsia"] { Self.set(key, key == "eastAsia" ? asian : latin, on: fonts) }
+            case .halfPoints(let points):
+                for key in ["sz", "szCs"] { Self.set("val", String(points), on: property(key)) }
             case .font(let name):
                 let fonts = property("rFonts")
                 for key in ["ascii", "hAnsi", "eastAsia", "cs"] {
@@ -63,7 +93,7 @@ enum WordFormat {
                 Self.set("val", enabled ? "1" : "0", on: property("strike"))
                 for item in DocxTransfer.wordChildren(properties, named: "dstrike") { item.detach() }
             case .vertical(let position): Self.set("val", position.rawValue, on: property("vertAlign"))
-            case .alignment, .paragraph: break
+            case .alignment, .paragraph, .paint, .lineSpacing: break
             }
         }
     }

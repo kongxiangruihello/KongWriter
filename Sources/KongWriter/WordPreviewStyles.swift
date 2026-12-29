@@ -210,6 +210,10 @@ final class WordPreviewStyles {
         if let fill = Self.value("shd", keys: ["fill"], in: properties), let background = DocxTransfer.rgb(fill) {
             attributes[.backgroundColor] = background
         }
+        if let name = Self.value("highlight", in: properties), let mark = WordPalette.highlight(name) {
+            attributes[.wordHighlight] = name
+            attributes[.backgroundColor] = mark
+        }
         if let underline = Self.value("u", in: properties), !["none", "nil"].contains(underline) {
             attributes[.underlineStyle] = underline == "double" ? NSUnderlineStyle.double.rawValue : NSUnderlineStyle.single.rawValue
         }
@@ -242,6 +246,9 @@ final class WordPreviewStyles {
         let lowered = style.vertical == "subscript"
         let size = raised || lowered ? style.size * 0.70 : style.size
         var attributes = style.attributes
+        attributes[.wordLatinFamily] = style.western
+        attributes[.wordAsianFamily] = style.eastAsian
+        attributes[.wordSourceSize] = style.size
         attributes[.wordItalic] = style.italic
         attributes[.wordVertical] = style.vertical
         if raised || lowered { attributes[.baselineOffset] = style.size * (raised ? 0.32 : -0.18) }

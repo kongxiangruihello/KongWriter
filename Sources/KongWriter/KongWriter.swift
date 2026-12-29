@@ -102,6 +102,8 @@ struct KongWriterLauncher {
                 throw WordTransferError.incompatible("下划线快捷键未保留选区。")
             }
             try document.apply(.size(18), to: selected)
+            try document.apply(.ink("17365D"), to: selected)
+            try document.apply(.highlight("yellow"), to: selected)
             RunLoop.current.run(until: Date().addingTimeInterval(0.12))
             let caret = NSRange(location: selected.location, length: 0)
             editor.setSelectedRange(caret)

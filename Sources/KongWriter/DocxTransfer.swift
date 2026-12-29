@@ -241,6 +241,10 @@ enum DocxTransfer {
             if name == "sectPr" { sectionOrdinal += 1 }
             if name == "pgSz" { changes.append("第 \(max(1, sectionOrdinal)) 节纸张改用 A4") }
             if name == "pgMar" { changes.append("第 \(max(1, sectionOrdinal)) 节页边距改用 KongWriter 默认值") }
+            if name == "highlight", originalBytes != nil,
+               let mark = attribute("val", of: element), mark == "none" || WordPalette.highlight(mark) != nil {
+                continue
+            }
             if let label = issueNames[name] {
                 let position = switch name {
                 case "headerReference", "footerReference": "第 \(max(1, sectionOrdinal)) 节"
@@ -328,7 +332,7 @@ enum DocxTransfer {
                     if vertical == "subscript" { attributes[.superscript] = -1 }
                 }
                 attributes[.foregroundColor] = wordChildren(properties, named: "color").first.flatMap { rgb(attribute("val", of: $0)) }
-                attributes[.backgroundColor] = wordChildren(properties, named: "shd").first.flatMap { rgb(attribute("fill", of: $0)) }
+                attributes[.backgroundColor] = WordPalette.highlight(wordChildren(properties, named: "highlight").first.flatMap { attribute("val", of: $0) }) ?? wordChildren(properties, named: "shd").first.flatMap { rgb(attribute("fill", of: $0)) }
                 var value = ""
                 for child in elements(run) {
                     switch child.localName {
@@ -593,7 +597,7 @@ enum DocxTransfer {
                        blue: CGFloat(number & 255) / 255, alpha: 1)
     }
 
-    private static func rgbHex(_ color: NSColor?) -> String? {
+    static func rgbHex(_ color: NSColor?) -> String? {
         guard let color, color != .textColor, let rgb = color.usingColorSpace(.sRGB) else { return nil }
         return String(format: "%02X%02X%02X", Int((rgb.redComponent * 255).rounded()),
                       Int((rgb.greenComponent * 255).rounded()), Int((rgb.blueComponent * 255).rounded()))

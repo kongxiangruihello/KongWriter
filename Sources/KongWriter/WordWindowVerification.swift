@@ -96,6 +96,44 @@ extension KongWriterWordDocument {
         }
     }
 
+    private func verifyEditingTools(_ file: WordOriginalFile) throws {
+        let first = NSRange(location: 0, length: 1)
+        let target = NSRange(location: file.text.length - 1, length: 1)
+        let tinted = try file.applying(.ink("C00000"), to: first)
+        let marked = try tinted.applying(.highlight("yellow"), to: first)
+        let brush = WordBrush()
+        brush.capture(marked.text.attributes(at: 0, effectiveRange: nil))
+        guard let paint = brush.sample else { throw WordTransferError.malformed }
+        let probe = KongWriterWordDocument()
+        defer { probe.close() }
+        probe.model.content = marked
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        probe.undoManager = undo
+        undo.beginUndoGrouping()
+        try probe.apply(paint, to: target)
+        undo.endUndoGrouping()
+        guard let painted = probe.model.content, undo.canUndo else { throw WordTransferError.malformed }
+        undo.undo()
+        guard probe.model.content === marked else { throw WordTransferError.incompatible("格式刷撤销失败。") }
+        undo.redo()
+        guard probe.model.content === painted else { throw WordTransferError.incompatible("格式刷重做失败。") }
+        let spaced = try painted.applying(.lineSpacing(360), to: first)
+        guard let saved = try DocxTransfer.openOriginal(spaced.encoded()).original,
+              saved.footnotes == file.footnotes, saved.text.string == file.text.string,
+              saved.paragraphSettings(at: 0).lineMode == .oneAndHalf,
+              saved.text.attribute(.wordHighlight, at: target.location, effectiveRange: nil) as? String == "yellow",
+              DocxTransfer.rgbHex(saved.text.attribute(.foregroundColor, at: target.location, effectiveRange: nil) as? NSColor) == "C00000"
+        else { throw WordTransferError.incompatible("格式刷或行距回读失败。") }
+        let clear = try saved.applying(.clear, to: target)
+        guard clear.text.attribute(.wordHighlight, at: target.location, effectiveRange: nil) == nil,
+              clear.text.attribute(.wordHighlight, at: 0, effectiveRange: nil) as? String == "yellow",
+              clear.paragraphSettings(at: 0).lineMode == .oneAndHalf,
+              WordSmartPaste.joined("林乐\r\n知。\n第二段\n\nNew\nYork") == "林乐知。\n第二段\n\nNew York",
+              WordSmartPaste.joined("甲\t乙\n丙\t丁\n  缩进") == "甲\t乙\n丙\t丁\n  缩进",
+              WordSmartPaste.normalized("甲\r\n乙") == "甲\n乙" else { throw WordTransferError.malformed }
+    }
+
     private func verifyInlineFormatting(_ file: WordOriginalFile) throws {
         let full = NSRange(location: 0, length: file.text.length)
         let marked = try file.applying(.strike(true), to: full)
@@ -126,6 +164,7 @@ extension KongWriterWordDocument {
         guard let file = try DocxTransfer.openOriginal(withNote).original,
               !file.footnotes.isEmpty else { throw WordTransferError.malformed }
         try verifyInlineFormatting(file)
+        try verifyEditingTools(file)
         let source = file.text.string
         let replacement = source.replacingOccurrences(of: "甲", with: "前言")
             .replacingOccurrences(of: "乙", with: "结语")

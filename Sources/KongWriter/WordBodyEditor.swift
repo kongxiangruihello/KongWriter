@@ -203,7 +203,28 @@ class WordDropTextView: NSTextView {
 }
 
 final class WordBodyTextView: WordDropTextView {
+    let brush = WordBrush()
     var formatCommand: ((WordFormat) -> Void)?
+
+    func useBrush() {
+        guard isEditable, !hasMarkedText(), let storage = textStorage, storage.length > 0 else { return }
+        if brush.sample != nil {
+            if selectedRange().length == 0 { brush.cancel() } else { brush.apply(to: self) }
+        } else {
+            brush.capture(storage.attributes(at: min(selectedRange().location, storage.length - 1), effectiveRange: nil))
+            window?.makeFirstResponder(self)
+        }
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if brush.sample != nil { brush.cancel(); return }
+        super.cancelOperation(sender)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        super.mouseUp(with: event)
+        brush.apply(to: self)
+    }
     var citationCommand: (() -> Void)?
 
     @objc func toggleWriterBold(_ sender: Any?) { toggleStyle(.bold) }
@@ -224,11 +245,15 @@ final class WordBodyTextView: WordDropTextView {
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if flags == [.command, .option], key == "f" { citationCommand?(); return true }
         if flags == [.command, .shift] {
+            if key == "v" { smartPaste(); return true }
             if key == "x" { toggleStyle(.strike); return true }
             if key == "=" || key == "+" { toggleStyle(.raised); return true }
         }
         if flags == .command {
             switch key {
+            case "1": formatCommand?(.lineSpacing(240))
+            case "5": formatCommand?(.lineSpacing(360))
+            case "2": formatCommand?(.lineSpacing(480))
             case "b": toggleStyle(.bold)
             case "i": toggleStyle(.italic)
             case "u": toggleStyle(.underline)
@@ -253,6 +278,7 @@ final class WordBodyTextView: WordDropTextView {
             return
         }
         super.mouseDown(with: event)
+        if NSEvent.pressedMouseButtons == 0 { brush.apply(to: self) }
     }
 
     func activateFootnote(atScreenPoint point: NSPoint) -> Bool {
@@ -318,9 +344,16 @@ final class WordBodyTextView: WordDropTextView {
         insertText("\u{2028}", replacementRange: selectedRange())
     }
 
+    func smartPaste() {
+        guard isEditable, !hasMarkedText(), let plain = NSPasteboard.general.string(forType: .string) else { return }
+        brush.cancel()
+        window?.makeFirstResponder(self)
+        insertText(WordSmartPaste.joined(plain), replacementRange: selectedRange())
+    }
+
     override func paste(_ sender: Any?) {
         guard let plain = NSPasteboard.general.string(forType: .string) else { pasteAsPlainText(sender); return }
-        insertText(plain.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n"),
-                   replacementRange: selectedRange())
+        brush.cancel()
+        insertText(WordSmartPaste.normalized(plain), replacementRange: selectedRange())
     }
 }

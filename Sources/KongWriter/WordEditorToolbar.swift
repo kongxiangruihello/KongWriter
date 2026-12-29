@@ -37,7 +37,7 @@ struct WordEditorToolbar: View {
     }
 
     private func actionRow(compact: Bool) -> some View {
-        ToolbarItems {
+        WordToolbarRow {
             Button(action: save) { Label("保存 DOCX", systemImage: "square.and.arrow.down") }
             if !compact {
                 Button("撤销", systemImage: "arrow.uturn.backward") { editor?.undoManager?.undo() }
@@ -46,6 +46,10 @@ struct WordEditorToolbar: View {
                     .disabled(editor == nil)
                 Button("查找", systemImage: "magnifyingglass", action: find)
                     .disabled(editor == nil)
+            }
+            if !compact {
+                Button("智能粘贴", systemImage: "clipboard") { editor?.smartPaste() }
+                    .help("合并疑似 PDF 折行，⇧⌘V").disabled(editor == nil)
             }
             Button("段落", systemImage: "paragraphsign", action: paragraph)
                 .help("段落设置")
@@ -64,6 +68,7 @@ struct WordEditorToolbar: View {
                     Button("撤销") { editor?.undoManager?.undo() }
                     Button("重做") { editor?.undoManager?.redo() }
                     Button("查找", action: find)
+                    Button("智能粘贴  ⇧⌘V") { editor?.smartPaste() }
                     Button(paired ? "关闭同步预览" : "同步预览", action: togglePair)
                     Button("分页预览", action: preview)
                 } label: { Label("更多", systemImage: "ellipsis.circle") }
@@ -73,16 +78,27 @@ struct WordEditorToolbar: View {
     }
 
     private func formatRow(compact: Bool) -> some View {
-        ToolbarItems {
+        WordToolbarRow {
             fonts
             sizes
+            if let editor { WordBrushButton(editor: editor, brush: editor.brush) }
             formatButton(.bold, "bold")
             formatButton(.italic, "italic")
             if !compact {
                 formatButton(.underline, "underline")
                 formatButton(.strike, "strikethrough")
+                inkMenu
+                markMenu
+                Button { format(.clear) } label: { Image(systemName: "eraser").accessibilityLabel("清除字符格式") }
+                    .help("清除字符格式，保留段落设置").disabled(selection.length == 0)
             }
             Menu {
+                if compact {
+                    inkMenu
+                    markMenu
+                    Button("清除字符格式") { format(.clear) }
+                    Divider()
+                }
                 ForEach(WordTextStyle.allCases, id: \.self) { style in
                     Button { format(style.toggled(attributes)) } label: {
                         Label(style.rawValue + "  " + style.hint,
@@ -92,6 +108,7 @@ struct WordEditorToolbar: View {
             } label: { Image(systemName: "textformat.superscript").accessibilityLabel("字符格式") }
             .help("字符格式、上标和下标").disabled(selection.length == 0)
             Menu {
+                if compact { spacingMenu; Divider() }
                 ForEach(alignments.indices, id: \.self) { index in
                     let alignment = alignments[index]
                     Button(alignment.title, systemImage: alignment.icon) { format(.alignment(alignment.value)) }
@@ -101,8 +118,56 @@ struct WordEditorToolbar: View {
                     .accessibilityLabel("段落对齐")
             }
             .help("左对齐 ⌘L　居中 ⌘E　右对齐 ⌘R　两端对齐 ⌘J")
+            if !compact { spacingMenu }
         }
         .disabled(editor == nil)
+    }
+
+    private var inkMenu: some View {
+        Menu {
+            Button("自动颜色") { format(.ink("auto")) }
+            ForEach(WordPalette.ink.indices, id: \.self) { index in
+                let item = WordPalette.ink[index]
+                Button { format(.ink(item.1)) } label: { swatch(item.0, item.1) }
+            }
+        } label: {
+            Label("字体颜色", systemImage: "textformat")
+                .foregroundStyle(Color(nsColor: attributes[.foregroundColor] as? NSColor ?? .labelColor))
+                .labelStyle(.iconOnly)
+        }.help("字体颜色").disabled(selection.length == 0)
+    }
+
+    private var markMenu: some View {
+        Menu {
+            Button("无高亮") { format(.highlight("none")) }
+            ForEach(WordPalette.marks.indices, id: \.self) { index in
+                let item = WordPalette.marks[index]
+                Button { format(.highlight(item.1)) } label: { swatch(item.0, item.2) }
+            }
+        } label: {
+            Label("文字高亮", systemImage: "highlighter").labelStyle(.iconOnly)
+        }.help("文字高亮").disabled(selection.length == 0)
+    }
+
+    private func swatch(_ title: String, _ hex: String) -> some View {
+        Label { Text(title) } icon: {
+            Image(systemName: "circle.fill").foregroundStyle(Color(nsColor: DocxTransfer.rgb(hex) ?? .labelColor))
+        }
+    }
+
+    private var spacingMenu: some View {
+        Menu {
+            Button("单倍行距  ⌘1") { format(.lineSpacing(240)) }
+            Button("1.15 倍行距") { format(.lineSpacing(276)) }
+            Button("1.5 倍行距  ⌘5") { format(.lineSpacing(360)) }
+            Button("双倍行距  ⌘2") { format(.lineSpacing(480)) }
+            Button("2.5 倍行距") { format(.lineSpacing(600)) }
+            Button("3 倍行距") { format(.lineSpacing(720)) }
+            Divider()
+            Button("段落设置…", action: paragraph)
+        } label: {
+            Label("行距", systemImage: "arrow.up.and.down.text.horizontal").labelStyle(.iconOnly)
+        }.help("行距")
     }
 
     private var fonts: some View {
@@ -154,5 +219,27 @@ struct WordEditorToolbar: View {
         let menu = NSMenuItem()
         menu.tag = NSTextFinder.Action.showFindInterface.rawValue
         editor?.performTextFinderAction(menu)
+    }
+}
+
+// Reserve intrinsic widths for font menus. Distribute the remaining room
+// evenly so a wide font name does not force every button into overflow.
+private struct WordToolbarRow: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let minimum = sizes.reduce(CGFloat(0)) { $0 + $1.width } + CGFloat(max(0, sizes.count - 1)) * 7
+        let offered = proposal.width ?? minimum
+        return CGSize(width: offered.isFinite ? max(minimum, offered) : minimum, height: sizes.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let total = sizes.reduce(CGFloat(0)) { $0 + $1.width }
+        let gap = max(0, bounds.width - total) / CGFloat(max(1, sizes.count - 1))
+        var x = bounds.minX
+        for (i, view) in subviews.enumerated() {
+            view.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading, proposal: .unspecified)
+            x += sizes[i].width + gap
+        }
     }
 }
