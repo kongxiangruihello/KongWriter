@@ -144,31 +144,13 @@ enum WordCitation {
             }
             let lead = index == 0 ? String(old.prefix(while: { $0 == " " || $0 == "\t" })) : ""
             let value = lead + lines[index]
-            if old == value { continue }
+            if old.utf8.elementsEqual(value.utf8) { continue }
             if texts.isEmpty {
                 for separator in separators { separator.detach() }
                 try WordOriginalFile.write(value, to: paragraph)
-            } else if separators.isEmpty {
-                // Keep unchanged runs and their formatting on both sides of an edit.
-                let prefix = zip(old, value).prefix { $0 == $1 }.count
-                let oldLength = old.count
-                let suffix = zip(old.dropFirst(prefix).reversed(), value.dropFirst(prefix).reversed())
-                    .prefix { $0 == $1 }.count
-                let middle = String(value.dropFirst(prefix).dropLast(suffix))
-                var start = 0
-                var inserted = false
-                for text in texts {
-                    let original = text.stringValue ?? ""
-                    let end = start + original.count
-                    var replacement = String(original.prefix(max(0, prefix - start)))
-                    if !inserted && (end > prefix || text === texts.last) {
-                        replacement += middle
-                        inserted = true
-                    }
-                    replacement += original.suffix(max(0, end - (oldLength - suffix)))
-                    if replacement != original { try WordOriginalFile.write(replacement, to: text) }
-                    start = end
-                }
+            } else if separators.isEmpty || (lead.hasPrefix("\t") && separators.count == 1 && separators[0].localName == "tab") {
+                let body = separators.isEmpty ? value : String(value.dropFirst())
+                try reviseRuns(texts, to: body)
             } else {
                 let keepTab = lead == "\t" && separators.first?.localName == "tab"
                 for separator in separators.dropFirst(keepTab ? 1 : 0) { separator.detach() }
@@ -183,6 +165,39 @@ enum WordCitation {
                 child.detach()
                 note.addChild(child)
             }
+        }
+    }
+
+    // Apply disjoint changes from right to left using the original UTF-16
+    // offsets. Unchanged text nodes retain their run properties.
+    private static func reviseRuns(_ texts: [XMLElement], to value: String) throws {
+        if texts.count == 1 {
+            try WordOriginalFile.write(value, to: texts[0])
+            return
+        }
+        let originals = texts.map { $0.stringValue ?? "" }
+        var values = originals
+        var ranges: [NSRange] = []
+        var offset = 0
+        for part in originals {
+            let length = part.utf16.count
+            ranges.append(NSRange(location: offset, length: length))
+            offset += length
+        }
+        for change in try WordTextReplacement.pageChanges(from: originals.joined(), to: value, base: 0) {
+            let start = change.range.location
+            let first = ranges.firstIndex { NSMaxRange($0) > start } ?? (ranges.count - 1)
+            for i in first..<ranges.count {
+                let span = ranges[i]
+                if i != first && span.location >= NSMaxRange(change.range) { break }
+                let local = NSRange(location: max(0, start - span.location),
+                                    length: NSIntersectionRange(span, change.range).length)
+                values[i] = (values[i] as NSString).replacingCharacters(in: local, with: i == first ? change.value : "")
+            }
+        }
+        guard values.joined().utf8.elementsEqual(value.utf8) else { throw WordTransferError.malformed }
+        for i in texts.indices where !values[i].utf8.elementsEqual(originals[i].utf8) {
+            try WordOriginalFile.write(values[i], to: texts[i])
         }
     }
 

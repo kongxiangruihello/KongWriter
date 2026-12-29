@@ -49,6 +49,53 @@ extension KongWriterWordDocument {
         }
     }
 
+    private func verifyChineseLayoutAndNotes() throws {
+        let ns = DocxTransfer.wordNamespace
+        let noteDocument = try XMLDocument(xmlString: """
+        <w:footnote xmlns:w="\(ns)" w:id="1"><w:p>
+        <w:r><w:footnoteRef/><w:tab/></w:r><w:r><w:t>甲</w:t></w:r>
+        <w:r><w:rPr><w:b/></w:rPr><w:t>《万国公报》</w:t></w:r><w:r><w:t>乙</w:t></w:r>
+        </w:p></w:footnote>
+        """)
+        guard let note = noteDocument.rootElement() else { throw WordTransferError.malformed }
+        try WordCitation.update(note, lines: ["𠮷《万国公报》卷三"])
+        let nodes = try note.nodes(forXPath: ".//*[local-name()='t']")
+        let bold = try note.nodes(forXPath: ".//*[local-name()='r'][.//*[local-name()='b']]/*[local-name()='t']")
+        guard nodes.compactMap({ $0.stringValue }) == ["𠮷", "《万国公报》", "卷三"],
+              bold.first?.stringValue == "《万国公报》",
+              try note.nodes(forXPath: ".//*[local-name()='tab']").count == 1,
+              try note.nodes(forXPath: ".//*[local-name()='footnoteRef']").count == 1 else {
+            throw WordTransferError.incompatible("脚注多处校订未保留原书名格式或编号。")
+        }
+        let xml = ["Body", "Body", "Other"].map { id in
+            """
+            <w:p><w:pPr><w:pStyle w:val="\(id)"/><w:spacing w:before="240" w:after="160"/>
+            <w:contextualSpacing/><w:autoSpaceDE/><w:autoSpaceDN/></w:pPr><w:r><w:t>A𠮷1</w:t></w:r></w:p>
+            """
+        }.joined()
+        let bodyDocument = try XMLDocument(xmlString: "<w:body xmlns:w=\"\(ns)\">\(xml)</w:body>", options: [])
+        guard let body = bodyDocument.rootElement() else { throw WordTransferError.malformed }
+        let preview = WordPreviewDocument(body: body, paragraphs: DocxTransfer.wordChildren(body, named: "p"),
+            styles: nil, theme: nil, settings: nil, footnotes: nil, endnotes: nil, recordEdits: false,
+            imagePart: { _ in nil }, runningPart: { _, _ in nil })
+        guard let section = preview.sections.first else { throw WordTransferError.malformed }
+        let rendered = NSMutableAttributedString(attributedString: section.text)
+        _ = section.prepare(rendered)
+        func style(_ i: Int) -> NSParagraphStyle? {
+            rendered.attribute(.paragraphStyle, at: i, effectiveRange: nil) as? NSParagraphStyle
+        }
+        func kern(_ i: Int) -> Double {
+            (rendered.attribute(.kern, at: i, effectiveRange: nil) as? NSNumber)?.doubleValue ?? 0
+        }
+        guard rendered.length >= 14, rendered.string == section.text.string,
+              kern(0) > 0, kern(1) > 0, kern(1) == kern(2),
+              style(0)?.paragraphSpacingBefore == 12, style(0)?.paragraphSpacing == 0,
+              style(5)?.paragraphSpacingBefore == 0, style(5)?.paragraphSpacing == 8,
+              style(10)?.paragraphSpacingBefore == 4 else {
+            throw WordTransferError.incompatible("扩展汉字间距或同样式段距不正确。")
+        }
+    }
+
     private func verifyMultiplePageChanges() throws {
         let sample = "甲林乐知乙"
         let base = try DocxTransfer.openOriginal(DocxTransfer.blankDocument())
@@ -102,6 +149,7 @@ extension KongWriterWordDocument {
     }
 
     func verifyPairedProof(_ editor: WordBodyTextView) throws {
+        try verifyChineseLayoutAndNotes()
         try verifyMultiplePageChanges()
         guard let root = editor.window?.contentView else { throw WordTransferError.malformed }
         func find(_ view: NSView) -> WordProofView? {

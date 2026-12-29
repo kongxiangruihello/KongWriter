@@ -1,6 +1,10 @@
 import AppKit
 import CoreText
 
+extension NSAttributedString.Key {
+    static let wordParagraphStyleID = NSAttributedString.Key("KongWriter.WordParagraphStyleID")
+}
+
 /// Resolves the style cascade for the read-only display of a Word document.
 @MainActor
 final class WordPreviewStyles {
@@ -165,7 +169,8 @@ final class WordPreviewStyles {
         }
 
         let level = Self.value("outlineLvl", in: properties).flatMap(Int.init)
-        var attributes: [NSAttributedString.Key: Any] = [.paragraphStyle: layout, .wordParagraphSettings: settings]
+        var attributes: [NSAttributedString.Key: Any] = [.paragraphStyle: layout, .wordParagraphSettings: settings,
+                                                       .wordParagraphStyleID: styleID ?? ""]
         if Self.value("widowControl", in: properties).map({ Self.enabled($0) }) ?? true {
             attributes[.wordWidowControl] = true
         }
