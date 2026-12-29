@@ -189,7 +189,7 @@ extension KongWriterWordDocument {
         defer { doc.close() }
         let view = try doc.verifyEditorWindow()
         guard let paper = view.paper, let manager = view.textLayoutManager,
-              !view.textContainer!.exclusionPaths.isEmpty else {
+              let undo = view.undoManager, view.textContainer?.exclusionPaths.isEmpty == false else {
             throw WordTransferError.incompatible("新文稿未启用连续纸张。")
         }
         let sample = (1...90).map { "第\($0)段 学而时习之" }.joined(separator: "\n")
@@ -211,15 +211,22 @@ extension KongWriterWordDocument {
             throw WordTransferError.incompatible("连续正文没有跨过纸张页边距。")
         }
         let range = NSRange(location: boundary - 3, length: 5)
+        // The command-line probe runs without NSApplication.run. End the synthetic
+        // paste event explicitly before exercising the independent user deletion.
         view.breakUndoCoalescing()
+        undo.removeAllActions()
         view.setSelectedRange(range)
         view.deleteBackward(nil)
         let expected = (sample as NSString).replacingCharacters(in: range, with: "")
         guard doc.verificationText() == expected else { throw WordTransferError.incompatible("跨页删除未写回。") }
         RunLoop.current.run(until: Date().addingTimeInterval(0.15))
-        view.undoManager?.undo()
+        view.breakUndoCoalescing()
+        guard undo.canUndo else { throw WordTransferError.incompatible("正文删除未登记撤销操作。") }
+        undo.undo()
         RunLoop.current.run(until: Date().addingTimeInterval(0.15))
-        guard doc.verificationText() == sample else { throw WordTransferError.incompatible("跨页撤销未恢复。") }
+        guard doc.verificationText() == sample, view.string == sample else {
+            throw WordTransferError.incompatible("跨页撤销未恢复，编辑器 \(view.string.utf16.count)，文稿 \(doc.verificationText()?.utf16.count ?? -1)，预期 \(sample.utf16.count)。")
+        }
         view.setSelectedRange(NSRange(location: boundary, length: 0))
         let current = NSRange(location: NSNotFound, length: 0)
         view.setMarkedText("xue", selectedRange: NSRange(location: 3, length: 0), replacementRange: current)
