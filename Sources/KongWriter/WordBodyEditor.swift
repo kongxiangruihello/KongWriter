@@ -106,10 +106,10 @@ struct WordBodyEditor: NSViewRepresentable {
         func observeUndo(_ view: WordBodyTextView) {
             observed = view
             let center = NotificationCenter.default
-            for name in [UndoManager.willUndoChangeNotification, UndoManager.willRedoChangeNotification] {
+            for name in [Notification.Name.NSUndoManagerWillUndoChange, Notification.Name.NSUndoManagerWillRedoChange] {
                 center.addObserver(self, selector: #selector(beginHistory(_:)), name: name, object: nil)
             }
-            for name in [UndoManager.didUndoChangeNotification, UndoManager.didRedoChangeNotification] {
+            for name in [Notification.Name.NSUndoManagerDidUndoChange, Notification.Name.NSUndoManagerDidRedoChange] {
                 center.addObserver(self, selector: #selector(finishHistory(_:)), name: name, object: nil)
             }
         }
