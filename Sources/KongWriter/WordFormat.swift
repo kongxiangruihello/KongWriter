@@ -3,6 +3,9 @@ import AppKit
 /// Direct formatting overrides for the edited Word run or paragraph.
 @MainActor
 enum WordFormat {
+    case style(String, Int)
+    case indent(String, Int)
+    case structure(WordStructureAction)
     case font(String)
     case ink(String), highlight(String), clear, paint([WordFormat])
     case families(String, String), halfPoints(Int), lineSpacing(Int)
@@ -18,13 +21,28 @@ enum WordFormat {
 
     var formatsParagraph: Bool {
         switch self {
-        case .alignment, .paragraph, .lineSpacing: true
+        case .alignment, .paragraph, .lineSpacing, .style, .indent: true
         default: false
         }
     }
 
     func apply(to container: XMLElement) throws {
         switch self {
+        case .structure: throw WordTransferError.malformed
+        case .style(let id, let depth):
+            let p = Self.child("pPr", in: container, first: true)
+            Self.set("val", id, on: Self.child("pStyle", in: p, first: true))
+            for node in DocxTransfer.wordChildren(p, named: "outlineLvl") { node.detach() }
+            if depth >= 0 {
+                Self.set("val", String(depth > 0 ? depth - 1 : 9), on: Self.child("outlineLvl", in: p, before: ["divId","cnfStyle","rPr","sectPr","pPrChange"]))
+            }
+        case .indent(let key, let value):
+            let p = Self.child("pPr", in: container, first: true)
+            let indent = Self.child("ind", in: p, before: ["contextualSpacing","mirrorIndents","suppressOverlap","jc","textDirection","textAlignment","textboxTightWrap","outlineLvl","divId","cnfStyle","rPr","sectPr","pPrChange"])
+            let aliases = key == "left" ? ["start","startChars","left","leftChars"] :
+                key == "right" ? ["end","endChars","right","rightChars"] : ["firstLine","firstLineChars","hanging","hangingChars"]
+            for alias in aliases { indent.attribute(forLocalName: alias, uri: DocxTransfer.wordNamespace)?.detach() }
+            Self.set(key + "Chars", String(value), on: indent)
         case .paint(let commands):
             for command in commands { try command.apply(to: container) }
         case .lineSpacing(let units):
@@ -93,7 +111,7 @@ enum WordFormat {
                 Self.set("val", enabled ? "1" : "0", on: property("strike"))
                 for item in DocxTransfer.wordChildren(properties, named: "dstrike") { item.detach() }
             case .vertical(let position): Self.set("val", position.rawValue, on: property("vertAlign"))
-            case .alignment, .paragraph, .paint, .lineSpacing: break
+            case .alignment, .paragraph, .paint, .lineSpacing, .style, .indent, .structure: break
             }
         }
     }

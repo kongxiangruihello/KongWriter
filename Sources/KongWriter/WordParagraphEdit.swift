@@ -52,6 +52,13 @@ enum WordParagraphEdit {
             for r in DocxTransfer.elements(p) {
                 guard r.uri == DocxTransfer.wordNamespace else { throw unsupported }
                 if r.localName == "pPr" { continue }
+                if WordStructure.tagged(r, WordStructure.prefixTag) {
+                    let label = try r.nodes(forXPath: ".//*[local-name()='t']").compactMap { $0.stringValue }.joined()
+                    guard index == 0, range.location >= cursor + label.utf16.count else { throw unsupported }
+                    cursor += label.utf16.count
+                    left.append(try copy(r))
+                    continue
+                }
                 guard r.localName == "r" else { throw unsupported }
                 let props = DocxTransfer.wordChildren(r, named: "rPr").first
                 for item in DocxTransfer.elements(r) {
@@ -100,6 +107,11 @@ enum WordParagraphEdit {
             } else if let props = DocxTransfer.wordChildren(originals[0], named: "pPr").first {
                 let style = try copy(props)
                 for flag in DocxTransfer.wordChildren(style, named: "pageBreakBefore") { flag.detach() }
+                if WordStructure.level(originals[0]) > 0, right.isEmpty {
+                    for name in ["pStyle", "outlineLvl", "keepNext", "keepLines"] {
+                        for item in DocxTransfer.wordChildren(style, named: name) { item.detach() }
+                    }
+                }
                 paragraph.addChild(style)
             }
             if !line.isEmpty { paragraph.addChild(try run(line, style: typing)) }

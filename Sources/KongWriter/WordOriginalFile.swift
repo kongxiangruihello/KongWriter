@@ -81,6 +81,7 @@ final class WordOriginalFile {
     private var spans: [WordEditableSpan]
     private let storage = NSMutableAttributedString(string: "")
     let footnotes: [Int: String]
+    let styleLibrary: [String: String]
 
     var text: NSAttributedString { storage }
     var canEdit: Bool { !spans.isEmpty || !footnotes.isEmpty }
@@ -90,6 +91,7 @@ final class WordOriginalFile {
     init(bytes: Data, document: XMLDocument, entry: String, stylesEntry: String?,
          footnotesEntry: String?, preview: WordPreviewDocument, pending: [String: Data] = [:]) {
         self.pending = pending
+        styleLibrary = preview.styleLibrary
         positions = WordSpanIndex(count: preview.editableSpans.count)
         self.bytes = bytes
         self.document = document
@@ -248,7 +250,30 @@ final class WordOriginalFile {
     }
 
     func applying(_ format: WordFormat, to selection: NSRange) throws -> WordOriginalFile {
-        let parts = try editedParts(format: format, selection: selection)
+        if case .structure(let action) = format {
+            var parts = try editedParts()
+            let xml: XMLDocument
+            if let data = parts[entry] { xml = try XMLDocument(data: data, options: [.nodeLoadExternalEntitiesNever]) }
+            else if let clone = document.copy() as? XMLDocument { xml = clone }
+            else { throw WordTransferError.malformed }
+            try WordStructure.update(action, xml: xml)
+            parts[entry] = xml.xmlData
+            let result = try revised(parts)
+            guard result.footnotes == footnotes else { throw Self.restrictedEdit }
+            return result
+        }
+        var parts = try editedParts(format: format, selection: selection)
+        if case .style(let id, let depth) = format, styleLibrary[id] == nil, let path = stylesEntry {
+            let archive = try Archive(data: bytes, accessMode: .read)
+            guard let item = archive[path] else { throw WordTransferError.malformed }
+            let styles = try parts[path].map { try XMLDocument(data: $0, options: [.nodeLoadExternalEntitiesNever]) }
+                ?? WordPackage.readXML(archive, entry: item)
+            guard let root = styles.rootElement(), WriterParagraphStyle.allCases.contains(where: { $0.wordID == id }),
+                  !DocxTransfer.wordChildren(root, named: "style").contains(where: { DocxTransfer.attribute("styleId", of: $0) == id })
+            else { throw Self.restrictedEdit }
+            root.addChild(try WordStructure.definition(id, depth: depth))
+            parts[path] = styles.xmlData
+        }
         return try revised(parts)
     }
 
@@ -303,7 +328,7 @@ final class WordOriginalFile {
                 var paragraphs = Set<ObjectIdentifier>()
                 let affected = try spans.filter {
                     NSIntersectionRange($0.range, paragraph).length > 0 ||
-                        ($0.range.length == 0 && $0.range.location == paragraph.location)
+                        ($0.range.length == 0 && ($0.range.location == paragraph.location || NSLocationInRange($0.range.location, paragraph)))
                 }.map(target)
                 guard !affected.isEmpty else { throw Self.restrictedEdit }
                 for element in affected {

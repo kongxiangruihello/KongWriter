@@ -445,6 +445,10 @@ private struct WordDocumentWindow: View {
                 WordEditorToolbar(editor: editor, text: model.content?.text, selection: selection, save: save, preview: toggleEditor,
                                   citation: requestCitation, paragraph: requestParagraph, format: applyFormat,
                                   paired: model.paired, togglePair: { model.paired.toggle() })
+                if let content = model.content {
+                    WordStructureBar(content: content, editor: editor, selection: selection,
+                                     proof: model.previewNeedsRefresh ? nil : model.proof, apply: applyFormat)
+                }
                 Divider()
             } else {
                 HStack {

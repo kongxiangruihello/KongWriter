@@ -81,11 +81,20 @@ struct WordPreviewDocument {
     let notes: [Int: NSAttributedString]
     let footnoteIDs: [Int: Int]
     let editableSpans: [WordEditableSpan]
+    let styleLibrary: [String: String]
 
     @MainActor
     init(body: XMLElement, paragraphs: [XMLElement], styles: XMLElement?, theme: XMLElement?, settings: XMLElement?,
          footnotes: XMLElement?, endnotes: XMLElement?, recordEdits: Bool,
          imagePart: (String) -> CGImage?, runningPart: (String, String) -> XMLElement?) {
+        var library: [String: String] = [:]
+        for node in DocxTransfer.wordChildren(styles, named: "style")
+            where DocxTransfer.attribute("type", of: node) == "paragraph" {
+            if let id = DocxTransfer.attribute("styleId", of: node) {
+                library[id] = WordPreviewStyles.value("name", in: [node]) ?? id
+            }
+        }
+        styleLibrary = library
         let formatter = WordPreviewStyles(styles: styles, theme: theme, settings: settings)
         var sections: [Section] = []
         var source = NSMutableAttributedString(string: "")
@@ -299,7 +308,8 @@ struct WordPreviewDocument {
 
         for paragraph in paragraphs where Self.isVisible(paragraph, in: body) {
             let start = source.length
-            appendParagraph(paragraph, to: source, editable: recordEdits)
+            let inContents = (paragraph.parent?.parent as? XMLElement).map { WordStructure.tagged($0, WordStructure.tocTag) } ?? false
+            appendParagraph(paragraph, to: source, editable: recordEdits && !inContents)
             if let row = table.collect(paragraph, range: NSRange(location: start, length: source.length - start)) {
                 rows[row.range.location] = row
             }

@@ -616,7 +616,9 @@ enum DocxTransfer {
         let footnote = #"<w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>"#
         return footnote + WriterParagraphStyle.allCases.map { style in
             let base = style == .body ? "" : "<w:basedOn w:val=\"Normal\"/>"
-            let outline = style.headingLevel > 0 ? "<w:pPr><w:outlineLvl w:val=\"\(style.headingLevel - 1)\"/></w:pPr>" : ""
+            let outline = style.headingLevel > 0
+                ? "<w:pPr><w:keepNext/><w:outlineLvl w:val=\"\(style.headingLevel - 1)\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"\(44 - style.headingLevel * 4)\"/></w:rPr>"
+                : (style == .quotation ? "<w:pPr><w:ind w:leftChars=\"200\" w:rightChars=\"200\"/></w:pPr>" : "")
             let name = style.headingLevel > 0 ? "heading \(style.headingLevel)" : style.wordID
             return "<w:style w:type=\"paragraph\" w:styleId=\"\(style.wordID)\"><w:name w:val=\"\(name)\"/>\(base)\(outline)</w:style>"
         }.joined()

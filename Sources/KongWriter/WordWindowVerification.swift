@@ -134,6 +134,37 @@ extension KongWriterWordDocument {
               WordSmartPaste.normalized("甲\r\n乙") == "甲\n乙" else { throw WordTransferError.malformed }
     }
 
+    private func verifyStructure(_ file: WordOriginalFile) throws {
+        let original = file.text.string
+        let extra = "\n引言\n缘起\n材料\n结语"
+        let append = WordTextReplacement(range: NSRange(location: file.text.length, length: 0), value: extra)
+        var book = try file.structuralEdit(append, expected: original + extra)
+        for (name, depth) in [("引言", 1), ("缘起", 2), ("材料", 3), ("结语", 1)] {
+            let range = (book.text.string as NSString).range(of: name)
+            book = try book.applying(.style("Heading\(depth)", depth), to: range)
+        }
+        let first = NSRange(location: 0, length: 0)
+        book = try book.applying(.indent("firstLine", 200), to: first)
+        guard book.paragraphSettings(at: 0).offset.value == 2, book.paragraphSettings(at: 0).offset.relative
+        else { throw WordTransferError.incompatible("首行缩进未按字符保存。") }
+        let numbered = try book.applying(.structure(.number), to: first)
+        let contents = try numbered.applying(.structure(.contents), to: first)
+        let again = try contents.applying(.structure(.number), to: first)
+        let updated = try again.applying(.structure(.contents), to: first)
+        guard let saved = try DocxTransfer.openOriginal(updated.encoded()).original,
+              saved.text.string == contents.text.string, saved.footnotes == file.footnotes,
+              saved.text.string.hasPrefix("目录\n1　引言\n1.1　缘起\n1.1.1　材料\n2　结语\n"),
+              WordOutlineItem.read(saved.text, proof: nil).map(\.depth) == [1, 2, 3, 1]
+        else { throw WordTransferError.incompatible("目录和标题编号回读失败。") }
+        let split = WordTextReplacement(range: NSRange(location: saved.text.length, length: 0), value: "\n续文")
+        let continued = try saved.structuralEdit(split, expected: saved.text.string + split.value)
+        guard WordOutlineItem.read(continued.text, proof: nil).count == 4 else { throw WordTransferError.malformed }
+        let clean = try saved.applying(.structure(.removeContents), to: first).applying(.structure(.unnumber), to: first)
+        guard clean.text.string == original + extra, clean.footnotes == file.footnotes else {
+            throw WordTransferError.incompatible("移除目录和编号时正文发生变化。")
+        }
+    }
+
     private func verifyInlineFormatting(_ file: WordOriginalFile) throws {
         let full = NSRange(location: 0, length: file.text.length)
         let marked = try file.applying(.strike(true), to: full)
@@ -165,6 +196,7 @@ extension KongWriterWordDocument {
               !file.footnotes.isEmpty else { throw WordTransferError.malformed }
         try verifyInlineFormatting(file)
         try verifyEditingTools(file)
+        try verifyStructure(file)
         let source = file.text.string
         let replacement = source.replacingOccurrences(of: "甲", with: "前言")
             .replacingOccurrences(of: "乙", with: "结语")

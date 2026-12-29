@@ -185,7 +185,10 @@ final class WordPreviewStyles {
             attributes[.wordKeepNext] = true
         }
         if heading {
-            attributes[.writerParagraphStyle] = WriterParagraphStyle.heading1.rawValue
+            let depth = level.map { $0 + 1 } ?? styleID?.last?.wholeNumberValue ?? 1
+            if let match = WriterParagraphStyle.allCases.first(where: { $0.headingLevel == depth }) {
+                attributes[.writerParagraphStyle] = match.rawValue
+            }
         }
         if let border = properties.reversed().compactMap({ Self.child("bottom", Self.child("pBdr", $0)) }).first,
            let kind = Self.attribute("val", border), !["none", "nil"].contains(kind) {
