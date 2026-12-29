@@ -70,6 +70,20 @@ extension DraftWindow {
         }
     }
 
+    var matchStatus: String {
+        if searching { return "查找中…" }
+        if let n = searchResult?.ordinal(chapter: currentIndex, selection: selection) {
+            return "\(n) / \(searchHits.count)"
+        }
+        return "\(searchHits.count) 处"
+    }
+
+    func previousMatch() {
+        guard let result = searchResult, result.matches(query, in: document, only: scope),
+              let hit = result.previous(chapter: currentIndex, offset: selection.location) else { return }
+        navigate(hit)
+    }
+
     func nextMatch() {
         guard let result = searchResult, result.matches(query, in: document, only: scope),
               let hit = result.next(chapter: currentIndex, offset: NSMaxRange(selection)) else { return }

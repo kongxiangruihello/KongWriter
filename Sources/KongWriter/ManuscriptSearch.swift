@@ -26,7 +26,7 @@ struct SearchResult: Sendable {
         return revisions.elementsEqual(draft.chapters.lazy.map { $0.rtf.revision })
     }
 
-    func next(chapter: Int, offset: Int) -> ManuscriptHit? {
+    private func lowerBound(chapter: Int, offset: Int) -> Int {
         var low = 0, high = hits.count
         while low < high {
             let mid = low + (high - low) / 2
@@ -35,11 +35,28 @@ struct SearchResult: Sendable {
                 low = mid + 1
             } else { high = mid }
         }
+        return low
+    }
+
+    func ordinal(chapter: Int, selection: NSRange) -> Int? {
+        guard selection.length > 0 else { return nil }
+        let i = lowerBound(chapter: chapter, offset: selection.location)
+        guard i < hits.count, hits[i].chapter == chapter, hits[i].range == selection else { return nil }
+        return i + 1
+    }
+
+    func previous(chapter: Int, offset: Int) -> ManuscriptHit? {
+        let i = lowerBound(chapter: chapter, offset: offset)
+        return i > 0 ? hits[i - 1] : hits.last
+    }
+
+    func next(chapter: Int, offset: Int) -> ManuscriptHit? {
+        let low = lowerBound(chapter: chapter, offset: offset)
         return low < hits.count ? hits[low] : hits.first
     }
 }
 
-/// One worker per window. Cache only small result sets, never a chapter's text.
+/// One worker per window. Reuse decoded plain text by immutable revision across queries.
 actor ManuscriptSearch {
     private struct Matches {
         let revision: UUID
@@ -47,6 +64,24 @@ actor ManuscriptSearch {
         let hits: [ManuscriptHit]
     }
     private var cache: [Int: Matches] = [:]
+
+    private let plainText = NSCache<NSUUID, NSString>()
+
+    init() {
+        plainText.countLimit = 64
+        plainText.totalCostLimit = 8 * 1024 * 1024
+    }
+
+    private func decoded(_ snapshot: ChapterSnapshot) throws -> NSString {
+        let key = snapshot.revision as NSUUID
+        if let saved = plainText.object(forKey: key) { return saved }
+        let value = try autoreleasepool { try snapshot.searchText() as NSString }
+        try Task.checkCancellation()
+        if value.length <= plainText.totalCostLimit / 2 {
+            plainText.setObject(value, forKey: key, cost: value.length * 2)
+        }
+        return value
+    }
 
     func run(_ query: String, in draft: DraftDocument, only index: Int?) throws -> SearchResult {
         var hits: [ManuscriptHit] = []
@@ -61,7 +96,7 @@ actor ManuscriptSearch {
             if let saved = cache[i], saved.revision == snapshot.revision, saved.query.utf16.elementsEqual(query.utf16) {
                 matches = saved.hits
             } else {
-                matches = try Self.scan(query, snapshot: snapshot, chapter: i)
+                matches = try Self.scan(query, value: decoded(snapshot), chapter: i)
                 cache[i] = nil
                 if i < 64, matches.count <= 2000, query.utf8.count <= 1024 {
                     cache[i] = Matches(revision: snapshot.revision, query: query, hits: matches)
@@ -76,10 +111,10 @@ actor ManuscriptSearch {
         return SearchResult(query: query, only: index, revisions: revisions, hits: hits, groups: groups)
     }
 
-    private static func scan(_ query: String, snapshot: ChapterSnapshot, chapter: Int) throws -> [ManuscriptHit] {
+    private static func scan(_ query: String, value: @autoclosure () throws -> NSString, chapter: Int) throws -> [ManuscriptHit] {
         guard !query.isEmpty else { return [] }
         return try autoreleasepool {
-            let value = try snapshot.searchText() as NSString
+            let value = try value()
             var results: [ManuscriptHit] = []
             var offset = 0
             while offset < value.length {
@@ -98,7 +133,7 @@ actor ManuscriptSearch {
         let indices = chapter.map { [$0] } ?? Array(draft.chapters.indices)
         return indices.flatMap { i -> [ManuscriptHit] in
             guard draft.chapters.indices.contains(i) else { return [] }
-            return (try? scan(query, snapshot: draft.chapters[i].rtf, chapter: i)) ?? []
+            return (try? scan(query, value: draft.chapters[i].rtf.searchText() as NSString, chapter: i)) ?? []
         }
     }
 
