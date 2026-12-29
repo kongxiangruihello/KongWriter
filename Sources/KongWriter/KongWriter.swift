@@ -78,7 +78,23 @@ struct KongWriterLauncher {
             let edited = newText.replacingOccurrences(of: "Second page", with: "Second page\n另起一行")
             try document.editText(edited)
             let selected = (edited as NSString).range(of: "后的")
-            try document.apply(.underline(true), to: selected)
+            let currentEditor = try document.verifyEditorWindow()
+            currentEditor.window?.makeFirstResponder(currentEditor)
+            currentEditor.setSelectedRange(selected)
+            guard let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                timestamp: 0, windowNumber: currentEditor.window?.windowNumber ?? 0, context: nil,
+                characters: "u", charactersIgnoringModifiers: "u", isARepeat: false, keyCode: 32),
+                currentEditor.performKeyEquivalent(with: key) else { throw WordTransferError.malformed }
+            let deadline = Date().addingTimeInterval(4)
+            while Date() < deadline {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.04))
+                if let attributes = currentEditor.textStorage?.attributes(at: selected.location, effectiveRange: nil),
+                   WordTextStyle.underline.active(attributes) { break }
+            }
+            guard let attributes = currentEditor.textStorage?.attributes(at: selected.location, effectiveRange: nil),
+                  WordTextStyle.underline.active(attributes), currentEditor.selectedRange() == selected else {
+                throw WordTransferError.incompatible("下划线快捷键未保留选区。")
+            }
             try document.apply(.size(18), to: selected)
             RunLoop.current.run(until: Date().addingTimeInterval(0.12))
             let caret = NSRange(location: selected.location, length: 0)

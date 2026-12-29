@@ -96,6 +96,25 @@ extension KongWriterWordDocument {
         }
     }
 
+    private func verifyInlineFormatting(_ file: WordOriginalFile) throws {
+        let full = NSRange(location: 0, length: file.text.length)
+        let marked = try file.applying(.strike(true), to: full)
+        let first = NSRange(location: 0, length: 1)
+        let raised = try marked.applying(.vertical(.superscript), to: first)
+        let lowered = try raised.applying(.vertical(.subscriptText), to: first)
+        let normal = try lowered.applying(.vertical(.baseline), to: first)
+        guard let saved = try DocxTransfer.openOriginal(normal.encoded()).original,
+              saved.text.string == file.text.string, saved.footnotes == file.footnotes,
+              WordTextStyle.raised.active(raised.text.attributes(at: 0, effectiveRange: nil)),
+              WordTextStyle.lowered.active(lowered.text.attributes(at: 0, effectiveRange: nil)),
+              !WordTextStyle.lowered.active(saved.text.attributes(at: 0, effectiveRange: nil)),
+              WordTextStyle.strike.active(saved.text.attributes(at: 0, effectiveRange: nil)),
+              WordTextStyle.strike.active(saved.text.attributes(at: full.length - 1, effectiveRange: nil)),
+              let number = saved.footnotes.keys.first, let marker = saved.footnoteRange(for: number),
+              !WordTextStyle.strike.active(saved.text.attributes(at: marker.location, effectiveRange: nil))
+        else { throw WordTransferError.incompatible("正文格式或脚注保护校验失败。") }
+    }
+
     private func verifyMultiplePageChanges() throws {
         let sample = "甲林乐知乙"
         let base = try DocxTransfer.openOriginal(DocxTransfer.blankDocument())
@@ -106,6 +125,7 @@ extension KongWriterWordDocument {
         let withNote = try formatted.encoded(selection: NSRange(location: 4, length: 0), citation: "《万国公报》")
         guard let file = try DocxTransfer.openOriginal(withNote).original,
               !file.footnotes.isEmpty else { throw WordTransferError.malformed }
+        try verifyInlineFormatting(file)
         let source = file.text.string
         let replacement = source.replacingOccurrences(of: "甲", with: "前言")
             .replacingOccurrences(of: "乙", with: "结语")

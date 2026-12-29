@@ -8,6 +8,8 @@ struct WordBodyEditor: NSViewRepresentable {
     @Binding var selection: NSRange
     let edit: (String, WordTextReplacement?) throws -> Void
     let followFootnote: (Int, NSRange) -> Void
+    let format: (WordFormat) -> Void
+    let citation: () -> Void
     let report: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -35,6 +37,10 @@ struct WordBodyEditor: NSViewRepresentable {
         view.followFootnote = { [weak coordinator = context.coordinator] number, range in
             coordinator?.editor.followFootnote(number, range)
         }
+        view.formatCommand = { [weak coordinator = context.coordinator] command in
+            coordinator?.editor.format(command)
+        }
+        view.citationCommand = { [weak coordinator = context.coordinator] in coordinator?.editor.citation() }
         scroll.documentView = view
         view.isEditable = editing
         context.coordinator.load(view, content: content)
@@ -51,6 +57,8 @@ struct WordBodyEditor: NSViewRepresentable {
         guard let view = scroll.documentView as? WordBodyTextView else { return }
         view.detachFromEditor()
         view.followFootnote = nil
+        view.formatCommand = nil
+        view.citationCommand = nil
         scroll.documentView = nil
         let binding = coordinator.editor.editorView
         let connection = coordinator.editor.$editorView
@@ -186,6 +194,47 @@ class WordDropTextView: NSTextView {
 }
 
 final class WordBodyTextView: WordDropTextView {
+    var formatCommand: ((WordFormat) -> Void)?
+    var citationCommand: (() -> Void)?
+
+    @objc func toggleWriterBold(_ sender: Any?) { toggleStyle(.bold) }
+    @objc func toggleWriterItalic(_ sender: Any?) { toggleStyle(.italic) }
+
+    private func toggleStyle(_ style: WordTextStyle) {
+        let range = selectedRange()
+        guard isEditable, !hasMarkedText(), let storage = textStorage,
+              range.length > 0, range.location < storage.length else { NSSound.beep(); return }
+        formatCommand?(style.toggled(storage.attributes(at: range.location, effectiveRange: nil)))
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard window?.firstResponder === self, isEditable, !hasMarkedText(),
+              let key = event.charactersIgnoringModifiers?.lowercased() else {
+            return super.performKeyEquivalent(with: event)
+        }
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if flags == [.command, .option], key == "f" { citationCommand?(); return true }
+        if flags == [.command, .shift] {
+            if key == "x" { toggleStyle(.strike); return true }
+            if key == "=" || key == "+" { toggleStyle(.raised); return true }
+        }
+        if flags == .command {
+            switch key {
+            case "b": toggleStyle(.bold)
+            case "i": toggleStyle(.italic)
+            case "u": toggleStyle(.underline)
+            case "=": toggleStyle(.lowered)
+            case "l": formatCommand?(.alignment(.left))
+            case "r": formatCommand?(.alignment(.right))
+            case "e": formatCommand?(.alignment(.center))
+            case "j": formatCommand?(.alignment(.justified))
+            default: return super.performKeyEquivalent(with: event)
+            }
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
     var afterCitation: NSRange?
     var followFootnote: ((Int, NSRange) -> Void)?
 

@@ -314,9 +314,26 @@ final class WordOriginalFile {
                 }
             } else {
                 let affected = spans.filter { NSIntersectionRange($0.range, selection).length > 0 }
-                guard selection.length > 0, affected.reduce(0, { $0 + NSIntersectionRange($1.range, selection).length }) == selection.length else {
+                guard !affected.isEmpty else {
                     throw WordTransferError.incompatible("请选中要调整格式的正文文字。")
                 }
+                // Skip paragraph separators and note anchors, never a field or a protected run.
+                var cursor = selection.location
+                let plainText = storage.string as NSString
+                func checkGap(until end: Int) throws {
+                    while cursor < end {
+                        guard plainText.character(at: cursor) == 10 || footnoteNumber(at: cursor) != nil else {
+                            throw WordTransferError.incompatible("选区包含无法安全修改的内容，请分段选择正文。")
+                        }
+                        cursor += 1
+                    }
+                }
+                for span in affected {
+                    let covered = NSIntersectionRange(span.range, selection)
+                    try checkGap(until: covered.location)
+                    cursor = NSMaxRange(covered)
+                }
+                try checkGap(until: NSMaxRange(selection))
                 let targets = try affected.map { (try target(of: $0), $0) }
                 for (element, span) in targets {
                     let intersection = NSIntersectionRange(span.range, selection)

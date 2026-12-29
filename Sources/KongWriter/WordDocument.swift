@@ -555,7 +555,8 @@ private struct WordDocumentWindow: View {
         let hint = narrow ? "加宽窗口即可显示同步预览，或从“更多”打开分页预览。" : "回车新建段落，Shift + 回车段内换行。"
         return VStack(spacing: 0) {
             WordBodyEditor(content: content, editing: editing, editorView: $editor,
-                           selection: $selection, edit: edit, followFootnote: showFootnote) { status = $0 }
+                           selection: $selection, edit: edit, followFootnote: showFootnote,
+                           format: applyFormat, citation: requestCitation) { status = $0 }
             if editing {
                 if !content.footnotes.isEmpty {
                     Divider()

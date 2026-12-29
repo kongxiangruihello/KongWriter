@@ -242,6 +242,8 @@ final class WordPreviewStyles {
         let lowered = style.vertical == "subscript"
         let size = raised || lowered ? style.size * 0.70 : style.size
         var attributes = style.attributes
+        attributes[.wordItalic] = style.italic
+        attributes[.wordVertical] = style.vertical
         if raised || lowered { attributes[.baselineOffset] = style.size * (raised ? 0.32 : -0.18) }
         if let footnote { attributes[.wordPreviewFootnote] = footnote }
 
