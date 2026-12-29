@@ -8,6 +8,9 @@ enum WordFormat {
     case bold(Bool)
     case italic(Bool)
     case underline(Bool)
+    case strike(Bool)
+    case vertical(Vertical)
+    enum Vertical: String { case baseline, superscript, subscriptText = "subscript" }
     case alignment(NSTextAlignment)
     case paragraph(WordParagraphChange)
 
@@ -56,6 +59,10 @@ enum WordFormat {
             case .italic(let enabled):
                 for key in ["i", "iCs"] { Self.set("val", enabled ? "1" : "0", on: property(key)) }
             case .underline(let enabled): Self.set("val", enabled ? "single" : "none", on: property("u"))
+            case .strike(let enabled):
+                Self.set("val", enabled ? "1" : "0", on: property("strike"))
+                for item in DocxTransfer.wordChildren(properties, named: "dstrike") { item.detach() }
+            case .vertical(let position): Self.set("val", position.rawValue, on: property("vertAlign"))
             case .alignment, .paragraph: break
             }
         }
@@ -79,6 +86,53 @@ enum WordFormat {
             attribute.stringValue = value
         } else if let attribute = XMLNode.attribute(withName: "w:" + name, uri: DocxTransfer.wordNamespace, stringValue: value) as? XMLNode {
             element.addAttribute(attribute)
+        }
+    }
+}
+
+extension NSAttributedString.Key {
+    static let wordItalic = NSAttributedString.Key("KongWriter.WordItalic")
+    static let wordVertical = NSAttributedString.Key("KongWriter.WordVertical")
+}
+
+enum WordTextStyle: String, CaseIterable {
+    case bold = "粗体", italic = "斜体", underline = "下划线", strike = "删除线"
+    case raised = "上标", lowered = "下标"
+
+    var hint: String {
+        switch self {
+        case .bold: "⌘B"
+        case .italic: "⌘I"
+        case .underline: "⌘U"
+        case .strike: "⇧⌘X"
+        case .raised: "⇧⌘="
+        case .lowered: "⌘="
+        }
+    }
+
+    @MainActor
+    func active(_ a: [NSAttributedString.Key: Any]) -> Bool {
+        let traits = (a[.font] as? NSFont)?.fontDescriptor.symbolicTraits
+        switch self {
+        case .bold: return traits?.contains(.bold) == true || (a[.strokeWidth] as? Double ?? 0) < 0
+        case .italic: return (a[.wordItalic] as? Bool) ?? (traits?.contains(.italic) == true)
+        case .underline: return (a[.underlineStyle] as? Int ?? 0) > 0
+        case .strike: return (a[.strikethroughStyle] as? Int ?? 0) > 0
+        case .raised: return a[.wordVertical] as? String == "superscript"
+        case .lowered: return a[.wordVertical] as? String == "subscript"
+        }
+    }
+
+    @MainActor
+    func toggled(_ a: [NSAttributedString.Key: Any]) -> WordFormat {
+        let enable = !active(a)
+        switch self {
+        case .bold: return .bold(enable)
+        case .italic: return .italic(enable)
+        case .underline: return .underline(enable)
+        case .strike: return .strike(enable)
+        case .raised: return .vertical(enable ? .superscript : .baseline)
+        case .lowered: return .vertical(enable ? .subscriptText : .baseline)
         }
     }
 }

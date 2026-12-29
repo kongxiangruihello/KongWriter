@@ -17,6 +17,7 @@ enum StabilityVerification {
               result.next(chapter: 1, offset: 40_000)?.range.location == 2,
               result.matches("孔子", in: book, only: nil), !result.matches("孔子", in: book, only: 0)
         else { throw CocoaError(.fileReadCorruptFile) }
+        try await verifySearchNavigation(worker, book, result)
         book.chapters.swapAt(0, 1)
         let limited = try await worker.run("孔子", in: book, only: 1)
         guard limited.hits.count == 2, !result.matches("孔子", in: book, only: nil) else { throw CocoaError(.fileReadCorruptFile) }
@@ -33,6 +34,25 @@ enum StabilityVerification {
             try await Task.sleep(for: .milliseconds(120))
         }
         throw CocoaError(.fileWriteUnknown)
+    }
+
+    private static func verifySearchNavigation(_ worker: ManuscriptSearch, _ book: DraftDocument,
+                                               _ result: SearchResult) async throws {
+        let other = try await worker.run("𠮷", in: book, only: nil)
+        let missing = try await worker.run("孟子", in: book, only: nil)
+        guard result.previous(chapter: 0, offset: 2) == result.hits.last,
+              result.previous(chapter: 1, offset: 0) == result.hits[1],
+              result.previous(chapter: 0, offset: 4) == result.hits.first,
+              result.ordinal(chapter: 1, selection: NSRange(location: 0, length: 2)) == 3,
+              result.ordinal(chapter: 0, selection: NSRange(location: 2, length: 1)) == nil,
+              other.hits == [ManuscriptHit(chapter: 0, range: NSRange(location: 0, length: 2))],
+              missing.previous(chapter: 0, offset: 0) == nil, missing.hits.isEmpty
+        else { throw CocoaError(.fileReadCorruptFile) }
+        var edited = book
+        try edited.chapters[0].update(from: NSAttributedString(string: "孟子"))
+        let fresh = try await worker.run("孟子", in: edited, only: 0)
+        guard fresh.hits.count == 1, fresh.previous(chapter: 0, offset: 0) == fresh.hits.first
+        else { throw CocoaError(.fileReadCorruptFile) }
     }
 
     static func run(_ url: URL) throws {

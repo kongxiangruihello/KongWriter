@@ -9,8 +9,7 @@ enum WordProofWorker {
         _ = NSApplication.shared.setActivationPolicy(.prohibited)
         guard let data = try FileHandle.standardInput.readToEnd() else { throw WordTransferError.malformed }
         let snapshot = try PropertyListDecoder().decode(WordSnapshot.self, from: data)
-        let source = try DocxTransfer.openOriginal(snapshot.original, replacing: snapshot.replacements)
-        guard let preview = source.preview else { throw WordTransferError.malformed }
+        let preview = try DocxTransfer.previewOnly(snapshot)
         let proof = try PageComposer.proof(for: preview)
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary

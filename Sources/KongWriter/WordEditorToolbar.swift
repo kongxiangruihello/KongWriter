@@ -51,7 +51,7 @@ struct WordEditorToolbar: View {
                 .help("段落设置")
                 .disabled(editor == nil)
             Button("引用", systemImage: "quote.opening", action: citation)
-                .help("插入引用脚注")
+                .help("插入引用脚注 ⌥⌘F")
                 .disabled(editor == nil)
             if !compact {
                 Button("同步预览", systemImage: "rectangle.split.2x1", action: togglePair)
@@ -76,11 +76,21 @@ struct WordEditorToolbar: View {
         ToolbarItems {
             fonts
             sizes
-            formatButton("粗体", "bold", active: isBold, .bold(!isBold))
-            formatButton("斜体", "italic", active: isItalic, .italic(!isItalic))
+            formatButton(.bold, "bold")
+            formatButton(.italic, "italic")
             if !compact {
-                formatButton("下划线", "underline", active: isUnderlined, .underline(!isUnderlined))
+                formatButton(.underline, "underline")
+                formatButton(.strike, "strikethrough")
             }
+            Menu {
+                ForEach(WordTextStyle.allCases, id: \.self) { style in
+                    Button { format(style.toggled(attributes)) } label: {
+                        Label(style.rawValue + "  " + style.hint,
+                              systemImage: style.active(attributes) ? "checkmark" : "textformat")
+                    }
+                }
+            } label: { Image(systemName: "textformat.superscript").accessibilityLabel("字符格式") }
+            .help("字符格式、上标和下标").disabled(selection.length == 0)
             Menu {
                 ForEach(alignments.indices, id: \.self) { index in
                     let alignment = alignments[index]
@@ -90,13 +100,7 @@ struct WordEditorToolbar: View {
                 Image(systemName: alignments.first { $0.value == paragraphAlignment }?.icon ?? "text.alignleft")
                     .accessibilityLabel("段落对齐")
             }
-            .help("段落对齐")
-            if compact {
-                Menu {
-                    Button("下划线") { format(.underline(!isUnderlined)) }
-                        .disabled(selection.length == 0)
-                } label: { Label("更多", systemImage: "ellipsis.circle") }
-            }
+            .help("左对齐 ⌘L　居中 ⌘E　右对齐 ⌘R　两端对齐 ⌘J")
         }
         .disabled(editor == nil)
     }
@@ -124,13 +128,13 @@ struct WordEditorToolbar: View {
         .help("字号").disabled(selection.length == 0)
     }
 
-    private func formatButton(_ title: String, _ icon: String, active: Bool, _ command: WordFormat) -> some View {
-        Button { format(command) } label: {
+    private func formatButton(_ style: WordTextStyle, _ icon: String) -> some View {
+        Button { format(style.toggled(attributes)) } label: {
             Image(systemName: icon)
-                .foregroundStyle(active ? Color.accentColor : Color.primary)
-                .accessibilityLabel(title)
+                .foregroundStyle(style.active(attributes) ? Color.accentColor : Color.primary)
+                .accessibilityLabel(style.rawValue)
         }
-        .help(title).disabled(selection.length == 0)
+        .help(style.rawValue + " " + style.hint).disabled(selection.length == 0)
     }
 
     private var attributes: [NSAttributedString.Key: Any] {
@@ -139,11 +143,6 @@ struct WordEditorToolbar: View {
     }
 
     private var font: NSFont? { attributes[.font] as? NSFont }
-    private var isBold: Bool {
-        font?.fontDescriptor.symbolicTraits.contains(.bold) == true || (attributes[.strokeWidth] as? Double ?? 0) < 0
-    }
-    private var isItalic: Bool { font?.fontDescriptor.symbolicTraits.contains(.italic) == true }
-    private var isUnderlined: Bool { (attributes[.underlineStyle] as? Int ?? 0) > 0 }
     private var paragraphAlignment: NSTextAlignment? { (attributes[.paragraphStyle] as? NSParagraphStyle)?.alignment }
 
     private var alignments: [(value: NSTextAlignment, title: String, icon: String)] {

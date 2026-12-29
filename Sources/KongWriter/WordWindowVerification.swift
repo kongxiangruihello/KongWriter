@@ -49,6 +49,72 @@ extension KongWriterWordDocument {
         }
     }
 
+    private func verifyChineseLayoutAndNotes() throws {
+        let ns = DocxTransfer.wordNamespace
+        let noteDocument = try XMLDocument(xmlString: """
+        <w:footnote xmlns:w="\(ns)" w:id="1"><w:p>
+        <w:r><w:footnoteRef/><w:tab/></w:r><w:r><w:t>甲</w:t></w:r>
+        <w:r><w:rPr><w:b/></w:rPr><w:t>《万国公报》</w:t></w:r><w:r><w:t>乙</w:t></w:r>
+        </w:p></w:footnote>
+        """)
+        guard let note = noteDocument.rootElement() else { throw WordTransferError.malformed }
+        try WordCitation.update(note, lines: ["𠮷《万国公报》卷三"])
+        let nodes = try note.nodes(forXPath: ".//*[local-name()='t']")
+        let bold = try note.nodes(forXPath: ".//*[local-name()='r'][.//*[local-name()='b']]/*[local-name()='t']")
+        guard nodes.compactMap({ $0.stringValue }) == ["𠮷", "《万国公报》", "卷三"],
+              bold.first?.stringValue == "《万国公报》",
+              try note.nodes(forXPath: ".//*[local-name()='tab']").count == 1,
+              try note.nodes(forXPath: ".//*[local-name()='footnoteRef']").count == 1 else {
+            throw WordTransferError.incompatible("脚注多处校订未保留原书名格式或编号。")
+        }
+        let xml = ["Body", "Body", "Other"].map { id in
+            """
+            <w:p><w:pPr><w:pStyle w:val="\(id)"/><w:spacing w:before="240" w:after="160"/>
+            <w:contextualSpacing/><w:autoSpaceDE/><w:autoSpaceDN/></w:pPr><w:r><w:t>A𠮷1</w:t></w:r></w:p>
+            """
+        }.joined()
+        let bodyDocument = try XMLDocument(xmlString: "<w:body xmlns:w=\"\(ns)\">\(xml)</w:body>", options: [])
+        guard let body = bodyDocument.rootElement() else { throw WordTransferError.malformed }
+        let preview = WordPreviewDocument(body: body, paragraphs: DocxTransfer.wordChildren(body, named: "p"),
+            styles: nil, theme: nil, settings: nil, footnotes: nil, endnotes: nil, recordEdits: false,
+            imagePart: { _ in nil }, runningPart: { _, _ in nil })
+        guard let section = preview.sections.first else { throw WordTransferError.malformed }
+        let rendered = NSMutableAttributedString(attributedString: section.text)
+        _ = section.prepare(rendered)
+        func style(_ i: Int) -> NSParagraphStyle? {
+            rendered.attribute(.paragraphStyle, at: i, effectiveRange: nil) as? NSParagraphStyle
+        }
+        func kern(_ i: Int) -> Double {
+            (rendered.attribute(.kern, at: i, effectiveRange: nil) as? NSNumber)?.doubleValue ?? 0
+        }
+        guard rendered.length >= 14, rendered.string == section.text.string,
+              kern(0) > 0, kern(1) > 0, kern(1) == kern(2),
+              style(0)?.paragraphSpacingBefore == 12, style(0)?.paragraphSpacing == 0,
+              style(5)?.paragraphSpacingBefore == 0, style(5)?.paragraphSpacing == 8,
+              style(10)?.paragraphSpacingBefore == 4 else {
+            throw WordTransferError.incompatible("扩展汉字间距或同样式段距不正确。")
+        }
+    }
+
+    private func verifyInlineFormatting(_ file: WordOriginalFile) throws {
+        let full = NSRange(location: 0, length: file.text.length)
+        let marked = try file.applying(.strike(true), to: full)
+        let first = NSRange(location: 0, length: 1)
+        let raised = try marked.applying(.vertical(.superscript), to: first)
+        let lowered = try raised.applying(.vertical(.subscriptText), to: first)
+        let normal = try lowered.applying(.vertical(.baseline), to: first)
+        guard let saved = try DocxTransfer.openOriginal(normal.encoded()).original,
+              saved.text.string == file.text.string, saved.footnotes == file.footnotes,
+              WordTextStyle.raised.active(raised.text.attributes(at: 0, effectiveRange: nil)),
+              WordTextStyle.lowered.active(lowered.text.attributes(at: 0, effectiveRange: nil)),
+              !WordTextStyle.lowered.active(saved.text.attributes(at: 0, effectiveRange: nil)),
+              WordTextStyle.strike.active(saved.text.attributes(at: 0, effectiveRange: nil)),
+              WordTextStyle.strike.active(saved.text.attributes(at: full.length - 1, effectiveRange: nil)),
+              let number = saved.footnotes.keys.first, let marker = saved.footnoteRange(for: number),
+              !WordTextStyle.strike.active(saved.text.attributes(at: marker.location, effectiveRange: nil))
+        else { throw WordTransferError.incompatible("正文格式或脚注保护校验失败。") }
+    }
+
     private func verifyMultiplePageChanges() throws {
         let sample = "甲林乐知乙"
         let base = try DocxTransfer.openOriginal(DocxTransfer.blankDocument())
@@ -59,12 +125,28 @@ extension KongWriterWordDocument {
         let withNote = try formatted.encoded(selection: NSRange(location: 4, length: 0), citation: "《万国公报》")
         guard let file = try DocxTransfer.openOriginal(withNote).original,
               !file.footnotes.isEmpty else { throw WordTransferError.malformed }
+        try verifyInlineFormatting(file)
         let source = file.text.string
         let replacement = source.replacingOccurrences(of: "甲", with: "前言")
             .replacingOccurrences(of: "乙", with: "结语")
         let edits = try WordTextReplacement.pageChanges(from: source, to: replacement, base: 0)
         guard edits.count == 2 else { throw WordTransferError.malformed }
-        for edit in edits { try file.replaceValidated(edit) }
+        try file.replaceValidated(edits[0])
+        let first = try file.snapshot()
+        try file.replaceValidated(edits[1])
+        let latest = try file.snapshot()
+        let repeated = try file.snapshot()
+        let proof = try DocxTransfer.previewOnly(latest)
+        let complete = try DocxTransfer.openOriginal(latest.original, replacing: latest.replacements)
+        let intermediate = (source as NSString).replacingCharacters(in: edits[0].range, with: edits[0].value)
+        guard first.replacements != latest.replacements, repeated.replacements == latest.replacements,
+              try DocxTransfer.openOriginal(first.build()).original?.text.string == intermediate,
+              let full = complete.preview, proof.editableSpans.isEmpty, !full.editableSpans.isEmpty,
+              proof.sections.map({ $0.text.string }) == full.sections.map({ $0.text.string }),
+              proof.footnoteIDs == full.footnoteIDs, !proof.notes.isEmpty,
+              proof.notes.mapValues({ $0.string }) == full.notes.mapValues({ $0.string }) else {
+            throw WordTransferError.incompatible("分页预览、恢复副本和当前编辑版本不一致。")
+        }
         guard let check = try DocxTransfer.openOriginal(file.encoded()).original,
               check.text.string == replacement, check.footnotes == file.footnotes,
               let font = check.text.attribute(.font, at: 2, effectiveRange: nil) as? NSFont,
@@ -87,6 +169,7 @@ extension KongWriterWordDocument {
     }
 
     func verifyPairedProof(_ editor: WordBodyTextView) throws {
+        try verifyChineseLayoutAndNotes()
         try verifyMultiplePageChanges()
         guard let root = editor.window?.contentView else { throw WordTransferError.malformed }
         func find(_ view: NSView) -> WordProofView? {

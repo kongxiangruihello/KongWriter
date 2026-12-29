@@ -273,6 +273,7 @@ final class KongWriterWordDocument: NSDocument {
     private func replaceContent(_ content: WordOriginalFile, actionName: String) {
         limitUndo(content)
         if let previous = model.content {
+            previous.discardSnapshotCache()
             recovery.begin(previous.bytes, url: fileURL)
             undoManager?.registerUndo(withTarget: self) { document in
                 MainActor.assumeIsolated { document.replaceContent(previous, actionName: actionName) }
@@ -403,8 +404,7 @@ final class WordDocumentModel: ObservableObject {
         generation &+= 1
         delay?.cancel()
         let snapshot = try content.snapshot()
-        let refreshed = try DocxTransfer.openOriginal(snapshot.original, replacing: snapshot.replacements)
-        guard let preview = refreshed.preview else { throw WordTransferError.malformed }
+        let preview = try DocxTransfer.previewOnly(snapshot)
         proof = try PageComposer.proof(for: preview)
         previewFailure = nil
         previewNeedsRefresh = false
@@ -555,7 +555,8 @@ private struct WordDocumentWindow: View {
         let hint = narrow ? "加宽窗口即可显示同步预览，或从“更多”打开分页预览。" : "回车新建段落，Shift + 回车段内换行。"
         return VStack(spacing: 0) {
             WordBodyEditor(content: content, editing: editing, editorView: $editor,
-                           selection: $selection, edit: edit, followFootnote: showFootnote) { status = $0 }
+                           selection: $selection, edit: edit, followFootnote: showFootnote,
+                           format: format, citation: { citationRequest = .insert($0) }) { status = $0 }
             if editing {
                 if !content.footnotes.isEmpty {
                     Divider()

@@ -30,7 +30,7 @@ struct WordTextReplacement {
     // Validate the exact UTF-8 slices instead of allocating a second manuscript
     // with replacingCharacters. IME commits can differ from the proposed edit.
     static func resolve(from old: String, to new: String, proposed: Self?) -> Self? {
-        guard !old.utf8.elementsEqual(new.utf8) else { return nil }
+        guard old.utf8.count != new.utf8.count || !old.utf8.elementsEqual(new.utf8) else { return nil }
         if let proposed, proposed.range.location >= 0, proposed.range.length >= 0,
            proposed.range.location <= old.utf16.count,
            proposed.range.length <= old.utf16.count - proposed.range.location,
@@ -68,6 +68,9 @@ final class WordOriginalFile {
     private let pending: [String: Data]
     private var positions: WordSpanIndex
     private var cachedOutput: Data?
+    // Only the current text revision can share XML across proof, recovery and save.
+    private var cachedMainXML: Data?
+    func discardSnapshotCache() { cachedMainXML = nil }
     private var dirty = Set<Int>()
     var estimatedBytes: Int { bytes.count + storage.length * 10 + spans.count * 512 + pending.values.reduce(0) { $0 + $1.count } }
     private let document: XMLDocument
@@ -188,6 +191,7 @@ final class WordOriginalFile {
             dirty.insert(i)
         }
         cachedOutput = nil
+        discardSnapshotCache()
         let attributePosition = storage.length == 0 ? nil :
             min(range.location == NSMaxRange(originalFirst) && originalFirst.length > 0
                 ? range.location - 1 : range.location, storage.length - 1)
@@ -231,7 +235,10 @@ final class WordOriginalFile {
         }
         let parts = try editedParts(format: format, selection: selection, citation: citation)
         let output = try WordSnapshot(original: bytes, replacements: parts).build()
-        if format == nil && citation == nil { cachedOutput = output }
+        if format == nil && citation == nil {
+            cachedOutput = output
+            discardSnapshotCache()
+        }
         return output
     }
 
@@ -255,21 +262,36 @@ final class WordOriginalFile {
     private func editedParts(format: WordFormat? = nil, selection: NSRange = NSRange(location: 0, length: 0),
                              citation: String? = nil) throws -> [String: Data] {
         if dirty.isEmpty && format == nil && citation == nil { return pending }
-        let spans = self.spans.indices.map(positioned)
+        let plain = format == nil && citation == nil
+        if plain, let cachedMainXML {
+            var parts = pending
+            parts[entry] = cachedMainXML
+            return parts
+        }
         guard let clone = document.copy() as? XMLDocument, let root = clone.rootElement() else {
             throw WordTransferError.malformed
         }
 
         func target(of span: WordEditableSpan) throws -> XMLElement {
             let node = span.path.reduce(root as XMLNode?) { node, index in
-                guard let children = node?.children, children.indices.contains(index) else { return nil }
-                return children[index]
+                guard let node, index >= 0, index < node.childCount else { return nil }
+                return node.child(at: index)
             }
             guard let element = node as? XMLElement else { throw WordTransferError.malformed }
             return element
         }
 
-        let changed = try spans.filter { !$0.value.utf8.elementsEqual($0.original.utf8) }.map { (try target(of: $0), $0.value) }
+        // XML paths stay stable across text edits. Only formatting and citation
+        // insertion need the current UTF-16 offsets of every span.
+        var changed: [(XMLElement, String)] = []
+        for index in dirty.sorted() {
+            let span = self.spans[index]
+            if !span.value.utf8.elementsEqual(span.original.utf8) {
+                changed.append((try target(of: span), span.value))
+            }
+        }
+        if plain && changed.isEmpty { return pending }
+        let spans = plain ? [] : self.spans.indices.map(positioned)
         var formatted = Set<ObjectIdentifier>()
         if let format {
             guard selection.location >= 0, selection.location <= storage.length,
@@ -292,9 +314,26 @@ final class WordOriginalFile {
                 }
             } else {
                 let affected = spans.filter { NSIntersectionRange($0.range, selection).length > 0 }
-                guard selection.length > 0, affected.reduce(0, { $0 + NSIntersectionRange($1.range, selection).length }) == selection.length else {
+                guard !affected.isEmpty else {
                     throw WordTransferError.incompatible("请选中要调整格式的正文文字。")
                 }
+                // Skip paragraph separators and note anchors, never a field or a protected run.
+                var cursor = selection.location
+                let plainText = storage.string as NSString
+                func checkGap(until end: Int) throws {
+                    while cursor < end {
+                        guard plainText.character(at: cursor) == 10 || footnoteNumber(at: cursor) != nil else {
+                            throw WordTransferError.incompatible("选区包含无法安全修改的内容，请分段选择正文。")
+                        }
+                        cursor += 1
+                    }
+                }
+                for span in affected {
+                    let covered = NSIntersectionRange(span.range, selection)
+                    try checkGap(until: covered.location)
+                    cursor = NSMaxRange(covered)
+                }
+                try checkGap(until: NSMaxRange(selection))
                 let targets = try affected.map { (try target(of: $0), $0) }
                 for (element, span) in targets {
                     let intersection = NSIntersectionRange(span.range, selection)
@@ -304,9 +343,9 @@ final class WordOriginalFile {
                 }
             }
         }
-        let archive = try Archive(data: bytes, accessMode: .read)
         var parts = pending
         if case .paragraph(let change)? = format, change.makeDefault {
+            let archive = try Archive(data: bytes, accessMode: .read)
             guard let path = stylesEntry, let entry = archive[path] else {
                 throw WordTransferError.incompatible("此 DOCX 没有文档样式部件，无法写入段落默认值。")
             }
@@ -341,6 +380,7 @@ final class WordOriginalFile {
                 throw WordTransferError.incompatible("请在正文文字处插入引用。")
             }
             let element = try target(of: span)
+            let archive = try Archive(data: bytes, accessMode: .read)
             let note = try WordCitation.add(citation, in: archive, documentPath: entry, main: root)
             try Self.insertCitation(note.id, in: element, value: span.value, offset: insertion - span.range.location)
             formatted.insert(ObjectIdentifier(element))
@@ -349,7 +389,9 @@ final class WordOriginalFile {
         for (target, value) in changed where !formatted.contains(ObjectIdentifier(target)) {
             try Self.write(value, to: target)
         }
-        parts[entry] = clone.xmlData
+        let xml = clone.xmlData
+        parts[entry] = xml
+        if plain, xml.count <= 16 * 1024 * 1024 { cachedMainXML = xml }
         return parts
     }
 

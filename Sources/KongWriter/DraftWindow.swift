@@ -620,11 +620,16 @@ struct DraftWindow: View {
             HStack {
                 TextField("查找", text: $query).onSubmit { nextMatch() }
                 Toggle("全稿", isOn: $searchWholeManuscript).toggleStyle(.checkbox)
-                Text(searching ? "查找中…" : "\(searchHits.count) 处").font(.caption)
-                Button("下一处", action: nextMatch).disabled(searchHits.isEmpty)
+                Text(matchStatus).font(.caption).monospacedDigit().fixedSize()
+                Button(action: previousMatch) { Image(systemName: "chevron.up") }
+                    .accessibilityLabel("上一处").help("上一处 ⇧⌘G")
+                    .keyboardShortcut("g", modifiers: [.command, .shift]).disabled(searchHits.isEmpty)
+                Button(action: nextMatch) { Image(systemName: "chevron.down") }
+                    .accessibilityLabel("下一处").help("下一处 ⌘G")
+                    .keyboardShortcut("g", modifiers: .command).disabled(searchHits.isEmpty)
                 TextField("替换为", text: $replacement)
-                Button("替换", action: replaceMatch).disabled(searchHits.isEmpty)
-                Button("全部替换") { confirmReplacement = true }.disabled(searchHits.isEmpty)
+                Button("替换", action: replaceMatch).disabled(searchHits.isEmpty || imported?.readOnly == true)
+                Button("全部替换") { confirmReplacement = true }.disabled(searchHits.isEmpty || imported?.readOnly == true)
                 Button { showSearch = false } label: { Image(systemName: "xmark") }.accessibilityLabel("关闭查找")
             }
             if searchWholeManuscript && !searchHits.isEmpty {

@@ -23,8 +23,8 @@ struct WordLayoutRules {
             .flatMap { DocxTransfer.attribute("val", of: $0) } ?? "compressPunctuation"
     }
 
-    static func isHan(_ unit: UInt16) -> Bool {
-        (0x3400...0x9FFF).contains(unit) || (0xF900...0xFAFF).contains(unit)
+    static func isHan(_ unit: UInt32) -> Bool {
+        (0x3400...0x9FFF).contains(unit) || (0xF900...0xFAFF).contains(unit) || (0x20000...0x323AF).contains(unit)
     }
 
     @MainActor
@@ -35,18 +35,30 @@ struct WordLayoutRules {
         let punctuation = compress != "doNotCompress" && settings.switches["kinsoku"] != false
         let extra = snap ? tracking : 0
         guard letters || digits || punctuation || extra != 0 else { return }
-        func western(_ unit: UInt16) -> Bool {
+        func western(_ unit: UInt32) -> Bool {
             (letters && ((65...90).contains(unit) || (97...122).contains(unit))) || (digits && (48...57).contains(unit))
         }
-        func closing(_ unit: UInt16) -> Bool {
+        func closing(_ unit: UInt32) -> Bool {
             switch unit {
             case 0x3001, 0x3002, 0xFF0C, 0xFF1B, 0xFF1A, 0xFF01, 0xFF1F, 0x201D, 0x2019, 0x300B, 0xFF09, 0x300D: true
             default: false
             }
         }
-        var unit = plain.character(at: range.location)
-        for i in range.location..<NSMaxRange(range) {
-            let next: UInt16 = i + 1 < NSMaxRange(range) ? plain.character(at: i + 1) : 0
+        let end = NSMaxRange(range)
+        guard range.length > 0 else { return }
+        func scalar(at i: Int) -> UInt32 {
+            guard i < end else { return 0 }
+            let high = UInt32(plain.character(at: i))
+            guard (0xD800...0xDBFF).contains(high), i + 1 < end else { return high }
+            let low = UInt32(plain.character(at: i + 1))
+            guard (0xDC00...0xDFFF).contains(low) else { return high }
+            return 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00)
+        }
+        var i = range.location
+        var unit = scalar(at: i)
+        while i < end {
+            let width = unit > 0xFFFF ? 2 : 1
+            let next = scalar(at: i + width)
             let han = Self.isHan(unit)
             var em: CGFloat = 0
             if (han && western(next)) || (western(unit) && Self.isHan(next)) { em = 0.2 }
@@ -58,9 +70,10 @@ struct WordLayoutRules {
                 if attrs[.wordPreviewFootnote] == nil, let font = attrs[.font] as? NSFont {
                     let original = (attrs[.kern] as? NSNumber)?.doubleValue ?? 0
                     let kern = CGFloat(original) + em * font.pointSize + (han ? extra : 0)
-                    text.addAttribute(.kern, value: max(-font.pointSize * 0.6, kern), range: NSRange(location: i, length: 1))
+                    text.addAttribute(.kern, value: max(-font.pointSize * 0.6, kern), range: NSRange(location: i, length: width))
                 }
             }
+            i += width
             unit = next
         }
     }
@@ -80,7 +93,7 @@ extension WordPreviewDocument.Section {
     func prepare(_ result: NSMutableAttributedString) -> [Int: WordNoteLayout] {
         let string = text.string as NSString
         var offset = 0
-        var previous: CGFloat = 0
+        var nextBefore: CGFloat?
         var band = 0
         var rulesByID: [Int: WordNoteLayout] = [:]
         while offset < text.length {
@@ -91,13 +104,33 @@ extension WordPreviewDocument.Section {
             let snap = settings.switches["snapToGrid"] != false
             if let style = text.attribute(.paragraphStyle, at: offset, effectiveRange: nil) as? NSParagraphStyle {
                 if let adjusted = style.mutableCopy() as? NSMutableParagraphStyle {
-                    adjusted.paragraphSpacingBefore = max(0, style.paragraphSpacingBefore - previous)
+                    let id = text.attribute(.wordParagraphStyleID, at: offset, effectiveRange: nil) as? String
+                    let contextual = settings.switches["contextualSpacing"] == true
+                    adjusted.paragraphSpacingBefore = nextBefore ?? style.paragraphSpacingBefore
+                    nextBefore = nil
+                    let next = NSMaxRange(range)
+                    if next < text.length,
+                       let following = text.attribute(.paragraphStyle, at: next, effectiveRange: nil) as? NSParagraphStyle {
+                        let after = style.paragraphSpacing
+                        let before = following.paragraphSpacingBefore
+                        var gap = max(after, before)
+                        if let id, (text.attribute(.wordParagraphStyleID, at: next, effectiveRange: nil) as? String) == id {
+                            let options = text.attribute(.wordParagraphSettings, at: next, effectiveRange: nil) as? WordParagraphSettings
+                            // Subtract each contextual side from the normal inter-paragraph gap.
+                            if contextual { gap -= after }
+                            if options?.switches["contextualSpacing"] == true { gap -= before }
+                            adjusted.paragraphSpacing = contextual ? 0 : max(0, min(after, gap))
+                            if let border = text.attribute(.wordPreviewBottomBorder, at: offset, effectiveRange: nil) as? WordPreviewBorder {
+                                adjusted.paragraphSpacing = max(adjusted.paragraphSpacing, border.width + border.distance)
+                            }
+                        }
+                        nextBefore = max(0, gap - adjusted.paragraphSpacing)
+                    }
                     if snap, let pitch = rule.pitch, adjusted.maximumLineHeight == 0 {
                         adjusted.minimumLineHeight = max(pitch, adjusted.minimumLineHeight)
                     }
                     if !style.isEqual(adjusted) { result.addAttribute(.paragraphStyle, value: adjusted, range: range) }
                 }
-                previous = style.paragraphSpacing
             }
             rule.space(result, plain: string, range: range, settings: settings, snap: snap)
             offset = NSMaxRange(range)

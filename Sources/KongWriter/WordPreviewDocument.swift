@@ -83,7 +83,7 @@ struct WordPreviewDocument {
     let editableSpans: [WordEditableSpan]
 
     @MainActor
-    init(body: XMLElement, styles: XMLElement?, theme: XMLElement?, settings: XMLElement?,
+    init(body: XMLElement, paragraphs: [XMLElement], styles: XMLElement?, theme: XMLElement?, settings: XMLElement?,
          footnotes: XMLElement?, endnotes: XMLElement?, recordEdits: Bool,
          imagePart: (String) -> CGImage?, runningPart: (String, String) -> XMLElement?) {
         let formatter = WordPreviewStyles(styles: styles, theme: theme, settings: settings)
@@ -297,8 +297,7 @@ struct WordPreviewDocument {
             formatter.append("\n", style: formatter.run(nil, in: format), to: target)
         }
 
-        let paragraphs = (try? body.nodes(forXPath: ".//*[local-name()='p']"))?.compactMap { $0 as? XMLElement } ?? []
-        for paragraph in paragraphs where paragraph.uri == DocxTransfer.wordNamespace && Self.isVisible(paragraph, in: body) {
+        for paragraph in paragraphs where Self.isVisible(paragraph, in: body) {
             let start = source.length
             appendParagraph(paragraph, to: source, editable: recordEdits)
             if let row = table.collect(paragraph, range: NSRange(location: start, length: source.length - start)) {
