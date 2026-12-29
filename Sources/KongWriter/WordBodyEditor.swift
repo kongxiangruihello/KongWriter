@@ -3,6 +3,7 @@ import SwiftUI
 
 struct WordBodyEditor: NSViewRepresentable {
     let content: WordOriginalFile
+    let currentContent: () -> WordOriginalFile?
     let editing: Bool
     let paper: Bool
     @Binding var editorView: WordBodyTextView?
@@ -35,6 +36,7 @@ struct WordBodyEditor: NSViewRepresentable {
         view.setAccessibilityLabel("Word 正文")
         view.registerForDraggedTypes([.fileURL])
         view.delegate = context.coordinator
+        context.coordinator.observeUndo(view)
         view.followFootnote = { [weak coordinator = context.coordinator] number, range in
             coordinator?.editor.followFootnote(number, range)
         }
@@ -66,6 +68,7 @@ struct WordBodyEditor: NSViewRepresentable {
 
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
         guard let view = scroll.documentView as? WordBodyTextView else { return }
+        NotificationCenter.default.removeObserver(coordinator)
         view.detachFromEditor()
         view.followFootnote = nil
         view.formatCommand = nil
@@ -96,6 +99,41 @@ struct WordBodyEditor: NSViewRepresentable {
         private var proposed: WordTextReplacement?
 
         init(_ editor: WordBodyEditor) { self.editor = editor }
+
+        private weak var observed: WordBodyTextView?
+        private var beforeUndo: String?
+
+        func observeUndo(_ view: WordBodyTextView) {
+            observed = view
+            let center = NotificationCenter.default
+            for name in [UndoManager.willUndoChangeNotification, UndoManager.willRedoChangeNotification] {
+                center.addObserver(self, selector: #selector(beginHistory(_:)), name: name, object: nil)
+            }
+            for name in [UndoManager.didUndoChangeNotification, UndoManager.didRedoChangeNotification] {
+                center.addObserver(self, selector: #selector(finishHistory(_:)), name: name, object: nil)
+            }
+        }
+
+        @objc private func beginHistory(_ note: Notification) {
+            guard let view = observed, let manager = note.object as? UndoManager,
+                  manager === view.undoManager else { return }
+            beforeUndo = view.string
+        }
+
+        @objc private func finishHistory(_ note: Notification) {
+            guard let view = observed, let manager = note.object as? UndoManager,
+                  manager === view.undoManager else { return }
+            defer { beforeUndo = nil }
+            // TextKit can restore storage without a textDidChange callback.
+            // Only reconcile native text edits. Format/page undo may have
+            // installed a new DOCX revision that SwiftUI has yet to display.
+            guard let beforeUndo, !restoring, !view.hasMarkedText(),
+                  !beforeUndo.utf8.elementsEqual(view.string.utf8),
+                  let current = editor.currentContent(), current === displayed,
+                  !current.text.string.utf8.elementsEqual(view.string.utf8) else { return }
+            proposed = nil
+            commit(view, change: nil)
+        }
 
         func load(_ view: NSTextView, content: WordOriginalFile) {
             guard displayed !== content, let storage = view.textStorage else { return }
@@ -155,6 +193,10 @@ struct WordBodyEditor: NSViewRepresentable {
             let change = proposed
             proposed = nil
             guard !restoring, let view = notification.object as? WordBodyTextView, !view.hasMarkedText() else { return }
+            commit(view, change: change)
+        }
+
+        private func commit(_ view: WordBodyTextView, change: WordTextReplacement?) {
             do {
                 try editor.edit(view.string, change)
                 editor.report("")
@@ -162,8 +204,9 @@ struct WordBodyEditor: NSViewRepresentable {
                 let caret = view.selectedRange().location
                 restoring = true
                 view.undoManager?.disableUndoRegistration()
-                view.textStorage?.setAttributedString(editor.content.text)
-                view.setSelectedRange(NSRange(location: min(caret, editor.content.text.length), length: 0))
+                let saved = editor.currentContent() ?? editor.content
+                view.textStorage?.setAttributedString(saved.text)
+                view.setSelectedRange(NSRange(location: min(caret, saved.text.length), length: 0))
                 view.undoManager?.enableUndoRegistration()
                 restoring = false
                 editor.report(error.localizedDescription)

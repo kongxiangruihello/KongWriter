@@ -227,6 +227,17 @@ extension KongWriterWordDocument {
         guard doc.verificationText() == sample, view.string == sample else {
             throw WordTransferError.incompatible("跨页撤销未恢复，编辑器 \(view.string.utf16.count)，文稿 \(doc.verificationText()?.utf16.count ?? -1)，预期 \(sample.utf16.count)。")
         }
+        undo.redo()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        guard doc.verificationText() == expected, view.string == expected else {
+            throw WordTransferError.incompatible("跨页重做未同步。")
+        }
+        undo.undo()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        guard let restored = doc.model.content, view.string == sample,
+              try DocxTransfer.openOriginal(restored.encoded()).original?.text.string == sample else {
+            throw WordTransferError.incompatible("撤销后 DOCX 与屏幕内容不一致。")
+        }
         view.setSelectedRange(NSRange(location: boundary, length: 0))
         let current = NSRange(location: NSNotFound, length: 0)
         view.setMarkedText("xue", selectedRange: NSRange(location: 3, length: 0), replacementRange: current)
