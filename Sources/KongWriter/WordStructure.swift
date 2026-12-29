@@ -43,7 +43,7 @@ enum WordStructure {
     private static func title(_ p: XMLElement) throws -> String {
         let nodes = try p.nodes(forXPath: ".//*[local-name()='t']")
         return nodes.compactMap { node -> String? in
-            guard node.uri == DocxTransfer.wordNamespace, WordPreviewDocument.isVisible(node, in: p) else { return nil }
+            guard let node = node as? XMLElement, node.uri == DocxTransfer.wordNamespace, WordPreviewDocument.isVisible(node, in: p) else { return nil }
             return node.stringValue
         }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
     }
