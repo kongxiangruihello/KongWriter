@@ -5,12 +5,16 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 concurrency:
-  group: kongwriter-verify-${{ github.ref }}
+  group: kongwriter-verify-${{ github.ref }}-${{ inputs.release_tag || 'regular' }}
   cancel-in-progress: true
 
 jobs:
@@ -18,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        os: ${{ fromJSON(inputs.release_tag == 'v0.3.10' && '["macos-26"]' || '["macos-15","macos-26"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -41,16 +45,16 @@ jobs:
       - run: python -m Tools.validate_swift_word "$(swift build --show-bin-path)/KongWriter"
       - run: python -m Tools.validate_recovery "$(swift build --show-bin-path)/KongWriter"
       - name: Package development build
-        if: matrix.os == 'macos-15'
+        if: matrix.os == 'macos-15' || inputs.release_tag == 'v0.3.10'
         run: bash Tools/package-macos.sh
       - name: Verify signed inline updater
-        if: matrix.os == 'macos-15'
+        if: matrix.os == 'macos-15' || inputs.release_tag == 'v0.3.10'
         run: bash Tools/verify-inline-updater.sh
       - name: Verify Sparkle replacement, relaunch and recovery
-        if: matrix.os == 'macos-15'
+        if: matrix.os == 'macos-15' || inputs.release_tag == 'v0.3.10'
         run: python -m Tools.validate_inline_install
       - uses: actions/upload-artifact@v4
-        if: matrix.os == 'macos-15'
+        if: matrix.os == 'macos-15' || inputs.release_tag == 'v0.3.10'
         with:
           name: KongWriter-development
           path: dist/

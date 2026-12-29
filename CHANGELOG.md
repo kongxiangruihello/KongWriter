@@ -10,7 +10,7 @@ KongWriter 0.3.10（构建 54）
 - 智能粘贴（⇧⌘V）尝试合并 PDF 复制文本中的折行，保留空行、缩进及制表符。对诗词、史料和需要保留原换行的文本，使用普通粘贴（⌘V）。两种粘贴都使用纯文本。
 - 在较窄的窗口中，可从字符格式、段落对齐和更多菜单找到收起的操作。
 
-适用于 macOS 15 及以上的 Apple 芯片 Mac。沿用临时应用签名，未经过 Apple 公证。在线更新使用 Sparkle 签名验证。
+本版在 macOS 26 上测试和打包，面向 Apple 芯片 Mac。最低系统目标仍为 macOS 15，未完成 macOS 15 实机验证。沿用临时应用签名，未经过 Apple 公证。在线更新使用 Sparkle 签名验证。
 
 [下载上一版 0.3.9](https://github.com/kongxiangruihello/KongWriter/releases/tag/v0.3.9)
 
