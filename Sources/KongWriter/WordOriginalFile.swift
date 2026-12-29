@@ -74,7 +74,7 @@ final class WordOriginalFile {
     private var dirty = Set<Int>()
     var estimatedBytes: Int { bytes.count + storage.length * 10 + spans.count * 512 + pending.values.reduce(0) { $0 + $1.count } }
     private let document: XMLDocument
-    private let entry: String
+    let entry: String
     private let stylesEntry: String?
     private let footnotesEntry: String?
     private let footnoteIDs: [Int: Int]

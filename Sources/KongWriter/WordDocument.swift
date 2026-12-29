@@ -230,6 +230,11 @@ final class KongWriterWordDocument: NSDocument {
     func editOnPage(_ hit: WordProof.Hit, revision: UUID, value: String) throws {
         guard model.proof?.id == revision, !model.previewNeedsRefresh, let original = model.content,
               original.canEdit else { throw WordTransferError.incompatible("文稿已更新，请重新打开页面上的文字。") }
+        if let kind = hit.running {
+            let revised = try original.editingRunning(kind, value: value)
+            if revised !== original { replaceContent(revised, actionName: kind == "header" ? "编辑页眉" : "编辑页脚") }
+            return
+        }
         if let note = hit.note { try editFootnote(note, source: value); return }
         guard let range = Range(hit.range, in: original.text.string),
               value.unicodeScalars.allSatisfy({ $0.value >= 32 || [9, 10, 13].contains($0.value) }) else {
@@ -320,7 +325,7 @@ final class WordDocumentModel: ObservableObject {
     private var rendering = false
     private var closed = false
     var pdf: Data? { proof?.data }
-    private var live: Bool { !closed && (!isEditing || paired) }
+    private var live: Bool { !closed }
 
     func loadPreview(_ preview: WordPreviewDocument) {
         generation &+= 1
@@ -358,7 +363,7 @@ final class WordDocumentModel: ObservableObject {
         guard live, previewNeedsRefresh, !rendering, previewFailure == nil else { return }
         let long = (content?.text.length ?? 0) > 100_000
         delay = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(long ? 1600 : 650)) }
+            do { try await Task.sleep(for: .milliseconds(long ? 1600 : 450)) }
             catch { return }
             self?.startPreview()
         }
@@ -452,7 +457,7 @@ private struct WordDocumentWindow: View {
                 Divider()
             } else {
                 HStack {
-                    Text("DOCX 分页预览").font(.headline)
+                    Text("DOCX 纸张视图").font(.headline)
                     Spacer()
                     Button("同步编辑") { model.paired = true; toggleEditor() }
                         .disabled(model.content?.canEdit != true)
@@ -576,7 +581,15 @@ private struct WordDocumentWindow: View {
                         editor?.navigateToFootnote(number, in: content, preferred: anchor)
                     }
                 }
-                Text(status.isEmpty ? hint : status)
+                HStack {
+                    if !model.previewNeedsRefresh, let proof = model.proof {
+                        Text("第 \((proof.line(at: selection.location)?.page ?? 0) + 1) / \(proof.pages.count) 页 · \(proof.count) 字")
+                            .monospacedDigit().fixedSize()
+                    } else {
+                        Text(model.previewFailure == nil ? "分页中…" : "分页失败").foregroundStyle(.orange)
+                    }
+                    Text(status.isEmpty ? hint : status).lineLimit(1)
+                }
                     .font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(8)
             }

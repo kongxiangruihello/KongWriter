@@ -9,7 +9,10 @@ struct WordProofPane: View {
     let export: () -> Void
     let apply: (WordProof.Hit, UUID, String) throws -> Void
     @AppStorage("word.pageEdit.wholeParagraph") private var wholeParagraph = true
-    @State private var editingPage = false
+    @AppStorage("word.paper.edit") private var editingPage = true
+    @AppStorage("word.paper.gaps") private var gaps = true
+    @State private var zoom = 0
+    @State private var actual = 100
     @State private var follow = true
     @State private var page = 1
     @State private var error: String?
@@ -18,7 +21,10 @@ struct WordProofPane: View {
         guard let proof = model.proof, !model.previewNeedsRefresh, let content = model.content, !hit.picture else { return nil }
         var target = hit
         let initial: String
-        if let note = hit.note, let value = content.footnotes[note] {
+        if let kind = hit.running {
+            do { initial = try content.runningText(kind) }
+            catch { self.error = error.localizedDescription; return nil }
+        } else if let note = hit.note, let value = content.footnotes[note] {
             initial = value
         } else {
             let source = content.text.string as NSString
@@ -27,7 +33,7 @@ struct WordProofPane: View {
                                    rect: hit.rect, note: nil, picture: false)
             initial = source.substring(with: target.range)
         }
-        return PageDraft(text: initial) { value in try apply(target, proof.id, value) }
+        return PageDraft(title: hit.running.map { $0 == "header" ? "页眉 · 全文" : "页脚 · 全文" } ?? (hit.note == nil ? "页面编辑" : "编辑脚注"), text: initial) { value in try apply(target, proof.id, value) }
     }
 
     static func editRange(_ line: NSRange, in source: NSString, paragraph: Bool) -> NSRange? {
@@ -42,10 +48,8 @@ struct WordProofPane: View {
 
     private var toolbar: some View {
             HStack(spacing: 10) {
-                if let proof = model.proof {
-                    Text("\(min(page, proof.pages.count)) / \(proof.pages.count) 页")
-                        .monospacedDigit()
-                }
+                Toggle(isOn: $gaps) { Image(systemName: "rectangle.split.1x2") }
+                    .toggleStyle(.button).help("页间留白").accessibilityLabel("页间留白")
                 Spacer()
                 if !model.isEditing && model.content?.canEdit == true {
                     Toggle("页面编辑", isOn: $editingPage).toggleStyle(.button)
@@ -72,7 +76,7 @@ struct WordProofPane: View {
     var body: some View {
         VStack(spacing: 0) {
             toolbar
-            if editingPage && !model.isEditing {
+            if editingPage && !model.isEditing && model.content?.canEdit == true {
                 Picker("编辑范围", selection: $wholeParagraph) {
                     Text("整段").tag(true)
                     Text("当前行").tag(false)
@@ -83,15 +87,34 @@ struct WordProofPane: View {
                 WordProofSurface(proof: proof, selection: selection,
                                  follow: follow && model.isEditing && !model.previewNeedsRefresh,
                                  enabled: !model.previewNeedsRefresh && model.content?.canEdit == true,
-                                 page: $page, jump: jump, draft: draftAction)
+                                 page: $page, actual: $actual, zoom: zoom, gaps: gaps, jump: jump, draft: draftAction)
+                Divider()
+                HStack(spacing: 6) {
+                    Text("\(min(page, proof.pages.count)) / \(proof.pages.count) 页")
+                    if !model.isEditing { Text("· \(proof.count) 字") }
+                    Spacer(minLength: 2)
+                    Button("−") { zoom = max(25, min(400, actual - 10)) }.accessibilityLabel("缩小")
+                    Menu("\(actual)%") {
+                        ForEach([50, 75, 100, 125, 150, 200, 300, 400], id: \.self) { n in
+                            Button("\(n)%") { zoom = n }
+                        }
+                    }.frame(width: 68)
+                    Button("+") { zoom = min(400, max(25, actual + 10)) }.accessibilityLabel("放大")
+                    Button("适页") { zoom = 0 }.help("自动适应窗口")
+                }.font(.caption).monospacedDigit().controlSize(.small).padding(6)
             } else {
                 Spacer()
             }
-            if model.previewNeedsRefresh {
-                Text(error ?? model.previewFailure ?? "正在更新分页，当前显示上次结果…")
+            if let error {
+                HStack {
+                    Text(error).foregroundStyle(.orange)
+                    Button("关闭") { self.error = nil }
+                }.font(.caption).padding(5)
+            } else if model.previewNeedsRefresh {
+                Text(model.previewFailure ?? "正在更新分页，当前显示上次结果…")
                     .foregroundStyle(.orange).font(.caption).padding(6)
             } else if model.content?.canEdit == true {
-                Text(editingPage && !model.isEditing ? "双击纸面上的文字或脚注进行修改" : "双击正文、表格或脚注可返回编辑位置")
+                Text(editingPage && !model.isEditing ? "双击正文、脚注、页眉或页脚编辑 · ⌘↩ 应用" : "双击正文、表格或脚注可返回编辑位置")
                     .foregroundStyle(.secondary).font(.caption).padding(6)
             }
         }
@@ -107,6 +130,9 @@ private struct WordProofSurface: NSViewRepresentable {
     let follow: Bool
     let enabled: Bool
     @Binding var page: Int
+    @Binding var actual: Int
+    let zoom: Int
+    let gaps: Bool
     let jump: (WordProof.Hit) -> Void
 
     let draft: ((WordProof.Hit) -> PageDraft?)?
@@ -125,16 +151,48 @@ private struct WordProofSurface: NSViewRepresentable {
         view.jump = enabled ? jump : nil
         let binding = $page
         view.changed = { binding.wrappedValue = $0 }
+        let percent = $actual
+        view.scaled = { percent.wrappedValue = $0 }
+        view.layoutPaper(zoom: zoom, gaps: gaps)
         view.display(proof, caret: follow ? selection.location : nil)
     }
 
     static func dismantleNSView(_ view: WordProofView, coordinator: ()) {
+        view.scaled = nil
+        view.draft = nil
         view.jump = nil
         view.changed = nil
     }
 }
 
 final class WordProofView: PDFView {
+    var scaled: ((Int) -> Void)?
+    private var percent = 0
+
+    func layoutPaper(zoom: Int, gaps: Bool) {
+        if displaysPageBreaks != gaps { displaysPageBreaks = gaps }
+        guard percent != zoom else { return }
+        percent = zoom
+        applyScale()
+    }
+
+    private func applyScale() {
+        autoScales = percent == 0
+        if percent > 0 {
+            minScaleFactor = 0.25
+            maxScaleFactor = 4
+            scaleFactor = CGFloat(percent) / 100
+        }
+        scaleChanged()
+    }
+
+    @objc private func scaleChanged() {
+        Task { @MainActor [weak self] in
+            guard let self, scaleFactor.isFinite, scaleFactor > 0 else { return }
+            scaled?(Int((scaleFactor * 100).rounded()))
+        }
+    }
+
     var changed: ((Int) -> Void)?
     var jump: ((WordProof.Hit) -> Void)?
     private(set) var proof: WordProof?
@@ -142,12 +200,16 @@ final class WordProofView: PDFView {
     private var caret: Int?
 
     func configure() {
+        NotificationCenter.default.addObserver(self, selector: #selector(scaleNotification(_:)),
+            name: .PDFViewScaleChanged, object: self)
         let click = NSClickGestureRecognizer(target: self, action: #selector(returnToEditor(_:)))
         click.numberOfClicksRequired = 2
         addGestureRecognizer(click)
         NotificationCenter.default.addObserver(self, selector: #selector(pageChanged(_:)),
             name: .PDFViewPageChanged, object: self)
     }
+
+    @objc private func scaleNotification(_ notification: Notification) { scaleChanged() }
 
     @objc private func pageChanged(_ notification: Notification) {
         Task { @MainActor [weak self] in
@@ -164,18 +226,31 @@ final class WordProofView: PDFView {
     }
 
     func activate(page: Int, point: CGPoint) {
-        guard let target = proof?.hit(page: page, point: point) else { return }
-        if let draft {
-            guard let entry = draft(target), let window, window.attachedSheet == nil else { return }
-            let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 410, height: 300),
-                                styleMask: [.titled], backing: .buffered, defer: false)
-            panel.title = "页面编辑"
-            panel.contentViewController = NSHostingController(rootView: PageDraftEditor(entry: entry) {
-                [weak panel] in
-                if let panel { panel.sheetParent?.endSheet(panel) }
-            })
-            window.beginSheet(panel)
-        } else { jump?(target) }
+        guard let proof, proof.pages.indices.contains(page) else { return }
+        let body = proof.hit(page: page, point: point)
+        guard let draft else {
+            if let body { jump?(body) }
+            return
+        }
+        guard let target = body ?? proof.pages[page].first(where: { $0.running != nil && $0.rect.contains(point) }),
+              let entry = draft(target), let window, window.attachedSheet == nil,
+              let sheet = document?.page(at: page) else { return }
+        let rect = window.convertToScreen(convert(convert(target.rect, from: sheet), to: nil))
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 384, height: 200),
+                            styleMask: [.titled], backing: .buffered, defer: false)
+        panel.title = entry.title
+        panel.contentViewController = NSHostingController(rootView: PageDraftEditor(entry: entry) {
+            NSApp.stopModal()
+        })
+        panel.setContentSize(panel.contentView?.fittingSize ?? panel.frame.size)
+        let visible = window.screen?.visibleFrame ?? window.frame
+        panel.setFrameTopLeftPoint(NSPoint(
+            x: max(visible.minX, min(rect.minX - 12, visible.maxX - panel.frame.width)),
+            y: min(visible.maxY, max(rect.maxY + 36, visible.minY + panel.frame.height))))
+        window.addChildWindow(panel, ordered: .above)
+        NSApp.runModal(for: panel)
+        window.removeChildWindow(panel)
+        panel.orderOut(nil)
     }
 
     func display(_ output: WordProof, caret offset: Int?) {
@@ -186,7 +261,7 @@ final class WordProofView: PDFView {
             guard let pdf = PDFDocument(data: output.data), pdf.pageCount > 0 else { return }
             proof = output
             document = pdf
-            autoScales = true
+            applyScale()
             if offset == nil, oldPage > 0, let target = pdf.page(at: min(oldPage, pdf.pageCount - 1)) {
                 go(to: target)
             }
@@ -200,6 +275,7 @@ final class WordProofView: PDFView {
 }
 
 private struct PageDraft {
+    let title: String
     let text: String
     let apply: (String) throws -> Void
 }

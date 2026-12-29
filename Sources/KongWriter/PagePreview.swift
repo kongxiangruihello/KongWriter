@@ -479,7 +479,7 @@ enum PageComposer {
                     pending.addAttribute(.wordNoteBodyID, value: id, range: NSRange(location: start, length: pending.length - start))
                 }
             }
-            index?.page()
+            index?.page(wordSection)
             context.beginPDFPage(nil)
             context.textMatrix = .identity
             if cursor < text.length {

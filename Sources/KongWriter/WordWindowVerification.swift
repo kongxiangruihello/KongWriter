@@ -194,6 +194,18 @@ extension KongWriterWordDocument {
         let withNote = try formatted.encoded(selection: NSRange(location: 4, length: 0), citation: "《万国公报》")
         guard let file = try DocxTransfer.openOriginal(withNote).original,
               !file.footnotes.isEmpty else { throw WordTransferError.malformed }
+        let headed = try file.editingRunning("header", value: "初稿")
+        let revised = try headed.editingRunning("header", value: "林乐知 & 晚清")
+        let finished = try revised.editingRunning("footer", value: "授课稿")
+        let reopened = try DocxTransfer.openOriginal(finished.encoded())
+        guard reopened.original?.footnotes == file.footnotes, reopened.original?.text.string == file.text.string,
+              let layout = reopened.preview, layout.sections.first?.running["headerdefault"]?.label == "林乐知 & 晚清",
+              layout.sections.first?.running["footerdefault"]?.label == "授课稿" else {
+            throw WordTransferError.incompatible("页眉页脚写回后内容异常。")
+        }
+        let mapped = try PageComposer.proof(for: layout)
+        guard mapped.count > 0, mapped.pages.first?.compactMap(\.running) == ["header", "footer"],
+              mapped.line(at: 0)?.running == nil else { throw WordTransferError.malformed }
         try verifyInlineFormatting(file)
         try verifyEditingTools(file)
         try verifyStructure(file)
@@ -264,6 +276,11 @@ extension KongWriterWordDocument {
               let page = pane.document?.page(at: target.page), page.string?.contains("Second page") == true else {
             throw WordTransferError.incompatible("同步预览未显示第二页新内容。")
         }
+        pane.layoutPaper(zoom: 125, gaps: false)
+        guard !pane.displaysPageBreaks, abs(pane.scaleFactor - 1.25) < 0.01 else {
+            throw WordTransferError.incompatible("页面缩放或页间留白设置未生效。")
+        }
+        pane.layoutPaper(zoom: 0, gaps: true)
         pane.activate(page: target.page, point: CGPoint(x: target.rect.midX, y: target.rect.midY))
         // jumpBack schedules finishJump on the main actor. Wait for its selection
         // on busy CI machines without changing the expected document offset.

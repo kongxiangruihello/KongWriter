@@ -10,15 +10,18 @@ struct WordProof: Codable, Sendable {
         let rect: CGRect
         let note: Int?
         let picture: Bool
+        var running: String? = nil
     }
 
+    let count: Int
     let id: UUID
     let data: Data
     let pages: [[Hit]]
     let labels: [Int: String]
     private let lines: [Hit]
 
-    init(data: Data, pages: [[Hit]], labels: [Int: String]) {
+    init(data: Data, pages: [[Hit]], labels: [Int: String], count: Int) {
+        self.count = count
         id = UUID()
         self.data = data
         self.pages = pages
@@ -26,7 +29,7 @@ struct WordProof: Codable, Sendable {
         // The first occurrence of a repeated table header owns the source.
         var starts = Set<Int>()
         lines = pages.joined().filter {
-            $0.note == nil && !$0.picture && starts.insert($0.range.location).inserted
+            $0.running == nil && $0.note == nil && !$0.picture && starts.insert($0.range.location).inserted
         }.sorted { $0.range.location < $1.range.location }
     }
 
@@ -41,7 +44,7 @@ struct WordProof: Codable, Sendable {
 
     func hit(page: Int, point: CGPoint) -> Hit? {
         guard pages.indices.contains(page) else { return nil }
-        return pages[page].filter { $0.rect.insetBy(dx: -2, dy: -2).contains(point) }
+        return pages[page].filter { $0.running == nil && $0.rect.insetBy(dx: -2, dy: -2).contains(point) }
             .min { abs($0.rect.midY - point.y) < abs($1.rect.midY - point.y) }
     }
 }
@@ -57,11 +60,13 @@ final class WordProofBuilder {
     private var labels: [Int: String] = [:]
     private var notes: [Int: NSRange] = [:]
     private var images: [Int] = []
+    private var count = 0
     private var base = 0
     private var nextBase = 0
 
     func begin(_ section: WordPreviewDocument.Section, padding: Bool) {
         if padding { pages.append([]) }
+        count += WritingMetrics.measure(section.text.string)
         base = nextBase
         images.removeAll(keepingCapacity: true)
         let range = NSRange(location: 0, length: section.text.length)
@@ -85,7 +90,17 @@ final class WordProofBuilder {
         return base + index - low
     }
 
-    func page() { pages.append([]) }
+    func page(_ section: WordPreviewDocument.Section?) {
+        pages.append([])
+        guard let section else { return }
+        for kind in ["header", "footer"] {
+            let y = kind == "header" ? section.page.maxY - section.headerDistance - 7 : section.footerDistance + 7
+            let rect = CGRect(x: section.textArea.minX, y: y - 20, width: section.textArea.width, height: 40)
+            let index = pages.count - 1
+            pages[index].append(.init(page: index, range: NSRange(location: 0, length: 0), rect: rect,
+                                      note: nil, picture: false, running: kind))
+        }
+    }
 
     func picture(at offset: Int, rect: CGRect) {
         append(range: NSRange(location: project(offset), length: 0), rect: rect, picture: true)
@@ -125,5 +140,5 @@ final class WordProofBuilder {
 
     func remember(_ values: [Int: String]) { labels.merge(values) { first, _ in first } }
 
-    func finish(_ data: Data) -> WordProof { WordProof(data: data, pages: pages, labels: labels) }
+    func finish(_ data: Data) -> WordProof { WordProof(data: data, pages: pages, labels: labels, count: count) }
 }
