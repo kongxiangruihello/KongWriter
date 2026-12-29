@@ -184,6 +184,55 @@ extension KongWriterWordDocument {
         else { throw WordTransferError.incompatible("正文格式或脚注保护校验失败。") }
     }
 
+    private func verifyContinuousPaper() throws {
+        let doc = try KongWriterWordDocument.create()
+        defer { doc.close() }
+        let view = try doc.verifyEditorWindow()
+        guard let paper = view.paper, let manager = view.textLayoutManager,
+              !view.textContainer!.exclusionPaths.isEmpty else {
+            throw WordTransferError.incompatible("新文稿未启用连续纸张。")
+        }
+        let sample = (1...90).map { "第\($0)段 学而时习之" }.joined(separator: "\n")
+        view.insertText(sample, replacementRange: NSRange(location: 0, length: 0))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.18))
+        manager.ensureLayout(for: manager.documentRange)
+        var previous: CGFloat = 0
+        var boundary: Int?
+        manager.enumerateTextLayoutFragments(from: manager.documentRange.location, options: [.ensuresLayout]) { fragment in
+            let y = fragment.layoutFragmentFrame.minY
+            if y - previous > 0.6 * (paper.stride - paper.bodyHeight) {
+                boundary = manager.offset(from: manager.documentRange.location, to: fragment.rangeInElement.location)
+                return false
+            }
+            previous = y
+            return true
+        }
+        guard let boundary, boundary > 3, boundary + 2 < sample.utf16.count, doc.verificationText() == sample else {
+            throw WordTransferError.incompatible("连续正文没有跨过纸张页边距。")
+        }
+        let range = NSRange(location: boundary - 3, length: 5)
+        view.breakUndoCoalescing()
+        view.setSelectedRange(range)
+        view.deleteBackward(nil)
+        let expected = (sample as NSString).replacingCharacters(in: range, with: "")
+        guard doc.verificationText() == expected else { throw WordTransferError.incompatible("跨页删除未写回。") }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        view.undoManager?.undo()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        guard doc.verificationText() == sample else { throw WordTransferError.incompatible("跨页撤销未恢复。") }
+        view.setSelectedRange(NSRange(location: boundary, length: 0))
+        let current = NSRange(location: NSNotFound, length: 0)
+        view.setMarkedText("xue", selectedRange: NSRange(location: 3, length: 0), replacementRange: current)
+        guard view.hasMarkedText(), doc.verificationText() == sample else { throw WordTransferError.malformed }
+        view.insertText("学", replacementRange: current)
+        let result = (sample as NSString).replacingCharacters(in: NSRange(location: boundary, length: 0), with: "学")
+        guard doc.verificationText() == result, let content = doc.model.content,
+              try DocxTransfer.openOriginal(content.encoded()).original?.text.string == result else {
+            throw WordTransferError.incompatible("跨页中文输入或 DOCX 回读失败。")
+        }
+        print("Continuous paper: native page gap, cross-page delete, undo, IME commit and DOCX readback passed.")
+    }
+
     private func verifyMultiplePageChanges() throws {
         let sample = "甲林乐知乙"
         let base = try DocxTransfer.openOriginal(DocxTransfer.blankDocument())
@@ -254,6 +303,7 @@ extension KongWriterWordDocument {
     func verifyPairedProof(_ editor: WordBodyTextView) throws {
         try verifyChineseLayoutAndNotes()
         try verifyMultiplePageChanges()
+        try verifyContinuousPaper()
         guard let root = editor.window?.contentView else { throw WordTransferError.malformed }
         func find(_ view: NSView) -> WordProofView? {
             if let surface = view as? WordProofView { return surface }

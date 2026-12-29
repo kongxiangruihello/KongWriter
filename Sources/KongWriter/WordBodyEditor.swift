@@ -4,6 +4,7 @@ import SwiftUI
 struct WordBodyEditor: NSViewRepresentable {
     let content: WordOriginalFile
     let editing: Bool
+    let paper: Bool
     @Binding var editorView: WordBodyTextView?
     @Binding var selection: NSRange
     let edit: (String, WordTextReplacement?) throws -> Void
@@ -52,6 +53,7 @@ struct WordBodyEditor: NSViewRepresentable {
         }
         scroll.documentView = view
         view.isEditable = editing
+        view.configurePaper(paper ? content.paper : nil)
         context.coordinator.load(view, content: content)
         let binding = $editorView
         Task { @MainActor [weak view] in
@@ -82,6 +84,7 @@ struct WordBodyEditor: NSViewRepresentable {
         context.coordinator.editor = self
         guard let view = scroll.documentView as? WordBodyTextView else { return }
         view.isEditable = editing
+        view.configurePaper(paper ? content.paper : nil)
         context.coordinator.load(view, content: content)
     }
 
@@ -203,6 +206,62 @@ class WordDropTextView: NSTextView {
 }
 
 final class WordBodyTextView: WordDropTextView {
+    private(set) var paper: WordPaper?
+    private var reserved = 0
+
+    func configurePaper(_ next: WordPaper?) {
+        guard paper != next else { return }
+        paper = next
+        reserved = 0
+        drawsBackground = next == nil
+        enclosingScrollView?.backgroundColor = next == nil ? .white : .windowBackgroundColor
+        textContainer?.lineFragmentPadding = next == nil ? 5 : 0
+        minSize = NSSize(width: 0, height: next.map { $0.height + 2 * $0.gap } ?? 0)
+        if next == nil {
+            textContainer?.exclusionPaths = []
+            textContainerInset = NSSize(width: 24, height: 18)
+        } else {
+            updatePaper()
+        }
+        needsDisplay = true
+    }
+
+    private func updatePaper() {
+        guard let paper, bounds.width >= 128 else { return }
+        let inset = paper.inset(bounds.width)
+        if textContainerInset != inset { textContainerInset = inset }
+        // Grow geometrically so typing never rebuilds a path per keystroke.
+        let required = Int(ceil(bounds.height / paper.stride)) + 2
+        if required > reserved {
+            reserved = max(8, required + required / 2)
+            textContainer?.exclusionPaths = paper.exclusions(reserved)
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        updatePaper()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if let paper {
+            NSColor.windowBackgroundColor.setFill()
+            dirtyRect.fill()
+            let width = paper.paperWidth(bounds.width)
+            let start = max(0, Int(dirtyRect.minY / paper.stride))
+            let end = max(start, Int(dirtyRect.maxY / paper.stride))
+            for index in start...end {
+                let rect = NSRect(x: (bounds.width - width) / 2, y: CGFloat(index) * paper.stride + paper.gap,
+                                  width: width, height: paper.height)
+                NSColor.white.setFill()
+                rect.fill()
+                NSColor.black.withAlphaComponent(0.13).setStroke()
+                NSBezierPath(rect: rect.insetBy(dx: 0.5, dy: 0.5)).stroke()
+            }
+        }
+        super.draw(dirtyRect)
+    }
+
     let brush = WordBrush()
     var formatCommand: ((WordFormat) -> Void)?
 

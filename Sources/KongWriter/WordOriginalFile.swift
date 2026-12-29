@@ -81,6 +81,7 @@ final class WordOriginalFile {
     private var spans: [WordEditableSpan]
     private let storage = NSMutableAttributedString(string: "")
     let footnotes: [Int: String]
+    let paper: WordPaper?
     let styleLibrary: [String: String]
 
     var text: NSAttributedString { storage }
@@ -91,6 +92,7 @@ final class WordOriginalFile {
     init(bytes: Data, document: XMLDocument, entry: String, stylesEntry: String?,
          footnotesEntry: String?, preview: WordPreviewDocument, pending: [String: Data] = [:]) {
         self.pending = pending
+        paper = preview.sections.first.flatMap(WordPaper.init)
         styleLibrary = preview.styleLibrary
         positions = WordSpanIndex(count: preview.editableSpans.count)
         self.bytes = bytes

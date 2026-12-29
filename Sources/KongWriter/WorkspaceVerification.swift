@@ -56,7 +56,8 @@ enum WorkspaceVerification {
             WriterWorkspace.Entry(url: notes, opened: Date(timeIntervalSince1970: 10), group: "课程"),
             WriterWorkspace.Entry(url: outline, opened: Date(timeIntervalSince1970: 20), group: "书稿"),
         ]
-        guard HomeLocation.recent.entries(entries, matching: "").map(\.url) == [outline, notes],
+        guard HomeLocation.home.entries(entries, matching: "书稿").map(\.url) == [outline, moved],
+              HomeLocation.recent.entries(entries, matching: "").map(\.url) == [outline, notes],
               HomeLocation.favorites.entries(entries, matching: "").map(\.url) == [moved],
               HomeLocation.group("书稿").entries(entries, matching: " 讲稿 ").map(\.url) == [outline],
               HomeLocation.recovery.entries(entries, matching: "").isEmpty else {

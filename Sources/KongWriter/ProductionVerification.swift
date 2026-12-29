@@ -182,14 +182,22 @@ enum ProductionVerification {
                 throw CocoaError(.fileReadUnknown)
             }
             host.cacheDisplay(in: host.bounds, to: bitmap)
+            // The suite uses a warm sidebar and an ink-blue banner even in Dark Aqua.
+            let banner = (0..<bitmap.pixelsHigh).filter { y in
+                guard let color = bitmap.colorAt(x: bitmap.pixelsWide * 3 / 4, y: y)?.usingColorSpace(.sRGB) else { return false }
+                return color.blueComponent > color.redComponent + 0.12 && color.redComponent < 0.35
+            }
+            guard banner.count > bitmap.pixelsHigh / 6 else {
+                throw WordTransferError.incompatible("首页未显示 KongOffice 墨蓝横幅。")
+            }
             for x in [0.05, 0.85] {
                 let column = Int(Double(bitmap.pixelsWide) * x)
                 let whites = (0..<bitmap.pixelsHigh).filter { y in
                     guard let color = bitmap.colorAt(x: column, y: y)?.usingColorSpace(.sRGB) else { return false }
-                    return min(color.redComponent, color.greenComponent, color.blueComponent, color.alphaComponent) > 0.98
+                    return min(color.redComponent, color.greenComponent, color.blueComponent, color.alphaComponent) > (x < 0.2 ? 0.90 : 0.94)
                 }
                 guard whites.count > bitmap.pixelsHigh / 2 else {
-                    throw WordTransferError.incompatible("首页背景未显示为白色。")
+                    throw WordTransferError.incompatible("首页导航或文稿区未显示暖白底色。")
                 }
             }
             if let output = ProcessInfo.processInfo.environment["KONGWRITER_TOOLBAR_SCREENSHOTS"] {

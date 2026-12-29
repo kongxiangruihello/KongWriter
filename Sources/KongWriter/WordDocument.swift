@@ -438,6 +438,7 @@ private struct WordDocumentWindow: View {
     @State private var selection = NSRange(location: 0, length: 0)
     @State private var status = ""
 
+    @AppStorage("word.continuousPaper") private var paper = true
     @State private var fraction: CGFloat = 0.46
     @GestureState private var drag: CGFloat = 0
     @State private var destination: WordProof.Hit?
@@ -461,7 +462,7 @@ private struct WordDocumentWindow: View {
                     Spacer()
                     Button("同步编辑") { model.paired = true; toggleEditor() }
                         .disabled(model.content?.canEdit != true)
-                    Button("编辑文字", action: toggleEditor)
+                    Button("连续编辑") { model.paired = false; paper = true; toggleEditor() }
                         .disabled(model.content?.canEdit != true)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 9)
@@ -561,9 +562,9 @@ private struct WordDocumentWindow: View {
     }
 
     private func bodyPane(_ content: WordOriginalFile, narrow: Bool) -> some View {
-        let hint = narrow ? "加宽窗口即可显示同步预览，或从“更多”打开分页预览。" : "回车新建段落，Shift + 回车段内换行。"
+        let hint = paper && !model.paired ? "连续编辑 · 分页以预览为准" : narrow ? "加宽窗口即可显示同步预览，或从“更多”打开分页预览。" : "回车新建段落，Shift + 回车段内换行。"
         return VStack(spacing: 0) {
-            WordBodyEditor(content: content, editing: editing, editorView: $editor,
+            WordBodyEditor(content: content, editing: editing, paper: paper && !model.paired, editorView: $editor,
                            selection: $selection, edit: edit, followFootnote: showFootnote,
                            format: format, citation: { citationRequest = .insert($0) }) { status = $0 }
             if editing {
@@ -582,8 +583,13 @@ private struct WordDocumentWindow: View {
                     }
                 }
                 HStack {
+                    if !model.paired, content.paper != nil {
+                        Toggle("纸张", isOn: $paper).toggleStyle(.button).controlSize(.small)
+                            .disabled(editor?.hasMarkedText() == true)
+                            .help("切换连续纸张与普通文本视图")
+                    }
                     if !model.previewNeedsRefresh, let proof = model.proof {
-                        Text("第 \((proof.line(at: selection.location)?.page ?? 0) + 1) / \(proof.pages.count) 页 · \(proof.count) 字")
+                        Text("预览 \((proof.line(at: selection.location)?.page ?? 0) + 1) / \(proof.pages.count) 页 · \(proof.count) 字")
                             .monospacedDigit().fixedSize()
                     } else {
                         Text(model.previewFailure == nil ? "分页中…" : "分页失败").foregroundStyle(.orange)

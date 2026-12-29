@@ -519,7 +519,7 @@ struct KongWriterApp: App {
     var body: some Scene {
         Window("KongWriter", id: WriterHome.windowID) {
             WriterHome()
-        }.defaultSize(width: 780, height: 530)
+        }.defaultSize(width: 1040, height: 720)
         DocumentGroup(newDocument: DraftDocument()) { file in
             DraftWindow(document: file.$document, fileURL: file.fileURL)
         }
