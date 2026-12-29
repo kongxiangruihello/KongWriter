@@ -64,7 +64,22 @@ extension KongWriterWordDocument {
             .replacingOccurrences(of: "乙", with: "结语")
         let edits = try WordTextReplacement.pageChanges(from: source, to: replacement, base: 0)
         guard edits.count == 2 else { throw WordTransferError.malformed }
-        for edit in edits { try file.replaceValidated(edit) }
+        try file.replaceValidated(edits[0])
+        let first = try file.snapshot()
+        try file.replaceValidated(edits[1])
+        let latest = try file.snapshot()
+        let repeated = try file.snapshot()
+        let proof = try DocxTransfer.previewOnly(latest)
+        let complete = try DocxTransfer.openOriginal(latest.original, replacing: latest.replacements)
+        let intermediate = (source as NSString).replacingCharacters(in: edits[0].range, with: edits[0].value)
+        guard first.replacements != latest.replacements, repeated.replacements == latest.replacements,
+              try DocxTransfer.openOriginal(first.build()).original?.text.string == intermediate,
+              let full = complete.preview, proof.editableSpans.isEmpty, !full.editableSpans.isEmpty,
+              proof.sections.map({ $0.text.string }) == full.sections.map({ $0.text.string }),
+              proof.footnoteIDs == full.footnoteIDs, !proof.notes.isEmpty,
+              proof.notes.mapValues({ $0.string }) == full.notes.mapValues({ $0.string }) else {
+            throw WordTransferError.incompatible("分页预览、恢复副本和当前编辑版本不一致。")
+        }
         guard let check = try DocxTransfer.openOriginal(file.encoded()).original,
               check.text.string == replacement, check.footnotes == file.footnotes,
               let font = check.text.attribute(.font, at: 2, effectiveRange: nil) as? NSFont,

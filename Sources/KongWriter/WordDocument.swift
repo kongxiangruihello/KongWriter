@@ -273,6 +273,7 @@ final class KongWriterWordDocument: NSDocument {
     private func replaceContent(_ content: WordOriginalFile, actionName: String) {
         limitUndo(content)
         if let previous = model.content {
+            previous.discardSnapshotCache()
             recovery.begin(previous.bytes, url: fileURL)
             undoManager?.registerUndo(withTarget: self) { document in
                 MainActor.assumeIsolated { document.replaceContent(previous, actionName: actionName) }
@@ -403,8 +404,7 @@ final class WordDocumentModel: ObservableObject {
         generation &+= 1
         delay?.cancel()
         let snapshot = try content.snapshot()
-        let refreshed = try DocxTransfer.openOriginal(snapshot.original, replacing: snapshot.replacements)
-        guard let preview = refreshed.preview else { throw WordTransferError.malformed }
+        let preview = try DocxTransfer.previewOnly(snapshot)
         proof = try PageComposer.proof(for: preview)
         previewFailure = nil
         previewNeedsRefresh = false

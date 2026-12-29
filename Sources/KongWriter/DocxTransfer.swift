@@ -96,7 +96,16 @@ enum DocxTransfer {
         return try read(Archive(data: data, accessMode: .read), originalBytes: data, replacing: parts)
     }
 
-    private static func read(_ archive: Archive, originalBytes: Data?, replacing parts: [String: Data] = [:]) throws -> DocxImport {
+    static func previewOnly(_ snapshot: WordSnapshot) throws -> WordPreviewDocument {
+        guard snapshot.original.count <= 128 * 1024 * 1024 else { throw WordTransferError.tooLarge }
+        let archive = try Archive(data: snapshot.original, accessMode: .read)
+        let result = try read(archive, originalBytes: nil, replacing: snapshot.replacements, proofOnly: true)
+        guard let preview = result.preview else { throw WordTransferError.malformed }
+        return preview
+    }
+
+    private static func read(_ archive: Archive, originalBytes: Data?, replacing parts: [String: Data] = [:],
+                             proofOnly: Bool = false) throws -> DocxImport {
         var entries: [String: Entry] = [:]
         for entry in archive {
             guard entries.count < 3000 else { throw WordTransferError.tooLarge }
@@ -172,35 +181,57 @@ enum DocxTransfer {
         var sectionOrdinal = 0
         var footnotes: [Int: WriterNote] = [:]
         var footnotePart: XMLElement?
-        let references = try body.nodes(forXPath: ".//*[local-name()='footnoteReference']").compactMap { $0 as? XMLElement }
-        if !references.isEmpty {
-            if let root = relatedPart("footnotes"), root.uri == wordNamespace, root.localName == "footnotes" {
-                footnotePart = root
-                for entry in wordChildren(root, named: "footnote") {
-                    guard attribute("type", of: entry) == nil || attribute("type", of: entry) == "normal",
-                          let raw = attribute("id", of: entry), let wordID = Int(raw) else { continue }
-                    let supportedNoteElements: Set<String> = ["p", "r", "rPr", "rStyle", "pPr", "pStyle",
-                                                             "t", "footnoteRef", "tab", "br", "lang"]
-                    let nodes = try entry.nodes(forXPath: ".//*").compactMap { $0 as? XMLElement }
-                    if nodes.contains(where: { $0.uri != wordNamespace || !supportedNoteElements.contains($0.localName ?? "") })
-                        || footnotes[wordID] != nil {
-                        findings["脚注格式或结构超出支持范围", default: 0] += 1
-                    }
-                    let lines = wordChildren(entry, named: "p").map { paragraph in
-                        wordChildren(paragraph, named: "r").flatMap { elements($0) }.map { element in
-                            switch element.localName {
-                            case "t": element.stringValue ?? ""
-                            case "tab": "\t"
-                            case "br": "\n"
-                            default: ""
-                            }
-                        }.joined()
-                    }
-                    footnotes[wordID] = WriterNote(number: footnotes.count + 1, text: lines.joined(separator: "\n"))
+        let descendants = try body.nodes(forXPath: ".//*").compactMap { $0 as? XMLElement }
+        let paragraphs = descendants.filter { $0.localName == "p" && $0.uri == wordNamespace }
+        guard !paragraphs.isEmpty else { throw WordTransferError.malformed }
+        if descendants.contains(where: { $0.localName == "footnoteReference" }),
+           let root = relatedPart("footnotes"), root.uri == wordNamespace, root.localName == "footnotes" {
+            footnotePart = root
+        }
+        func makePreview() -> WordPreviewDocument {
+            let images = WordImageCache()
+            return WordPreviewDocument(
+                body: body, paragraphs: paragraphs, styles: relatedPart("styles"), theme: relatedPart("theme"),
+                settings: relatedPart("settings"), footnotes: footnotePart,
+                endnotes: relatedPart("endnotes"), recordEdits: originalBytes != nil,
+                imagePart: { id in
+                    guard let path = relatedPath("image", id: id), let entry = entries[path] else { return nil }
+                    return images.image(path, archive: archive, entry: entry)
+                },
+                runningPart: { kind, id in relatedPart(kind, id: id) }
+            )
+        }
+        // Rendering needs the same layout and note data, but no draft conversion or editor index.
+        if proofOnly {
+            return DocxImport(text: NSAttributedString(string: ""), unsupported: [], notes: [],
+                              changes: [], preview: makePreview(), original: nil)
+        }
+        if let root = footnotePart {
+            for entry in wordChildren(root, named: "footnote") {
+                guard attribute("type", of: entry) == nil || attribute("type", of: entry) == "normal",
+                      let raw = attribute("id", of: entry), let wordID = Int(raw) else { continue }
+                let supportedNoteElements: Set<String> = ["p", "r", "rPr", "rStyle", "pPr", "pStyle",
+                                                         "t", "footnoteRef", "tab", "br", "lang"]
+                let nodes = try entry.nodes(forXPath: ".//*").compactMap { $0 as? XMLElement }
+                if nodes.contains(where: { $0.uri != wordNamespace || !supportedNoteElements.contains($0.localName ?? "") })
+                    || footnotes[wordID] != nil {
+                    findings["脚注格式或结构超出支持范围", default: 0] += 1
                 }
+                let lines = wordChildren(entry, named: "p").map { paragraph in
+                    wordChildren(paragraph, named: "r").flatMap { elements($0) }.map { element in
+                        switch element.localName {
+                        case "t": element.stringValue ?? ""
+                        case "tab": "\t"
+                        case "br": "\n"
+                        default: ""
+                        }
+                    }.joined()
+                }
+                footnotes[wordID] = WriterNote(number: footnotes.count + 1, text: lines.joined(separator: "\n"))
             }
         }
-        let descendants = try body.nodes(forXPath: ".//*").compactMap { $0 as? XMLElement }
+        let noteSetting: [String: String] = ["numFmt": "decimal", "numStart": "1",
+                                             "numRestart": "continuous", "pos": "pageBottom"]
         for element in descendants {
             guard element.uri == wordNamespace, let name = element.localName else {
                 findings["扩展 XML 内容", default: 0] += 1
@@ -225,8 +256,6 @@ enum DocxTransfer {
                !WriterParagraphStyle.allCases.contains(where: { $0.wordID == id }) {
                 findings["自定义段落样式：\(id)", default: 0] += 1
             }
-            let noteSetting: [String: String] = ["numFmt": "decimal", "numStart": "1",
-                                                 "numRestart": "continuous", "pos": "pageBottom"]
             if name == "numRestart", element.parent?.localName == "footnotePr",
                attribute("val", of: element) == "eachSect" {
                 changes.append("第 \(max(1, sectionOrdinal)) 节的脚注按节编号，导入时按正文顺序呈现")
@@ -248,8 +277,6 @@ enum DocxTransfer {
                 findings[title] = 1
             }
         }
-        let paragraphs = try body.nodes(forXPath: ".//*[local-name()='p']").compactMap { $0 as? XMLElement }
-            .filter { $0.uri == wordNamespace }
         let text = NSMutableAttributedString(string: "")
         var orderedNotes: [WriterNote] = []
         var usedNotes = Set<UUID>()
@@ -332,18 +359,7 @@ enum DocxTransfer {
                 text.append(NSAttributedString(string: "\n", attributes: base))
             }
         }
-        if paragraphs.isEmpty { throw WordTransferError.malformed }
-        let images = WordImageCache()
-        let preview = findings.isEmpty && originalBytes == nil ? nil : WordPreviewDocument(
-            body: body, styles: relatedPart("styles"), theme: relatedPart("theme"),
-            settings: relatedPart("settings"), footnotes: footnotePart,
-            endnotes: relatedPart("endnotes"), recordEdits: originalBytes != nil,
-            imagePart: { id in
-                guard let path = relatedPath("image", id: id), let entry = entries[path] else { return nil }
-                return images.image(path, archive: archive, entry: entry)
-            },
-            runningPart: { kind, id in relatedPart(kind, id: id) }
-        )
+        let preview = findings.isEmpty && originalBytes == nil ? nil : makePreview()
         let original = originalBytes.flatMap { bytes in
             preview.map { WordOriginalFile(bytes: bytes, document: document, entry: documentPath,
                                                stylesEntry: relatedPath("styles").flatMap { entries[$0] == nil ? nil : $0 },
