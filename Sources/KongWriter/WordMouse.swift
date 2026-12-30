@@ -43,8 +43,8 @@ extension WordBodyTextView {
         if let manager = textLayoutManager,
            let location = manager.location(manager.documentRange.location, offsetBy: at),
            let fragment = manager.textLayoutFragment(for: location),
-           let element = fragment.textElement {
-            let base = manager.offset(from: manager.documentRange.location, to: element.elementRange.location)
+           let elementRange = fragment.textElement?.elementRange {
+            let base = manager.offset(from: manager.documentRange.location, to: elementRange.location)
             for line in fragment.textLineFragments {
                 let local = line.characterRange
                 let range = NSRange(location: base + local.location, length: local.length)

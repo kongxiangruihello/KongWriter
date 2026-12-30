@@ -337,6 +337,30 @@ extension KongWriterWordDocument {
             guard probe.selectionBar?.subviews.count == 6 else { throw WordTransferError.incompatible("浮动格式栏未显示。") }
             probe.hideSelectionBar()
         }
+        var request: WordSelectionTransfer?
+        probe.transferCommand = { request = $0 }
+        probe.setSelectedRange(word)
+        let from = window.convertPoint(fromScreen: NSPoint(x: glyph.midX, y: glyph.midY))
+        let end = probe.firstRect(forCharacterRange: NSRange(location: text.length - 1, length: 1), actualRange: nil)
+        let to = window.convertPoint(fromScreen: NSPoint(x: end.midX, y: end.midY))
+        for copy in [false, true] {
+            request = nil
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseDragged, .leftMouseUp] {
+                guard let event = NSEvent.mouseEvent(with: type, location: type == .leftMouseDown ? from : to,
+                       modifierFlags: copy ? [.option] : [], timestamp: 0, windowNumber: window.windowNumber,
+                       context: nil, eventNumber: 2, clickCount: 1, pressure: 1) else { throw WordTransferError.malformed }
+                switch type {
+                case .leftMouseDown:
+                    guard probe.beginSelection(event) else { throw WordTransferError.incompatible("拖动未开始。") }
+                case .leftMouseDragged: probe.dragSelection(event)
+                default: probe.endSelection(event)
+                }
+            }
+            guard let request, case .selection(let selected, let duplicate) = request.source,
+                  selected == word, copy == duplicate, request.destination.location >= NSMaxRange(para) else {
+                throw WordTransferError.incompatible("鼠标拖动目标或复制模式有误。")
+            }
+        }
         Swift.print("Word mouse selection passed: word, paragraph, wrapped visual line and six selection tools.")
     }
 
