@@ -251,6 +251,95 @@ extension KongWriterWordDocument {
         Swift.print("Continuous paper: native page gap, cross-page delete, undo, IME commit and DOCX readback passed.")
     }
 
+    private func verifyMouseTransfer(_ file: WordOriginalFile, withNote noted: WordOriginalFile) throws {
+        let range = NSRange(location: 1, length: 3)
+        let transfer = WordSelectionTransfer(source: .selection(range, copy: false),
+                                             destination: NSRange(location: file.text.length, length: 0))
+        let (moved, selected) = try transfer.apply(to: file)
+        guard moved.text.string == "甲乙林乐知", selected == NSRange(location: 2, length: 3),
+              WordTextStyle.bold.active(moved.text.attributes(at: 2, effectiveRange: nil)),
+              file.text.string == "甲林乐知乙" else { throw WordTransferError.incompatible("移动文字后选区或格式有误。") }
+        let copy = WordSelectionTransfer(source: .selection(selected, copy: true),
+                                         destination: NSRange(location: 0, length: 0))
+        let (copied, _) = try copy.apply(to: moved)
+        guard copied.text.string == "林乐知甲乙林乐知", let anchor = noted.footnoteRange(for: 1) else {
+            throw WordTransferError.incompatible("复制文字失败。")
+        }
+        do {
+            let bad = WordSelectionTransfer(source: .selection(anchor, copy: false),
+                                            destination: NSRange(location: 0, length: 0))
+            _ = try bad.apply(to: noted)
+            throw CocoaError(.fileWriteUnknown)
+        } catch WordTransferError.incompatible {}
+        let rtf = NSMutableAttributedString(string: "学术\n𠮷A", attributes: [.font: NSFont.systemFont(ofSize: 14)])
+        rtf.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: 14), range: NSRange(location: 5, length: 1))
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setData(try rtf.data(from: NSRange(location: 0, length: rtf.length),
+                                   documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]), forType: .rtf)
+        guard let value = WordSelectionTransfer.richText(from: board) else { throw WordTransferError.malformed }
+        let paste = WordSelectionTransfer(source: .paste(value), destination: range)
+        let (pasted, _) = try paste.apply(to: file)
+        guard let result = try DocxTransfer.openOriginal(pasted.encoded()).original,
+              result.text.string == "甲学术\n𠮷A乙",
+              WordTextStyle.bold.active(result.text.attributes(at: 6, effectiveRange: nil)) else {
+            throw WordTransferError.incompatible("保留源格式粘贴未通过 DOCX 回读。")
+        }
+        let doc = KongWriterWordDocument()
+        defer { doc.close() }
+        doc.model.content = file
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        doc.undoManager = undo
+        undo.beginUndoGrouping()
+        _ = try doc.transferText(transfer)
+        undo.endUndoGrouping()
+        undo.undo()
+        guard doc.model.content === file else { throw WordTransferError.incompatible("移动撤销未还原原件。") }
+        undo.redo()
+        guard doc.verificationText() == moved.text.string else { throw WordTransferError.malformed }
+        Swift.print("Word selection transfer passed: styled move, copy, footnote protection, rich paste, undo and redo.")
+    }
+
+    private func verifyMouseSelection(_ view: WordBodyTextView) throws {
+        guard let window = view.window else { throw WordTransferError.malformed }
+        let sample = "KongWriter 中文𠮷 " + String(repeating: "学而时习之", count: 26) + "\n第二段"
+        let text = sample as NSString
+        let probe = WordBodyTextView(usingTextLayoutManager: true)
+        probe.frame = NSRect(x: 0, y: 0, width: 320, height: 460)
+        probe.textContainerInset = NSSize(width: 30, height: 14)
+        probe.textContainer?.widthTracksTextView = true
+        probe.isEditable = true
+        probe.textStorage?.setAttributedString(NSAttributedString(string: sample, attributes: [.font: NSFont.systemFont(ofSize: 15)]))
+        guard let root = window.contentView else { throw WordTransferError.malformed }
+        root.addSubview(probe)
+        defer { probe.stopTrackingSelection(); probe.removeFromSuperview(); window.makeFirstResponder(view) }
+        root.layoutSubtreeIfNeeded()
+        if let manager = probe.textLayoutManager { manager.ensureLayout(for: manager.documentRange) }
+        let word = probe.wordSpan(at: 2)
+        let line = probe.visualLine(at: 2)
+        let para = text.paragraphRange(for: NSRange(location: 2, length: 0))
+        guard text.substring(with: word) == "KongWriter", line.location == 0,
+              line.length > word.length, line.length < para.length else {
+            throw WordTransferError.incompatible("单词或折行选区有误：\(word) / \(line) / \(para)")
+        }
+        let glyph = probe.firstRect(forCharacterRange: NSRange(location: 2, length: 1), actualRange: nil)
+        var point = window.convertPoint(fromScreen: NSPoint(x: glyph.midX, y: glyph.midY))
+        for (count, expected) in [(2, word), (3, para), (1, line)] {
+            if count == 1 { point.x = probe.convert(NSPoint(x: 10, y: 0), to: nil).x }
+            guard let event = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
+                       timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: count, pressure: 1),
+                  probe.beginSelection(event), probe.selectedRange() == expected else {
+                throw WordTransferError.incompatible("鼠标选区失败：\(count) / \(probe.selectedRange()) / \(expected)")
+            }
+            probe.stopTrackingSelection()
+            probe.showSelectionBar()
+            guard probe.selectionBar?.subviews.count == 6 else { throw WordTransferError.incompatible("浮动格式栏未显示。") }
+            probe.hideSelectionBar()
+        }
+        Swift.print("Word mouse selection passed: word, paragraph, wrapped visual line and six selection tools.")
+    }
+
     private func verifyMultiplePageChanges() throws {
         let sample = "甲林乐知乙"
         let base = try DocxTransfer.openOriginal(DocxTransfer.blankDocument())
@@ -261,6 +350,7 @@ extension KongWriterWordDocument {
         let withNote = try formatted.encoded(selection: NSRange(location: 4, length: 0), citation: "《万国公报》")
         guard let file = try DocxTransfer.openOriginal(withNote).original,
               !file.footnotes.isEmpty else { throw WordTransferError.malformed }
+        try verifyMouseTransfer(formatted, withNote: file)
         let headed = try file.editingRunning("header", value: "初稿")
         let revised = try headed.editingRunning("header", value: "林乐知 & 晚清")
         let finished = try revised.editingRunning("footer", value: "授课稿")
@@ -320,6 +410,7 @@ extension KongWriterWordDocument {
 
     func verifyPairedProof(_ editor: WordBodyTextView) throws {
         try verifyChineseLayoutAndNotes()
+        try verifyMouseSelection(editor)
         try verifyMultiplePageChanges()
         try verifyContinuousPaper()
         guard let root = editor.window?.contentView else { throw WordTransferError.malformed }

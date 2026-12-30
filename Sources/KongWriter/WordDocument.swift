@@ -166,6 +166,10 @@ final class KongWriterWordDocument: NSDocument {
     override func makeWindowControllers() {
         let view = WordDocumentWindow(model: model, save: { [weak self] in self?.save(nil) },
                                       edit: { [weak self] value, proposed in try self?.editText(value, proposed: proposed) },
+                                      transfer: { [weak self] request in
+                                          guard let self else { throw WordTransferError.malformed }
+                                          return try self.transferText(request)
+                                      },
                                       format: { [weak self] command, range in try self?.apply(command, to: range) },
                                       cite: { [weak self] source, range in try self?.insertCitation(source, at: range) },
                                       pageEdit: { [weak self] hit, revision, value in
@@ -211,6 +215,18 @@ final class KongWriterWordDocument: NSDocument {
         }
         recordChange()
         return change
+    }
+
+    func transferText(_ request: WordSelectionTransfer) throws -> NSRange {
+        guard let original = model.content, original.canEdit else { throw WordTransferError.malformed }
+        let (revised, range) = try request.apply(to: original)
+        let name: String
+        switch request.source {
+        case .paste: name = "保留源格式粘贴"
+        case .selection(_, let copy): name = copy ? "复制选区" : "移动选区"
+        }
+        replaceContent(revised, actionName: name)
+        return range
     }
 
     func apply(_ format: WordFormat, to selection: NSRange) throws {
@@ -428,6 +444,7 @@ private struct WordDocumentWindow: View {
     @ObservedObject var model: WordDocumentModel
     let save: () -> Void
     let edit: (String, WordTextReplacement?) throws -> WordTextReplacement?
+    let transfer: (WordSelectionTransfer) throws -> NSRange
     let format: (WordFormat, NSRange) throws -> Void
     let cite: (String, NSRange) throws -> Int?
     let pageEdit: (WordProof.Hit, UUID, String) throws -> Void
@@ -564,10 +581,10 @@ private struct WordDocumentWindow: View {
     }
 
     private func bodyPane(_ content: WordOriginalFile, narrow: Bool) -> some View {
-        let hint = paper && !model.paired ? "连续编辑 · 分页以预览为准" : narrow ? "加宽窗口即可显示同步预览，或从“更多”打开分页预览。" : "回车新建段落，Shift + 回车段内换行。"
+        let hint = paper && !model.paired ? "左侧选行 · 拖动移动 · ⌥ 拖动复制" : narrow ? "加宽窗口即可显示同步预览，或从“更多”打开分页预览。" : "回车新建段落，Shift + 回车段内换行。"
         return VStack(spacing: 0) {
             WordBodyEditor(content: content, currentContent: { model.content }, editing: editing, paper: paper && !model.paired, editorView: $editor,
-                           selection: $selection, edit: edit, followFootnote: showFootnote,
+                           selection: $selection, edit: edit, transfer: transfer, followFootnote: showFootnote,
                            format: format, citation: { citationRequest = .insert($0) }) { status = $0 }
             if editing {
                 if !content.footnotes.isEmpty {
@@ -596,7 +613,7 @@ private struct WordDocumentWindow: View {
                     } else {
                         Text(model.previewFailure == nil ? "分页中…" : "分页失败").foregroundStyle(.orange)
                     }
-                    Text(status.isEmpty ? hint : status).lineLimit(1)
+                    Text(status.isEmpty ? hint : status).lineLimit(1).help(status.isEmpty ? hint : status)
                 }
                     .font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(8)

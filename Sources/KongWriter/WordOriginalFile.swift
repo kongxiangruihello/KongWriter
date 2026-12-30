@@ -460,13 +460,13 @@ final class WordOriginalFile {
         return parts
     }
 
-    func structuralEdit(_ change: WordTextReplacement, expected: String) throws -> WordOriginalFile {
+    func structuralEdit(_ change: WordTextReplacement, expected: String, styled: NSAttributedString? = nil) throws -> WordOriginalFile {
         var parts = try editedParts()
         let xml: XMLDocument
         if let current = parts[entry] { xml = try XMLDocument(data: current, options: [.nodeLoadExternalEntitiesNever]) }
         else if let copy = document.copy() as? XMLDocument { xml = copy }
         else { throw WordTransferError.malformed }
-        try WordParagraphEdit.apply(change, to: xml, text: storage.string, noteIDs: footnoteIDs)
+        try WordParagraphEdit.apply(change, to: xml, text: storage.string, noteIDs: footnoteIDs, styled: styled)
         parts[entry] = xml.xmlData
         let next = try revised(parts)
         guard next.text.string.utf16.elementsEqual(expected.utf16), next.footnotes == footnotes else {

@@ -29,17 +29,20 @@ final class WordBrush: ObservableObject {
     @Published private(set) var sample: WordFormat?
 
     func capture(_ attributes: [NSAttributedString.Key: Any]) {
-        guard attributes[.wordPreviewFootnote] == nil, let font = attributes[.font] as? NSFont else {
-            NSSound.beep()
-            return
-        }
+        guard let format = Self.paint(attributes) else { NSSound.beep(); return }
+        sample = format
+    }
+
+    static func paint(_ attributes: [NSAttributedString.Key: Any]) -> WordFormat? {
+        guard attributes[.wordPreviewFootnote] == nil, let font = attributes[.font] as? NSFont else { return nil }
         let western = attributes[.wordLatinFamily] as? String ?? font.familyName ?? font.fontName
         let asian = attributes[.wordAsianFamily] as? String ?? western
         let size = (attributes[.wordSourceSize] as? NSNumber)?.doubleValue ?? Double(font.pointSize)
         let ink = DocxTransfer.rgbHex(attributes[.foregroundColor] as? NSColor) ?? "auto"
         let mark = attributes[.wordHighlight] as? String ?? "none"
         let position = (attributes[.wordVertical] as? String).flatMap(WordFormat.Vertical.init(rawValue:)) ?? .baseline
-        sample = .paint([.clear, .families(western, asian), .halfPoints(Int((size * 2).rounded())),
+        guard size.isFinite, size > 0 && size <= 1638 else { return nil }
+        return .paint([.clear, .families(western, asian), .halfPoints(max(2, Int((size * 2).rounded()))),
                          .bold(WordTextStyle.bold.active(attributes)), .italic(WordTextStyle.italic.active(attributes)),
                          .underline(WordTextStyle.underline.active(attributes)), .strike(WordTextStyle.strike.active(attributes)),
                          .vertical(position), .ink(ink), .highlight(mark)])

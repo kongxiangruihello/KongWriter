@@ -9,6 +9,7 @@ struct WordBodyEditor: NSViewRepresentable {
     @Binding var editorView: WordBodyTextView?
     @Binding var selection: NSRange
     let edit: (String, WordTextReplacement?) throws -> WordTextReplacement?
+    let transfer: (WordSelectionTransfer) throws -> NSRange
     let followFootnote: (Int, NSRange) -> Void
     let format: (WordFormat, NSRange) throws -> Void
     let citation: (NSRange) -> Void
@@ -49,6 +50,24 @@ struct WordBodyEditor: NSViewRepresentable {
                 if error != nil { NSSound.beep() }
             }
         }
+        view.transferCommand = { [weak coordinator = context.coordinator, weak view] request in
+            guard let coordinator, let view, view.isEditable, !view.hasMarkedText(),
+                  let live = coordinator.editor.currentContent(), live.text.string.utf8.elementsEqual(view.string.utf8) else { return }
+            view.breakUndoCoalescing()
+            do {
+                var range = try coordinator.editor.transfer(request)
+                guard let updated = coordinator.editor.currentContent() else { return }
+                coordinator.load(view, content: updated)
+                if case .paste = request.source { range = NSRange(location: NSMaxRange(range), length: 0) }
+                view.setSelectedRange(range)
+                view.scrollRangeToVisible(range)
+                view.window?.makeFirstResponder(view)
+                coordinator.editor.report("")
+            } catch {
+                coordinator.editor.report(error.localizedDescription)
+                NSSound.beep()
+            }
+        }
         view.citationCommand = { [weak coordinator = context.coordinator, weak view] in
             guard let view else { return }
             coordinator?.editor.citation(view.selectedRange())
@@ -72,6 +91,9 @@ struct WordBodyEditor: NSViewRepresentable {
         view.detachFromEditor()
         view.followFootnote = nil
         view.formatCommand = nil
+        view.transferCommand = nil
+        view.stopTrackingSelection()
+        view.hideSelectionBar()
         view.citationCommand = nil
         scroll.documentView = nil
         let binding = coordinator.editor.editorView
@@ -87,6 +109,7 @@ struct WordBodyEditor: NSViewRepresentable {
         context.coordinator.editor = self
         guard let view = scroll.documentView as? WordBodyTextView else { return }
         view.isEditable = editing
+        if !editing { view.stopTrackingSelection(); view.hideSelectionBar() }
         view.configurePaper(paper ? content.paper : nil)
         context.coordinator.load(view, content: content)
     }
@@ -137,6 +160,10 @@ struct WordBodyEditor: NSViewRepresentable {
 
         func load(_ view: NSTextView, content: WordOriginalFile) {
             guard displayed !== content, let storage = view.textStorage else { return }
+            if let body = view as? WordBodyTextView {
+                body.stopTrackingSelection()
+                body.hideSelectionBar()
+            }
             displayed = content
             restoring = true
             defer { restoring = false }
@@ -178,6 +205,7 @@ struct WordBodyEditor: NSViewRepresentable {
 
         func textViewDidChangeSelection(_ notification: Notification) {
             guard !restoring, let view = notification.object as? WordBodyTextView else { return }
+            view.hideSelectionBar()
             let range = view.selectedRange()
             Task { @MainActor [weak view] in
                 guard let view, view.delegate === self, view.selectedRange() == range else { return }
@@ -314,6 +342,9 @@ final class WordBodyTextView: WordDropTextView {
         super.draw(dirtyRect)
     }
 
+    var mouseSession: WordMouse?
+    var selectionBar: NSVisualEffectView?
+    var transferCommand: ((WordSelectionTransfer) -> Void)?
     let brush = WordBrush()
     var formatCommand: ((WordFormat) -> Void)?
 
@@ -328,13 +359,39 @@ final class WordBodyTextView: WordDropTextView {
     }
 
     override func cancelOperation(_ sender: Any?) {
+        if mouseSession != nil { stopTrackingSelection(); return }
+        if selectionBar != nil { hideSelectionBar(); return }
         if brush.sample != nil { brush.cancel(); return }
         super.cancelOperation(sender)
     }
 
     override func mouseUp(with event: NSEvent) {
-        super.mouseUp(with: event)
-        brush.apply(to: self)
+        if mouseSession != nil { endSelection(event) } else { super.mouseUp(with: event) }
+        finishMouseSelection()
+    }
+
+    private func finishMouseSelection() {
+        if brush.sample != nil { brush.apply(to: self) }
+        else { showSelectionBar() }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        if mouseSession != nil { dragSelection(event) } else { super.mouseDragged(with: event) }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        hideSelectionBar()
+        super.scrollWheel(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 && (selectionBar != nil || mouseSession != nil) {
+            stopTrackingSelection()
+            hideSelectionBar()
+            return
+        }
+        hideSelectionBar()
+        super.keyDown(with: event)
     }
     var citationCommand: (() -> Void)?
 
@@ -354,6 +411,7 @@ final class WordBodyTextView: WordDropTextView {
             return super.performKeyEquivalent(with: event)
         }
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if flags == [.command, .option], key == "v" { pasteSourceFormat(); return true }
         if flags == [.command, .option], key == "f" { citationCommand?(); return true }
         if flags == [.command, .shift] {
             if key == "v" { smartPaste(); return true }
@@ -384,12 +442,15 @@ final class WordBodyTextView: WordDropTextView {
     var followFootnote: ((Int, NSRange) -> Void)?
 
     override func mouseDown(with event: NSEvent) {
+        stopTrackingSelection()
+        hideSelectionBar()
         if event.clickCount == 1, event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty,
            let window, activateFootnote(atScreenPoint: window.convertPoint(toScreen: event.locationInWindow)) {
             return
         }
+        if beginSelection(event) { return }
         super.mouseDown(with: event)
-        if NSEvent.pressedMouseButtons == 0 { brush.apply(to: self) }
+        if NSEvent.pressedMouseButtons == 0 { finishMouseSelection() }
     }
 
     func activateFootnote(atScreenPoint point: NSPoint) -> Bool {

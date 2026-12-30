@@ -9,7 +9,7 @@ enum WordParagraphEdit {
     }
 
     static func apply(_ edit: WordTextReplacement, to xml: XMLDocument, text: String,
-                      noteIDs: [Int: Int]) throws {
+                      noteIDs: [Int: Int], styled: NSAttributedString? = nil) throws {
         let ns = text as NSString
         let range = edit.range
         guard range.location >= 0, range.location <= ns.length, range.length >= 0,
@@ -99,6 +99,7 @@ enum WordParagraphEdit {
         }
         let lines = edit.value.components(separatedBy: "\n")
         let position = originals[0].index
+        var offset = 0
         for (i, line) in lines.enumerated() {
             let paragraph = i == 0 ? try copy(originals[0]) : node("p")
             if i == 0 {
@@ -114,7 +115,22 @@ enum WordParagraphEdit {
                 }
                 paragraph.addChild(style)
             }
-            if !line.isEmpty { paragraph.addChild(try run(line, style: typing)) }
+            if let styled {
+                let end = offset + line.utf16.count
+                while offset < end {
+                    var span = NSRange()
+                    let attributes = styled.attributes(at: offset, effectiveRange: &span)
+                    let stop = min(end, NSMaxRange(span))
+                    guard stop > offset, attributes[.attachment] == nil, attributes[.link] == nil,
+                          attributes[.wordPreviewFootnote] == nil else { throw unsupported }
+                    let part = (styled.string as NSString).substring(with: NSRange(location: offset, length: stop - offset))
+                    let element = try run(part, style: typing)
+                    if let paint = WordBrush.paint(attributes) { try paint.apply(to: element) }
+                    paragraph.addChild(element)
+                    offset = stop
+                }
+                offset += 1
+            } else if !line.isEmpty { paragraph.addChild(try run(line, style: typing)) }
             if i == lines.count - 1 { for run in right { paragraph.addChild(run) } }
             if DocxTransfer.wordChildren(paragraph, named: "r").isEmpty {
                 paragraph.addChild(try run("", style: typing))

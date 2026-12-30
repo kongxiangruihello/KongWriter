@@ -36,6 +36,12 @@ struct WordEditorToolbar: View {
         .accessibilityIdentifier("word-editor-toolbar")
     }
 
+    @ViewBuilder private var pasteActions: some View {
+        Button("匹配目标格式  ⌘V") { editor?.paste(nil) }
+        Button("保留源格式  ⌥⌘V") { editor?.pasteSourceFormat() }
+        Button("智能合并折行  ⇧⌘V") { editor?.smartPaste() }
+    }
+
     private func actionRow(compact: Bool) -> some View {
         WordToolbarRow {
             Button(action: save) { Label("保存 DOCX", systemImage: "square.and.arrow.down") }
@@ -48,8 +54,10 @@ struct WordEditorToolbar: View {
                     .disabled(editor == nil)
             }
             if !compact {
-                Button("智能粘贴", systemImage: "clipboard") { editor?.smartPaste() }
-                    .help("合并疑似 PDF 折行，⇧⌘V").disabled(editor == nil)
+                Menu {
+                    pasteActions
+                } label: { Label("粘贴", systemImage: "clipboard") }
+                    .help("选择粘贴方式").disabled(editor == nil)
             }
             Button("段落", systemImage: "paragraphsign", action: paragraph)
                 .help("段落设置")
@@ -68,7 +76,7 @@ struct WordEditorToolbar: View {
                     Button("撤销") { editor?.undoManager?.undo() }
                     Button("重做") { editor?.undoManager?.redo() }
                     Button("查找", action: find)
-                    Button("智能粘贴  ⇧⌘V") { editor?.smartPaste() }
+                    pasteActions
                     Button(paired ? "关闭同步预览" : "同步预览", action: togglePair)
                     Button("分页预览", action: preview)
                 } label: { Label("更多", systemImage: "ellipsis.circle") }
