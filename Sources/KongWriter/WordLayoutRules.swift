@@ -1,6 +1,10 @@
 import AppKit
 import CoreText
 
+extension NSAttributedString.Key {
+    static let wordLayoutIndex = NSAttributedString.Key("KongWriter.WordLayoutIndex")
+}
+
 struct WordLayoutRules {
     let notes: WordNoteLayout
     let pitch: CGFloat?
@@ -40,7 +44,15 @@ struct WordLayoutRules {
         }
         func closing(_ unit: UInt32) -> Bool {
             switch unit {
-            case 0x3001, 0x3002, 0xFF0C, 0xFF1B, 0xFF1A, 0xFF01, 0xFF1F, 0x201D, 0x2019, 0x300B, 0xFF09, 0x300D: true
+            case 0x3001, 0x3002, 0xFF0C, 0xFF1B, 0xFF1A, 0xFF01, 0xFF1F, 0x201D, 0x2019, 0x300B, 0xFF09, 0x300D,
+                 0x3009, 0x300F, 0x3011, 0x3015, 0x3017, 0x3019, 0x301B, 0xFF3D, 0xFF5D: true
+            default: false
+            }
+        }
+        func opening(_ unit: UInt32) -> Bool {
+            switch unit {
+            case 0x2018, 0x201C, 0x3008, 0x300A, 0x300C, 0x300E, 0x3010, 0x3014, 0x3016,
+                 0x3018, 0x301A, 0xFF08, 0xFF3B, 0xFF5B: true
             default: false
             }
         }
@@ -62,12 +74,15 @@ struct WordLayoutRules {
             let han = Self.isHan(unit)
             var em: CGFloat = 0
             if (han && western(next)) || (western(unit) && Self.isHan(next)) { em = 0.2 }
-            if punctuation && closing(unit) && (closing(next) || [0x201C, 0x300A, 0xFF08, 0x300C].contains(next)) {
+            if punctuation && ((closing(unit) && (closing(next) || opening(next))) ||
+                               (opening(unit) && opening(next))) {
                 em = -0.25
             }
             if em != 0 || (han && extra != 0) {
                 let attrs = text.attributes(at: i, effectiveRange: nil)
-                if attrs[.wordPreviewFootnote] == nil, let font = attrs[.font] as? NSFont {
+                if attrs[.wordPreviewFootnote] == nil,
+                   (i + width >= end || text.attribute(.wordPreviewFootnote, at: i + width, effectiveRange: nil) == nil),
+                   let font = attrs[.font] as? NSFont {
                     let original = (attrs[.kern] as? NSNumber)?.doubleValue ?? 0
                     let kern = CGFloat(original) + em * font.pointSize + (han ? extra : 0)
                     text.addAttribute(.kern, value: max(-font.pointSize * 0.6, kern), range: NSRange(location: i, length: width))
@@ -90,12 +105,10 @@ extension WordPreviewDocument.Section {
     }
 
     @MainActor
-    func prepare(_ result: NSMutableAttributedString) -> [Int: WordNoteLayout] {
+    func typography(_ result: NSMutableAttributedString, editorBase: Int? = nil) {
         let string = text.string as NSString
         var offset = 0
         var nextBefore: CGFloat?
-        var band = 0
-        var rulesByID: [Int: WordNoteLayout] = [:]
         while offset < text.length {
             let range = string.paragraphRange(for: NSRange(location: offset, length: 0))
             guard NSMaxRange(range) > offset else { break }
@@ -132,9 +145,20 @@ extension WordPreviewDocument.Section {
                     if !style.isEqual(adjusted) { result.addAttribute(.paragraphStyle, value: adjusted, range: range) }
                 }
             }
-            rule.space(result, plain: string, range: range, settings: settings, snap: snap)
+            if let editorBase {
+                result.addAttribute(.wordLayoutIndex, value: editorBase + ruleIndex(offset), range: range)
+            } else {
+                rule.space(result, plain: string, range: range, settings: settings, snap: snap)
+            }
             offset = NSMaxRange(range)
         }
+    }
+
+    @MainActor
+    func prepare(_ result: NSMutableAttributedString) -> [Int: WordNoteLayout] {
+        typography(result)
+        var band = 0
+        var rulesByID: [Int: WordNoteLayout] = [:]
         let full = NSRange(location: 0, length: text.length)
         text.enumerateAttribute(.wordInlineImage, in: full) { object, range, _ in
             guard let picture = object as? WordPicture else { return }

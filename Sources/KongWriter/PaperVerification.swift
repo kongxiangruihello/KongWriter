@@ -30,7 +30,50 @@ enum PaperVerification {
             }
             return selection.bounds(for: page)
         }
-        if key == "objects" {
+        if key == "chinese" {
+            let editor = NSMutableAttributedString(attributedString: original.text)
+            original.applySpacing(to: editor)
+            let prepared = NSMutableAttributedString(attributedString: section.text)
+            _ = section.prepare(prepared)
+            func spacing(_ text: NSAttributedString, _ i: Int) -> Double {
+                (text.attribute(.kern, at: i, effectiveRange: nil) as? NSNumber)?.doubleValue ?? 0
+            }
+            for i in [0, 1, 2, 4] {
+                try check(spacing(editor, i) == spacing(prepared, i), "spacing mismatch at \(i)")
+            }
+            try check(spacing(editor, 0) > 0 && spacing(editor, 4) < 0, "mixed text or nested punctuation")
+            original.applySpacing(to: editor, near: NSRange(location: 1, length: 1))
+            try check(spacing(editor, 0) == spacing(prepared, 0), "spacing compounded after edit")
+            let style = editor.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+            try check(style?.minimumLineHeight == 20, "editor grid")
+            guard let paper = original.paper else { throw WordTransferError.malformed }
+            try check(abs(paper.inset(850).width - paper.sheetOrigin(850) - 60) < 0.1, "left margin")
+            for (id, label) in [(1, "SourceOne"), (2, "SourceTwo")] {
+                try once(label)
+                guard let range = original.footnoteRange(for: id), let anchor = proof.line(at: range.location),
+                      let page = pages.firstIndex(where: { $0.contains(label) }) else { throw WordTransferError.malformed }
+                try check(anchor.page == page, "footnote \(id) on \(page), anchor on \(anchor.page)")
+            }
+            for i in 0..<38 { try once(String(format: "Long%03d", i)) }
+            let source = original.text.string as NSString
+            let start = source.range(of: "阅读《论语》").location
+            let title = source.range(of: "经学与思想史").location
+            try check(start != NSNotFound && proof.line(at: start)?.page == proof.line(at: title)?.page, "heading orphan")
+            var counts: [Int] = []
+            for page in proof.pages {
+                let lines = page.filter { $0.running == nil && $0.note == nil && $0.range.location >= start }
+                if !lines.isEmpty { counts.append(lines.count) }
+                for line in lines where line.range.location < source.length {
+                    let span = NSIntersectionRange(line.range, NSRange(location: 0, length: source.length))
+                    let value = source.substring(with: span).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let first = value.first, let last = value.last {
+                        try check(!"。，》”）".contains(first) && !"《“（".contains(last), "bad Chinese break: \(value)")
+                    }
+                }
+            }
+            try check(counts.count > 1 && counts.allSatisfy { $0 >= 2 }, "widow/orphan \(counts)")
+            print("Chinese layout passed: \(counts) body lines per page, nested punctuation, editor grid and note anchors.")
+        } else if key == "objects" {
             let prepared = NSMutableAttributedString(attributedString: section.text)
             _ = section.prepare(prepared)
             let style = prepared.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle

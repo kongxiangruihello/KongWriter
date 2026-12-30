@@ -21,7 +21,10 @@ struct WordPreviewDocument {
 
         // The PDF has inline image placeholders. Editable spans and XML positions
         // use the same text-only projection as previous releases.
-        func appendEditorText(to storage: NSMutableAttributedString) {
+        @MainActor
+        func appendEditorText(to storage: NSMutableAttributedString, base: Int) {
+            let text = NSMutableAttributedString(attributedString: self.text)
+            typography(text, editorBase: base)
             var start = 0
             text.enumerateAttribute(.wordInlineImage, in: NSRange(location: 0, length: text.length)) { value, range, _ in
                 guard value != nil else { return }

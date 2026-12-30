@@ -8,7 +8,7 @@ struct WordBodyEditor: NSViewRepresentable {
     let paper: Bool
     @Binding var editorView: WordBodyTextView?
     @Binding var selection: NSRange
-    let edit: (String, WordTextReplacement?) throws -> Void
+    let edit: (String, WordTextReplacement?) throws -> WordTextReplacement?
     let followFootnote: (Int, NSRange) -> Void
     let format: (WordFormat, NSRange) throws -> Void
     let citation: (NSRange) -> Void
@@ -155,6 +155,7 @@ struct WordBodyEditor: NSViewRepresentable {
             } else {
                 storage.setAttributedString(next)
             }
+            content.applySpacing(to: storage)
             if let body = view as? WordBodyTextView, let marker = body.afterCitation {
                 body.afterCitation = nil
                 let end = NSMaxRange(marker)
@@ -198,7 +199,14 @@ struct WordBodyEditor: NSViewRepresentable {
 
         private func commit(_ view: WordBodyTextView, change: WordTextReplacement?) {
             do {
-                try editor.edit(view.string, change)
+                let resolved = try editor.edit(view.string, change)
+                if let resolved, let current = editor.currentContent(), current === displayed,
+                   let storage = view.textStorage, !view.hasMarkedText() {
+                    restoring = true
+                    current.applySpacing(to: storage, near: NSRange(location: resolved.range.location,
+                                                                   length: resolved.value.utf16.count))
+                    restoring = false
+                }
                 editor.report("")
             } catch {
                 let caret = view.selectedRange().location
@@ -206,6 +214,7 @@ struct WordBodyEditor: NSViewRepresentable {
                 view.undoManager?.disableUndoRegistration()
                 let saved = editor.currentContent() ?? editor.content
                 view.textStorage?.setAttributedString(saved.text)
+                if let storage = view.textStorage { saved.applySpacing(to: storage) }
                 view.setSelectedRange(NSRange(location: min(caret, saved.text.length), length: 0))
                 view.undoManager?.enableUndoRegistration()
                 restoring = false
@@ -294,7 +303,7 @@ final class WordBodyTextView: WordDropTextView {
             let start = max(0, Int(dirtyRect.minY / paper.stride))
             let end = max(start, Int(dirtyRect.maxY / paper.stride))
             for index in start...end {
-                let rect = NSRect(x: (bounds.width - width) / 2, y: CGFloat(index) * paper.stride + paper.gap,
+                let rect = NSRect(x: paper.sheetOrigin(bounds.width), y: CGFloat(index) * paper.stride + paper.gap,
                                   width: width, height: paper.height)
                 NSColor.white.setFill()
                 rect.fill()

@@ -8,6 +8,7 @@ struct WordPaper: Equatable {
     let top: CGFloat
     let bottom: CGFloat
     let side: CGFloat
+    let left: CGFloat
     let gap: CGFloat = 18
     var stride: CGFloat { height + gap }
     var bodyHeight: CGFloat { height - top - bottom }
@@ -19,10 +20,19 @@ struct WordPaper: Equatable {
         height = page.height
         top = page.maxY - area.maxY
         bottom = area.minY
+        left = area.minX - page.minX
         side = (page.width - area.width) / 2
     }
 
     func paperWidth(_ available: CGFloat) -> CGFloat { min(width, max(128, available - 28)) }
+    // NSTextView uses symmetric insets. Offset the paper instead of
+    // modifying paragraph indents (which would also move the ruler).
+    func sheetOrigin(_ available: CGFloat) -> CGFloat {
+        let sheet = paperWidth(available)
+        let center = max(0, (available - sheet) / 2)
+        return min(2 * center, max(0, center + (side - left) * sheet / width))
+    }
+
     func inset(_ available: CGFloat) -> NSSize {
         let sheet = paperWidth(available)
         return NSSize(width: max(0, (available - sheet) / 2 + side * sheet / width), height: top + gap)

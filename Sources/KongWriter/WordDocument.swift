@@ -189,10 +189,11 @@ final class KongWriterWordDocument: NSDocument {
         super.close()
     }
 
-    func editText(_ value: String, proposed: WordTextReplacement? = nil) throws {
-        guard let content = model.content else { return }
+    @discardableResult
+    func editText(_ value: String, proposed: WordTextReplacement? = nil) throws -> WordTextReplacement? {
+        guard let content = model.content else { return nil }
         let old = content.text.string
-        guard let change = WordTextReplacement.resolve(from: old, to: value, proposed: proposed) else { return }
+        guard let change = WordTextReplacement.resolve(from: old, to: value, proposed: proposed) else { return nil }
         let current = old as NSString
         guard change.value.unicodeScalars.allSatisfy({ ($0.value >= 0x20 && $0.value != 0xfffe && $0.value != 0xffff)
             || [9,10,13].contains($0.value) }) else { throw WordTransferError.malformed }
@@ -209,6 +210,7 @@ final class KongWriterWordDocument: NSDocument {
             }
         }
         recordChange()
+        return change
     }
 
     func apply(_ format: WordFormat, to selection: NSRange) throws {
@@ -425,7 +427,7 @@ final class WordDocumentModel: ObservableObject {
 private struct WordDocumentWindow: View {
     @ObservedObject var model: WordDocumentModel
     let save: () -> Void
-    let edit: (String, WordTextReplacement?) throws -> Void
+    let edit: (String, WordTextReplacement?) throws -> WordTextReplacement?
     let format: (WordFormat, NSRange) throws -> Void
     let cite: (String, NSRange) throws -> Int?
     let pageEdit: (WordProof.Hit, UUID, String) throws -> Void

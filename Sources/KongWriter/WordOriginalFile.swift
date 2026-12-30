@@ -82,6 +82,7 @@ final class WordOriginalFile {
     private let storage = NSMutableAttributedString(string: "")
     let footnotes: [Int: String]
     let paper: WordPaper?
+    private let spacingRules: [WordLayoutRules]
     let styleLibrary: [String: String]
 
     var text: NSAttributedString { storage }
@@ -92,6 +93,7 @@ final class WordOriginalFile {
     init(bytes: Data, document: XMLDocument, entry: String, stylesEntry: String?,
          footnotesEntry: String?, preview: WordPreviewDocument, pending: [String: Data] = [:]) {
         self.pending = pending
+        spacingRules = preview.sections.flatMap(\.layoutRules)
         paper = preview.sections.first.flatMap(WordPaper.init)
         styleLibrary = preview.styleLibrary
         positions = WordSpanIndex(count: preview.editableSpans.count)
@@ -110,9 +112,45 @@ final class WordOriginalFile {
             }
             return body.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        for section in preview.sections { section.appendEditorText(to: storage) }
+        var base = 0
+        for section in preview.sections {
+            section.appendEditorText(to: storage, base: base)
+            base += section.layoutRules.count
+        }
         if storage.string.hasSuffix("\n") {
             storage.deleteCharacters(in: NSRange(location: storage.length - 1, length: 1))
+        }
+    }
+
+    // Rebuild display kerning from original run spacing, never from the
+    // previously displayed text. Typing next to a number must not copy its gap.
+    func applySpacing(to display: NSMutableAttributedString, near edit: NSRange? = nil) {
+        guard storage.length > 0, storage.length == display.length else { return }
+        let plain = storage.string as NSString
+        var range = NSRange(location: 0, length: storage.length)
+        if let edit, edit.location <= storage.length, edit.length <= storage.length - edit.location {
+            range = plain.paragraphRange(for: edit)
+        }
+        guard range.length > 0 else { return }
+        display.beginEditing()
+        defer { display.endEditing() }
+        if edit != nil {
+            storage.enumerateAttribute(.kern, in: range) { value, run, _ in
+                if let value { display.addAttribute(.kern, value: value, range: run) }
+                else { display.removeAttribute(.kern, range: run) }
+            }
+        }
+        var i = range.location
+        while i < NSMaxRange(range) {
+            let paragraph = plain.paragraphRange(for: NSRange(location: i, length: 0))
+            guard NSMaxRange(paragraph) > i else { break }
+            let index = storage.attribute(.wordLayoutIndex, at: i, effectiveRange: nil) as? Int ?? 0
+            if spacingRules.indices.contains(index) {
+                let settings = storage.attribute(.wordParagraphSettings, at: i, effectiveRange: nil) as? WordParagraphSettings ?? .init()
+                spacingRules[index].space(display, plain: plain, range: paragraph, settings: settings,
+                                          snap: settings.switches["snapToGrid"] != false)
+            }
+            i = NSMaxRange(paragraph)
         }
     }
 

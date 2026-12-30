@@ -127,9 +127,43 @@ def notes():
     return doc
 
 
+def chinese_flow():
+    doc = sheet()
+    section = doc.sections[0]
+    section.left_margin, section.right_margin = Pt(60), Pt(30)
+    grid = section._sectPr.find(qn("w:docGrid"))
+    grid.set(qn("w:type"), "lines")
+    grid.set(qn("w:linePitch"), "400")
+    control = doc.settings.element.find(qn("w:characterSpacingControl"))
+    if control is None:
+        control = prop(doc.settings.element, "characterSpacingControl")
+    control.set(qn("w:val"), "compressPunctuation")
+    for n, text in enumerate(["甲A史8《〈论语〉导读》", "第二条出处"], start=1):
+        p = doc.add_paragraph(text)
+        for key in ["snapToGrid", "autoSpaceDE", "autoSpaceDN", "kinsoku"]:
+            prop(p._p.get_or_add_pPr(), key, val="1")
+        prop(p.add_run()._r, "footnoteReference", id=n)
+    extra = "".join(f"<w:p><w:r><w:t>Long{i:03d}</w:t></w:r></w:p>" for i in range(38))
+    xml = f"""<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+    <w:footnote w:id="1"><w:p><w:r><w:footnoteRef/><w:t>SourceOne</w:t></w:r></w:p>{extra}</w:footnote>
+    <w:footnote w:id="2"><w:p><w:r><w:footnoteRef/><w:t>SourceTwo</w:t></w:r></w:p></w:footnote>
+    </w:footnotes>"""
+    part = Part(PackURI("/word/footnotes.xml"),
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml",
+                xml.encode(), doc.part.package)
+    doc.part.relate_to(part, RELATIONSHIP_TYPE.FOOTNOTES)
+    heading = doc.add_paragraph("经学与思想史")
+    heading.paragraph_format.keep_with_next = True
+    heading.paragraph_format.page_break_before = True
+    paragraph = doc.add_paragraph("阅读《论语》时，应当注意“学”的不同语境。对照（集注）与历代注疏，追问其义。" * 50)
+    paragraph.paragraph_format.widow_control = True
+    prop(paragraph._p.get_or_add_pPr(), "kinsoku", val="1")
+    return doc
+
+
 def verify_paper(executable, directory):
     failures = []
-    for key, sample in [("objects", objects()), ("notes", notes())]:
+    for key, sample in [("objects", objects()), ("notes", notes()), ("chinese", chinese_flow())]:
         path = directory / (key + ".docx")
         sample.save(path)
         original = sha256(path.read_bytes()).digest()

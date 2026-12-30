@@ -343,8 +343,12 @@ enum PageComposer {
                         boundary = last.location
                     } else if lineStart > start && lineStart > last.location,
                               min(limit, NSMaxRange(last)) > stop {
+                        // A partial column above a footnote or after a table may
+                        // fit just one line. Measure the tail at full page height.
+                        var nextColumn = path.boundingBox
+                        nextColumn.size.height = textArea.height
                         let remaining = frame(framesetter, start: stop,
-                            length: min(limit, NSMaxRange(last)) - stop, rect: path.boundingBox)
+                            length: min(limit, NSMaxRange(last)) - stop, rect: nextColumn)
                         let tail = CTFrameGetVisibleStringRange(remaining)
                         if CFArrayGetCount(CTFrameGetLines(remaining)) == 1, stop + tail.length >= NSMaxRange(last) {
                             let prior = lines.dropLast().last.map { CTLineGetStringRange($0).location }
@@ -352,7 +356,7 @@ enum PageComposer {
                             // on both pages. Avoid turning a 2+1 split into 1+2.
                             if prior == last.location {
                                 if last.location > start { boundary = last.location }
-                            } else if prior != start {
+                            } else if prior != start || last.location < start {
                                 boundary = lineStart
                             }
                         }
@@ -458,6 +462,45 @@ enum PageComposer {
                             } else { low = amount }
                         }
                         reservation = high
+                    }
+                    // A capped footnote area can be completely occupied by a
+                    // preceding note. Keep a later reference with its first line.
+                    if !finalIDs.isEmpty && reservation >= cap - 1 && body.carry == nil {
+                        let candidate = NSMutableAttributedString(attributedString: pending)
+                        var offsets: [Int] = []
+                        for (i, id) in finalIDs.enumerated() {
+                            offsets.append(candidate.length)
+                            candidate.append(noteText(id, label: label(id, i)))
+                        }
+                        let setter = CTFramesetterCreateWithAttributedString(candidate)
+                        var box = textArea
+                        box.size.height = max(1, reservation - inset)
+                        let used = rules.frames(setter, length: candidate.length, area: box, bodyColumns: columns).used
+                        if let firstHidden = offsets.firstIndex(where: { $0 >= used }) {
+                            // Reflow with the same widow and keep-with-next
+                            // rules, never cut a run, a table row or a manual break.
+                            var low = reservation, high = textArea.height
+                            var best: WordPageFlow.Body?
+                            for _ in 0..<12 where high - low > 0.25 {
+                                let amount = (low + high) / 2
+                                let trial = reduced(amount)
+                                let ids = references(trial)
+                                if ids.count <= firstHidden && finalIDs.starts(with: ids) {
+                                    high = amount
+                                    if trial.length > 0 && trial.carry == nil { best = trial }
+                                } else { low = amount }
+                            }
+                            if let best {
+                                body = best
+                                finalIDs = references(best)
+                            } else if isContinuation && firstHidden == 0 {
+                                // Only pending text advances on this page. Retry
+                                // the unchanged body after draining that text.
+                                body = WordPageFlow.Body()
+                                finalIDs = []
+                                reservation = textArea.height
+                            }
+                        }
                     }
                     noteIDs = finalIDs
                 } else {
