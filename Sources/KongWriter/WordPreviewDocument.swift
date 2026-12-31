@@ -38,6 +38,11 @@ struct WordPreviewDocument {
         }
         let page: CGRect
         let textArea: CGRect
+        let mirror: Bool
+        func area(on physicalPage: Int) -> CGRect {
+            guard mirror, physicalPage.isMultiple(of:2) else { return textArea }
+            return CGRect(x:page.width-textArea.maxX,y:textArea.minY,width:textArea.width,height:textArea.height)
+        }
         let breaks: [WordFlowBreak]
         let bands: [WordColumnBand]
         let layoutRules: [WordLayoutRules]
@@ -208,7 +213,7 @@ struct WordPreviewDocument {
                 breaks.removeFirst()
             }
             sections.append(Section(
-                text: NSAttributedString(attributedString: source), page: page, textArea: area,
+                text: NSAttributedString(attributedString: source), page: page, textArea: area, mirror: enabled("mirrorMargins",in:settings),
                 breaks: breaks, bands: bands, layoutRules: rules, sectionStarts: sectionStarts,
                 running: running, specialFirst: title, evenOdd: evenOdd,
                 start: origin, numbering: numbering, rows: rows, images: images,

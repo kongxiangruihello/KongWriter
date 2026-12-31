@@ -323,6 +323,7 @@ final class WordOriginalFile {
     }
 
     func applying(_ format: WordFormat, to selection: NSRange) throws -> WordOriginalFile {
+        if case .setup(let setup,let action) = format { return try setup.build(self,action:action) }
         if case .figure(let draft) = format { return try draft.build(self) }
         if case .table(let draft) = format {
             var parts = try editedParts()

@@ -246,7 +246,8 @@ final class KongWriterWordDocument: NSDocument {
     func apply(_ format: WordFormat, to selection: NSRange) throws {
         guard let original = model.content else { return }
         let revised = try original.applying(format, to: selection)
-        if case .figure = format { replaceContent(revised,actionName:"编辑图片") }
+        if case .setup = format { replaceContent(revised,actionName:"页面布局") }
+        else if case .figure = format { replaceContent(revised,actionName:"编辑图片") }
         else if case .table = format { replaceContent(revised, actionName: "编辑表格") }
         else { replaceContent(revised, actionName: "Word 格式") }
     }
@@ -475,6 +476,7 @@ private struct WordDocumentWindow: View {
     @State private var showingFootnotes = true
     @State private var footnoteJump: WordFootnoteJump?
     @State private var citationRequest: CitationRequest?
+    @State private var setup: WordPageSetup?
     @State private var figure: WordFigure?
     @State private var tableDraft: WordTableDraft?
     @State private var paragraphRequest: ParagraphRequest?
@@ -494,7 +496,7 @@ private struct WordDocumentWindow: View {
             if editing {
                 WordEditorToolbar(editor: editor, text: model.content?.text, selection: selection, save: save, preview: toggleEditor,
                                   citation: requestCitation, paragraph: requestParagraph, format: applyFormat,
-                                  table: requestTable, figureCount: model.content?.figures.count ?? 0, figure: requestFigure, paired: model.paired, togglePair: { model.paired.toggle() })
+                                  layout: requestLayout, table: requestTable, figureCount: model.content?.figures.count ?? 0, figure: requestFigure, paired: model.paired, togglePair: { model.paired.toggle() })
                 if let content = model.content {
                     WordStructureBar(content: content, editor: editor, selection: selection,
                                      navigate: {
@@ -609,6 +611,13 @@ private struct WordDocumentWindow: View {
             }
         }
         .dropDestination(for: URL.self) { urls, _ in KongWriterWordDocument.openDropped(urls) }
+        .sheet(item: $setup) { draft in
+            WordSetupSheet(draft:draft) {
+                guard model.searchRevision == draft.revision else { throw WordTransferError.incompatible("文稿已改变，请重新打开页面设置。") }
+                try format(.setup(draft,.layout),selection)
+                model.paired = true
+            }
+        }
         .sheet(item: $figure) { draft in
             WordFigureSheet(figure:draft) {
                 guard draft.revision == model.searchRevision else {
@@ -763,6 +772,20 @@ private struct WordDocumentWindow: View {
         let initial: WordParagraphSettings
         let sample: String
         let em: Double
+    }
+
+    private func requestLayout(_ action: WordPageSetup.Action) {
+        guard let editor, !editor.hasMarkedText(), let content = model.content else { return }
+        editor.hideSelectionBar()
+        do {
+            let range = editor.selectedRange()
+            let draft = try WordPageSetup(file:content,position:range.location,revision:model.searchRevision)
+            if action == .layout { setup = draft }
+            else {
+                try format(.setup(draft,action),range)
+                model.paired = true
+            }
+        } catch { NSAlert(error:error).runModal() }
     }
 
     private func requestFigure(_ index: Int) {

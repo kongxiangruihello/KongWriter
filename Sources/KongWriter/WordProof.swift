@@ -95,7 +95,7 @@ final class WordProofBuilder {
         guard let section else { return }
         for kind in ["header", "footer"] {
             let y = kind == "header" ? section.page.maxY - section.headerDistance - 7 : section.footerDistance + 7
-            let rect = CGRect(x: section.textArea.minX, y: y - 20, width: section.textArea.width, height: 40)
+            let rect = CGRect(x: section.area(on:pages.count).minX, y: y - 20, width: section.textArea.width, height: 40)
             let index = pages.count - 1
             pages[index].append(.init(page: index, range: NSRange(location: 0, length: 0), rect: rect,
                                       note: nil, picture: false, running: kind))

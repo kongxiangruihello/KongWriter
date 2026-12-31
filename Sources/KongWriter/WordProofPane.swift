@@ -11,6 +11,7 @@ struct WordProofPane: View {
     @AppStorage("word.pageEdit.wholeParagraph") private var wholeParagraph = true
     @AppStorage("word.paper.edit") private var editingPage = true
     @AppStorage("word.paper.gaps") private var gaps = true
+    @AppStorage("word.pageArrangement") private var arrangement = 0
     @State private var zoom = 0
     @State private var actual = 100
     @State private var follow = true
@@ -50,7 +51,17 @@ struct WordProofPane: View {
             HStack(spacing: 10) {
                 Toggle(isOn: $gaps) { Image(systemName: "rectangle.split.1x2") }
                     .toggleStyle(.button).help("页间留白").accessibilityLabel("页间留白")
-                Spacer()
+                Menu {
+                    ForEach(["连续多页","单页","双页","双页连续"].indices,id: \.self) { i in
+                        Button {
+                            arrangement = i
+                        } label: {
+                            Label(["连续多页","单页","双页","双页连续"][i],systemImage:arrangement == i ? "checkmark" : "doc")
+                        }
+                    }
+                } label: { Image(systemName: arrangement >= 2 ? "book" : "doc") }
+                .menuStyle(.borderlessButton).frame(width:34).help("单页、双页或连续多页")
+                Spacer(minLength:0)
                 if !model.isEditing && model.content?.canEdit == true {
                     Toggle("页面编辑", isOn: $editingPage).toggleStyle(.button)
                 }
@@ -87,7 +98,7 @@ struct WordProofPane: View {
                 WordProofSurface(proof: proof, selection: selection,
                                  follow: follow && model.isEditing && !model.previewNeedsRefresh,
                                  enabled: !model.previewNeedsRefresh && model.content?.canEdit == true,
-                                 page: $page, actual: $actual, zoom: zoom, gaps: gaps, jump: jump, draft: draftAction)
+                                 page: $page, actual: $actual, zoom: zoom, gaps: gaps, arrangement: arrangement, jump: jump, draft: draftAction)
                 Divider()
                 HStack(spacing: 6) {
                     Text("\(min(page, proof.pages.count)) / \(proof.pages.count) 页")
@@ -133,6 +144,7 @@ private struct WordProofSurface: NSViewRepresentable {
     @Binding var actual: Int
     let zoom: Int
     let gaps: Bool
+    let arrangement: Int
     let jump: (WordProof.Hit) -> Void
 
     let draft: ((WordProof.Hit) -> PageDraft?)?
@@ -153,7 +165,7 @@ private struct WordProofSurface: NSViewRepresentable {
         view.changed = { binding.wrappedValue = $0 }
         let percent = $actual
         view.scaled = { percent.wrappedValue = $0 }
-        view.layoutPaper(zoom: zoom, gaps: gaps)
+        view.layoutPaper(zoom: zoom, gaps: gaps, arrangement: arrangement)
         view.display(proof, caret: follow ? selection.location : nil)
     }
 
@@ -169,9 +181,17 @@ final class WordProofView: PDFView {
     var scaled: ((Int) -> Void)?
     private var percent = 0
 
-    func layoutPaper(zoom: Int, gaps: Bool) {
+    func layoutPaper(zoom: Int, gaps: Bool, arrangement: Int = 0) {
+        let modes: [PDFDisplayMode] = [.singlePageContinuous, .singlePage, .twoUp, .twoUpContinuous]
+        let next = modes.indices.contains(arrangement) ? modes[arrangement] : .singlePageContinuous
+        let changedMode = displayMode != next
+        if changedMode {
+            let old = currentPage
+            displayMode = next
+            if let old { go(to:old) }
+        }
         if displaysPageBreaks != gaps { displaysPageBreaks = gaps }
-        guard percent != zoom else { return }
+        guard changedMode || percent != zoom else { return }
         percent = zoom
         applyScale()
     }

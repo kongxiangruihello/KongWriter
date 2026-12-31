@@ -204,6 +204,7 @@ enum PageComposer {
             let pdf: CGPDFDocument
             let start: Int
             let padding: Bool
+            let physicalStart: Int
             let counts: [Int]
         }
         var parts: [Part] = []
@@ -216,14 +217,14 @@ enum PageComposer {
             firstPage = section.firstPage ?? firstPage
             index?.begin(section, padding: padding)
             let rendered = try render(section.text, notes: [], margin: 0, firstPage: firstPage,
-                                      wordSection: section, wordNotes: preview.notes, index: index)
+                                      wordSection: section, wordNotes: preview.notes, index: index, physicalStart: total+1)
             guard let provider = CGDataProvider(data: rendered.data as CFData),
                   let part = CGPDFDocument(provider), part.numberOfPages > 0,
                   part.numberOfPages == rendered.starts.count else {
                 throw CocoaError(.fileReadCorruptFile)
             }
             parts.append(Part(section: section, pdf: part, start: firstPage, padding: padding,
-                              counts: section.sectionPageCounts(pageStarts: rendered.starts)))
+                              physicalStart: total+1, counts: section.sectionPageCounts(pageStarts: rendered.starts)))
             firstPage += part.numberOfPages
             total += part.numberOfPages
         }
@@ -236,7 +237,6 @@ enum PageComposer {
             let wordSection = group.section
             let part = group.pdf
             var page = wordSection.page
-            let textArea = wordSection.textArea
             let media = Data(bytes: &page, count: MemoryLayout<CGRect>.size)
             let info = [kCGPDFContextMediaBox as String: media] as CFDictionary
             if group.padding {
@@ -249,6 +249,7 @@ enum PageComposer {
                 context.saveGState()
                 context.drawPDFPage(source)
                 context.restoreGState()
+                let textArea = wordSection.area(on:group.physicalStart + index - 1)
                 let pageNumber = group.start + index - 1
                 let variant = wordSection.specialFirst && index == 1 ? "first" :
                     wordSection.evenOdd && pageNumber.isMultiple(of: 2) ? "even" : "default"
@@ -292,7 +293,7 @@ enum PageComposer {
     private static func render(_ manuscript: NSAttributedString, notes: [WriterNote], margin: CGFloat,
                                firstPage: Int, pageLayout: WriterPageLayout = .init(),
                                contentsOffsets: [Int: Int] = [:], wordSection: WordPreviewDocument.Section? = nil,
-                               wordNotes: [Int: NSAttributedString] = [:], index: WordProofBuilder? = nil) throws -> Rendered {
+                               wordNotes: [Int: NSAttributedString] = [:], index: WordProofBuilder? = nil, physicalStart: Int = 1) throws -> Rendered {
         let text = NSMutableAttributedString(attributedString: manuscript)
         let full = NSRange(location: 0, length: text.length)
         manuscript.enumerateAttribute(.foregroundColor, in: full) { value, range, _ in
@@ -307,7 +308,7 @@ enum PageComposer {
         guard let consumer = CGDataConsumer(data: data), let context = CGContext(consumer: consumer, mediaBox: &page, nil) else {
             throw CocoaError(.fileWriteUnknown)
         }
-        let textArea = wordSection?.textArea ?? page.insetBy(dx: margin, dy: margin)
+        var textArea = wordSection?.textArea ?? page.insetBy(dx: margin, dy: margin)
         let flow = wordSection.map { WordPageFlow($0, text: text) }
         var nextBreak = 0
         let framesetter = CTFramesetterCreateWithAttributedString(text)
@@ -421,6 +422,7 @@ enum PageComposer {
             noteRules[id]?.label(id, onPage: index) ?? String(id)
         }
         repeat {
+            if let wordSection { textArea = wordSection.area(on:physicalStart + starts.count) }
             starts.append(cursor)
             let isContinuation = pending.length > 0
             let rules = wordSection.map { $0.layoutRules[$0.ruleIndex(cursor)].notes }

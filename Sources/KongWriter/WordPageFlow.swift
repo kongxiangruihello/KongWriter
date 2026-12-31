@@ -52,6 +52,7 @@ final class WordPageFlow {
     private let text: NSAttributedString
     private let stops: [Int]
     private var headers: [ObjectIdentifier: [WordTableRow]] = [:]
+    private var marginX: CGFloat = 0
     private var continuation: (at: Int, offsets: [Int])?
 
     func commit(_ body: Body, at offset: Int) {
@@ -132,6 +133,7 @@ final class WordPageFlow {
     typealias MakeFrame = (Int, Int, CGPath) -> CTFrame
 
     func page(start: Int, breakIndex: Int, area: CGRect, makeFrame: MakeFrame) -> Body {
+        marginX = area.minX
         var page = Body()
         var available = area
         var index = section.bands.lastIndex(where: { $0.start <= start }) ?? 0
@@ -271,7 +273,7 @@ final class WordPageFlow {
                     let w = picture.fitted.width * factor, h = picture.fitted.height * factor
                     let space = rect.width - w
                     let baseX = picture.horizontalBase == "page" ? 0 :
-                        picture.horizontalBase == "margin" ? section.textArea.minX : rect.minX
+                        picture.horizontalBase == "margin" ? marginX : rect.minX
                     let x = picture.offset.map { baseX - rect.minX + $0 } ??
                         (picture.alignment == "right" ? space : picture.alignment == "center" ? space / 2 : 0)
                     let baseY = picture.verticalBase == "page" ? section.page.maxY :

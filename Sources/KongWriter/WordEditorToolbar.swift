@@ -12,7 +12,17 @@ struct WordEditorToolbar: View {
     let paragraph: () -> Void
     let format: (WordFormat) -> Void
 
+    var layout: (WordPageSetup.Action) -> Void = { _ in }
     var table: () -> Void = {}
+    private var pages: some View {
+        Menu {
+            Button("页面设置…") { layout(.layout) }
+            Divider()
+            Button("在当前段落前插入分页符") { layout(.page) }
+            Button("在当前段落后分节（下一页）") { layout(.section) }
+        } label: { Label("布局",systemImage:"doc.text") }
+        .disabled(editor == nil)
+    }
     var figureCount = 0
     var figure: (Int) -> Void = { _ in }
 
@@ -81,7 +91,7 @@ struct WordEditorToolbar: View {
             Button("段落", systemImage: "paragraphsign", action: paragraph)
                 .help("段落设置")
                 .disabled(editor == nil)
-            if !compact { pictures }
+            if !compact { pages; pictures }
             if !compact { Button("表格",systemImage:"tablecells",action:table).disabled(editor == nil) }
             Button("引用", systemImage: "quote.opening", action: citation)
                 .help("插入引用脚注 ⌥⌘F")
@@ -97,6 +107,7 @@ struct WordEditorToolbar: View {
                     Button("撤销") { editor?.undoManager?.undo() }
                     Button("重做") { editor?.undoManager?.redo() }
                     Button("查找", action: find)
+                    pages
                     pictures
                     Button("表格",systemImage:"tablecells",action:table)
                     pasteActions

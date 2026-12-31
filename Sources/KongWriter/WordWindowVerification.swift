@@ -1,5 +1,6 @@
 import AppKit
 import PDFKit
+import SwiftUI
 
 extension KongWriterWordDocument {
     func verificationText() -> String? { model.content?.text.string }
@@ -531,6 +532,73 @@ extension KongWriterWordDocument {
         Swift.print("Word find passed: 4000 matches, whole word, case, regex groups, stale results, protected rollback, notes, undo and redo.")
     }
 
+    private func verifyPageSetup(_ file: WordOriginalFile) throws {
+        let extra = "\nSecondLeaf\nThirdLeaf"
+        let append = WordTextReplacement(range:NSRange(location:file.text.length,length:0),value:extra)
+        let book = try file.structuralEdit(append,expected:file.text.string+extra)
+        let first = NSRange(location:0,length:0)
+        let setup = try WordPageSetup(file:book,position:0,revision:0)
+        setup.values.width = 297
+        setup.values.height = 210
+        setup.values.left = 28
+        setup.values.right = 16
+        setup.values.gutter = 6
+        setup.values.mirror = true
+        setup.values.first = true
+        setup.values.even = true
+        setup.values.numbering = "upperRoman"
+        setup.values.restart = true
+        setup.values.start = 3
+        setup.values.labels = ["headerfirst":"Cover","headereven":"Even","headerdefault":"Odd",
+                               "footerfirst":"P{页码}","footereven":"P{页码}","footerdefault":"P{页码}"]
+        let layout = try book.applying(.setup(setup,.layout),to:first)
+        let again = try WordPageSetup(file:layout,position:0,revision:1)
+        guard again.values.labels == setup.values.labels, again.values.mirror, again.values.first, again.values.even,
+              again.values.start == 3, again.values.landscape, again.values.numbering == "upperRoman" else {
+            throw WordTransferError.incompatible("节属性、页码或页眉页脚未能完整回读。")
+        }
+        let host = NSHostingView(rootView:WordSetupSheet(draft:again,apply:{}))
+        host.frame = NSRect(x:0,y:0,width:720,height:540)
+        host.layoutSubtreeIfNeeded()
+        var paged = layout
+        for label in ["SecondLeaf","ThirdLeaf"] {
+            let range = (paged.text.string as NSString).range(of:label)
+            let split = try WordPageSetup(file:paged,position:range.location,revision:2)
+            paged = try paged.applying(.setup(split,.page),to:range)
+        }
+        guard let preview = try DocxTransfer.openOriginal(paged.encoded()).preview,
+              let section = preview.sections.first,
+              abs(section.page.width-297*72/25.4) < 0.1, abs(section.page.height-210*72/25.4) < 0.1,
+              abs(section.area(on:1).minX-34*72/25.4) < 0.1, abs(section.area(on:2).minX-16*72/25.4) < 0.1
+        else { throw WordTransferError.incompatible("纸张尺寸或装订边距回读失败。") }
+        let proof = try PageComposer.proof(for:preview)
+        guard let pdf = PDFDocument(data:proof.data), pdf.pageCount == 3 else { throw WordTransferError.incompatible("手动分页未生成三页。") }
+        for (i,expected) in [["Cover","PIII"],["Even","PIV"],["Odd","PV"]].enumerated() {
+            let text = (pdf.page(at:i)?.string ?? "").filter { !$0.isWhitespace }
+            guard expected.allSatisfy({ text.contains($0) }),
+                  let header = proof.pages[i].first(where: { $0.running == "header" }),
+                  abs(header.rect.minX-section.area(on:i+1).minX) < 0.1 else {
+                throw WordTransferError.incompatible("页眉、页码或镜像页定位异常，第 \(i+1) 页。")
+            }
+        }
+        let split = try layout.applying(.setup(again,.section),to:first)
+        let second = (split.text.string as NSString).range(of:"SecondLeaf")
+        let local = try WordPageSetup(file:split,position:second.location,revision:3)
+        guard local.ordinal == 1, !local.values.restart else { throw WordTransferError.incompatible("新节没有续前节编号。") }
+        local.values.width = 176
+        local.values.height = 250
+        local.values.labels["headerfirst"] = "Appendix"
+        let revised = try split.applying(.setup(local,.layout),to:second)
+        guard let final = try DocxTransfer.openOriginal(revised.encoded()).preview, final.sections.count == 2,
+              final.sections[0].page.width > final.sections[1].page.width,
+              final.sections[0].running["headerfirst"]?.label == "Cover",
+              final.sections[1].running["headerfirst"]?.label == "Appendix",
+              revised.text.string == book.text.string, revised.footnotes == book.footnotes else {
+            throw WordTransferError.incompatible("分节设置未隔离或改变了正文。")
+        }
+        Swift.print("Word page setup: landscape, mirrored gutter, PAGE fields, running variants, manual breaks and independent sections passed.")
+    }
+
     private func verifyMultiplePageChanges() throws {
         let sample = "甲林乐知乙"
         let base = try DocxTransfer.openOriginal(DocxTransfer.blankDocument())
@@ -559,6 +627,7 @@ extension KongWriterWordDocument {
         try verifyParagraphTools(file)
         try verifyEditingTools(file)
         try verifyStructure(file)
+        try verifyPageSetup(file)
         let source = file.text.string
         let replacement = source.replacingOccurrences(of: "甲", with: "前言")
             .replacingOccurrences(of: "乙", with: "结语")
@@ -627,6 +696,10 @@ extension KongWriterWordDocument {
               let target = proof.line(at: (editor.string as NSString).range(of: "Second page").location),
               let page = pane.document?.page(at: target.page), page.string?.contains("Second page") == true else {
             throw WordTransferError.incompatible("同步预览未显示第二页新内容。")
+        }
+        for (i,mode) in [PDFDisplayMode.singlePageContinuous,.singlePage,.twoUp,.twoUpContinuous].enumerated() {
+            pane.layoutPaper(zoom:0,gaps:true,arrangement:i)
+            guard pane.displayMode == mode else { throw WordTransferError.incompatible("纸张预览模式切换失败。") }
         }
         pane.layoutPaper(zoom: 125, gaps: false)
         guard !pane.displaysPageBreaks, abs(pane.scaleFactor - 1.25) < 0.01 else {
