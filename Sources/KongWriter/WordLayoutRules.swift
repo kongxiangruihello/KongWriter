@@ -40,18 +40,24 @@ struct WordLayoutRules {
         let extra = snap ? tracking : 0
         guard letters || digits || punctuation || extra != 0 else { return }
         func western(_ unit: UInt32) -> Bool {
-            (letters && ((65...90).contains(unit) || (97...122).contains(unit))) || (digits && (48...57).contains(unit))
+            if digits && (48...57).contains(unit) { return true }
+            guard letters else { return false }
+            if unit < 128 { return (65...90).contains(unit) || (97...122).contains(unit) }
+            // Include accented Latin and pinyin without spacing symbols such as × and ÷.
+            guard (0xC0...0x24F).contains(unit) || (0x1E00...0x1EFF).contains(unit),
+                  let scalar = Unicode.Scalar(unit) else { return false }
+            return CharacterSet.letters.contains(scalar)
         }
         func closing(_ unit: UInt32) -> Bool {
             switch unit {
-            case 0x3001, 0x3002, 0xFF0C, 0xFF1B, 0xFF1A, 0xFF01, 0xFF1F, 0x201D, 0x2019, 0x300B, 0xFF09, 0x300D,
+            case 0xFE50, 0xFE51, 0xFE52, 0xFF61, 0xFF63, 0xFF64, 0x3001, 0x3002, 0xFF0C, 0xFF1B, 0xFF1A, 0xFF01, 0xFF1F, 0x201D, 0x2019, 0x300B, 0xFF09, 0x300D,
                  0x3009, 0x300F, 0x3011, 0x3015, 0x3017, 0x3019, 0x301B, 0xFF3D, 0xFF5D: true
             default: false
             }
         }
         func opening(_ unit: UInt32) -> Bool {
             switch unit {
-            case 0x2018, 0x201C, 0x3008, 0x300A, 0x300C, 0x300E, 0x3010, 0x3014, 0x3016,
+            case 0xFF62, 0x2018, 0x201C, 0x3008, 0x300A, 0x300C, 0x300E, 0x3010, 0x3014, 0x3016,
                  0x3018, 0x301A, 0xFF08, 0xFF3B, 0xFF5B: true
             default: false
             }

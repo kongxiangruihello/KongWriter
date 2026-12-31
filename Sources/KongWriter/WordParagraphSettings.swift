@@ -71,6 +71,22 @@ struct WordParagraphSettings: Hashable {
     var after = Measure()
     var lineMode: LineMode = .single
     var lineValue: Double = 1
+    mutating func selectLineMode(_ mode: LineMode, em: Double) {
+        guard mode != lineMode else { return }
+        let points = max(1, em)
+        let absolute = lineMode == .exact || lineMode == .atLeast
+        switch mode {
+        case .single: lineValue = 1
+        case .oneAndHalf: lineValue = 1.5
+        case .double: lineValue = 2
+        case .multiple:
+            if absolute { lineValue = min(10, max(0.1, (lineValue / points * 100).rounded() / 100)) }
+        case .exact, .atLeast:
+            if !absolute { lineValue = max(1, (points * lineValue * 20).rounded() / 20) }
+        }
+        lineMode = mode
+    }
+
     var switches: [String: Bool] = [:]
     var textAlignment = "auto"
     var tabs: [TabStop] = []
@@ -206,6 +222,7 @@ struct WordParagraphChange {
         }
         for (key, next, previous) in [("before", current.before, initial.before), ("after", current.after, initial.after)]
             where force || next != previous {
+            guard next.value >= 0 else { throw WordTransferError.incompatible("段前和段后间距不能为负数。") }
             let spacing = property("spacing")
             try measure(next, absolute: key, relative: key + "Lines", element: spacing)
             WordFormat.set(key + "Autospacing", "0", on: spacing)
@@ -214,7 +231,12 @@ struct WordParagraphChange {
             let spacing = property("spacing")
             let rule = current.lineMode == .exact ? "exact" : current.lineMode == .atLeast ? "atLeast" : "auto"
             let presets: [WordParagraphSettings.LineMode: Int] = [.single: 240, .oneAndHalf: 360, .double: 480]
-            let line = try presets[current.lineMode] ?? number(max(0.1, current.lineValue), scale: rule == "auto" ? 240 : 20)
+            if presets[current.lineMode] == nil {
+                guard current.lineValue >= 0.05, rule != "auto" || current.lineValue <= 10 else {
+                    throw WordTransferError.incompatible("行距至少为 0.05，多倍行距最大为 10 倍。")
+                }
+            }
+            let line = try presets[current.lineMode] ?? number(current.lineValue, scale: rule == "auto" ? 240 : 20)
             WordFormat.set("line", String(line), on: spacing)
             WordFormat.set("lineRule", rule, on: spacing)
         }

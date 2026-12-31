@@ -96,6 +96,64 @@ extension KongWriterWordDocument {
         }
     }
 
+    private func verifyParagraphTools(_ file: WordOriginalFile) throws {
+        var settings = WordParagraphSettings()
+        settings.selectLineMode(.oneAndHalf, em: 12)
+        settings.selectLineMode(.exact, em: 12)
+        guard settings.lineValue == 18 else { throw WordTransferError.malformed }
+        settings.before = .init(value: 6)
+        settings.after = .init(value: 0.5, relative: true)
+        settings.special = "firstLine"
+        settings.offset = .init(value: 2, relative: true)
+        let sample = try WordParagraphSample.render(settings, sample: "汉É字2026", em: 12)
+        let i = (sample.string as NSString).range(of: "汉").location
+        guard i != NSNotFound, let layout = sample.attribute(.paragraphStyle, at: i, effectiveRange: nil) as? NSParagraphStyle,
+              layout.minimumLineHeight == 18, layout.maximumLineHeight == 18,
+              layout.firstLineHeadIndent == 24, layout.paragraphSpacingBefore == 6, layout.paragraphSpacing == 9,
+              (sample.attribute(.kern, at: i, effectiveRange: nil) as? NSNumber)?.doubleValue ?? 0 > 0
+        else { throw WordTransferError.incompatible("行距、首行缩进、段距或中西文预览不一致。") }
+        let first = NSRange(location: 0, length: 0)
+        for mode in [WordParagraphSettings.LineMode.exact, .atLeast, .multiple] {
+            settings.selectLineMode(mode, em: 12)
+            if mode == .multiple { settings.lineValue = 1.25 }
+            let change = WordParagraphChange(initial: file.paragraphSettings(at: 0), current: settings)
+            let next = try file.applying(.paragraph(change), to: first)
+            guard let saved = try DocxTransfer.openOriginal(next.encoded()).original,
+                  saved.paragraphSettings(at: 0).lineMode == mode,
+                  saved.paragraphSettings(at: 0).lineValue == settings.lineValue,
+                  saved.text.string == file.text.string, saved.footnotes == file.footnotes
+            else { throw WordTransferError.incompatible("行距回读失败。") }
+        }
+        let resolver = WordPreviewStyles(styles: nil, theme: nil, settings: nil)
+        let heading = try XMLElement(xmlString: "<w:pPr xmlns:w=\"\(DocxTransfer.wordNamespace)\"><w:outlineLvl w:val=\"1\"/></w:pPr>")
+        let attrs = resolver.paragraph(heading).attributes
+        guard let initial = attrs[.wordParagraphSettings] as? WordParagraphSettings,
+              initial.switches["keepNext"] == true, initial.switches["keepLines"] == true else { throw WordTransferError.malformed }
+        var detached = initial
+        detached.switches["keepNext"] = false
+        detached.switches["keepLines"] = false
+        try WordParagraphChange(initial: initial, current: detached).apply(to: heading)
+        let changed = resolver.paragraph(heading).attributes
+        guard changed[.wordKeepNext] == nil, changed[.wordPreviewKeepLines] == nil else { throw WordTransferError.malformed }
+
+        let view = WordBodyTextView(usingTextLayoutManager: true)
+        view.isEditable = true
+        view.textStorage?.setAttributedString(file.text)
+        var applications = 0
+        view.formatCommand = { _ in applications += 1 }
+        view.setSelectedRange(NSRange(location: 0, length: 1))
+        view.useBrush(repeatUse: true)
+        view.brush.apply(to: view)
+        view.brush.apply(to: view)
+        guard applications == 2, view.brush.continuous else { throw WordTransferError.malformed }
+        view.cancelOperation(nil)
+        guard view.brush.sample == nil, !view.brush.continuous else { throw WordTransferError.malformed }
+        view.useBrush()
+        view.brush.apply(to: view)
+        guard applications == 3, view.brush.sample == nil else { throw WordTransferError.malformed }
+        Swift.print("Word paragraph tools: preview, spacing roundtrip, heading pagination and continuous brush passed.")
+    }
+
     private func verifyEditingTools(_ file: WordOriginalFile) throws {
         let first = NSRange(location: 0, length: 1)
         let target = NSRange(location: file.text.length - 1, length: 1)
@@ -498,6 +556,7 @@ extension KongWriterWordDocument {
         guard mapped.count > 0, mapped.pages.first?.compactMap(\.running) == ["header", "footer"],
               mapped.line(at: 0)?.running == nil else { throw WordTransferError.malformed }
         try verifyInlineFormatting(file)
+        try verifyParagraphTools(file)
         try verifyEditingTools(file)
         try verifyStructure(file)
         let source = file.text.string

@@ -352,12 +352,14 @@ final class WordBodyTextView: WordDropTextView {
     let brush = WordBrush()
     var formatCommand: ((WordFormat) -> Void)?
 
-    func useBrush() {
+    func useBrush(repeatUse: Bool = false) {
         guard isEditable, !hasMarkedText(), let storage = textStorage, storage.length > 0 else { return }
-        if brush.sample != nil {
+        hideSelectionBar()
+        if brush.continuous && !repeatUse { brush.cancel(); return }
+        if brush.sample != nil && !repeatUse {
             if selectedRange().length == 0 { brush.cancel() } else { brush.apply(to: self) }
         } else {
-            brush.capture(storage.attributes(at: min(selectedRange().location, storage.length - 1), effectiveRange: nil))
+            brush.capture(storage.attributes(at: min(selectedRange().location, storage.length - 1), effectiveRange: nil), repeatUse: repeatUse)
             window?.makeFirstResponder(self)
         }
     }

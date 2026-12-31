@@ -149,7 +149,7 @@ final class WordPreviewStyles {
 
         layout.paragraphSpacingBefore = spacing("before")
         layout.paragraphSpacing = spacing("after")
-        let settings = WordParagraphSettings.read(properties)
+        var settings = WordParagraphSettings.read(properties)
         // Character wrapping also splits Chinese opening/closing punctuation.
         if settings.switches["kinsoku"] == true {
             layout.lineBreakStrategy = .standard
@@ -174,16 +174,17 @@ final class WordPreviewStyles {
         if Self.value("widowControl", in: properties).map({ Self.enabled($0) }) ?? true {
             attributes[.wordWidowControl] = true
         }
-        if Self.enabled(Self.value("keepLines", in: properties)) {
-            attributes[.wordPreviewKeepLines] = true
-        }
         let namedHeading = styleID?.lowercased().hasPrefix("heading") == true &&
             styleID?.last?.wholeNumberValue.map { (1...9).contains($0) } == true
         let heading = level.map { (0...8).contains($0) } ?? namedHeading
-        if heading && Self.value("keepLines", in: properties) == nil { attributes[.wordPreviewKeepLines] = true }
-        if Self.value("keepNext", in: properties).map({ Self.enabled($0) }) ?? heading {
-            attributes[.wordKeepNext] = true
+        if heading {
+            for key in ["keepLines", "keepNext"] where Self.value(key, in: properties) == nil {
+                settings.switches[key] = true
+            }
+            attributes[.wordParagraphSettings] = settings
         }
+        if settings.switches["keepLines"] == true { attributes[.wordPreviewKeepLines] = true }
+        if settings.switches["keepNext"] == true { attributes[.wordKeepNext] = true }
         if heading {
             let depth = level.map { $0 + 1 } ?? styleID?.last?.wholeNumberValue ?? 1
             if let match = WriterParagraphStyle.allCases.first(where: { $0.headingLevel == depth }) {

@@ -28,8 +28,11 @@ enum WordPalette {
 final class WordBrush: ObservableObject {
     @Published private(set) var sample: WordFormat?
 
-    func capture(_ attributes: [NSAttributedString.Key: Any]) {
+    @Published private(set) var continuous = false
+
+    func capture(_ attributes: [NSAttributedString.Key: Any], repeatUse: Bool = false) {
         guard let format = Self.paint(attributes) else { NSSound.beep(); return }
+        continuous = repeatUse
         sample = format
     }
 
@@ -48,12 +51,15 @@ final class WordBrush: ObservableObject {
                          .vertical(position), .ink(ink), .highlight(mark)])
     }
 
-    func cancel() { sample = nil }
+    func cancel() {
+        continuous = false
+        sample = nil
+    }
 
     func apply(to view: WordBodyTextView) {
         guard let command = sample, view.isEditable, !view.hasMarkedText(),
               view.selectedRange().length > 0, let format = view.formatCommand else { return }
-        cancel()
+        if !continuous { cancel() }
         format(command)
     }
 }
@@ -63,12 +69,16 @@ struct WordBrushButton: View {
     let editor: WordBodyTextView
     @ObservedObject var brush: WordBrush
     var body: some View {
-        Button { editor.useBrush() } label: {
-            Image(systemName: "paintbrush.fill")
+        Button { editor.useBrush(repeatUse: NSEvent.modifierFlags.contains(.option)) } label: {
+            Image(systemName: brush.continuous ? "paintbrush.pointed.fill" : "paintbrush.fill")
                 .foregroundStyle(brush.sample == nil ? Color.primary : Color.accentColor)
-                .accessibilityLabel(brush.sample == nil ? "格式刷" : "应用格式刷")
+                .accessibilityLabel(brush.continuous ? "结束连续格式刷" : brush.sample == nil ? "格式刷" : "应用格式刷")
         }
-        .help(brush.sample == nil ? "格式刷：取样后拖选目标文字" : "拖选文字或再次点击应用，Esc 取消")
+        .contextMenu {
+            Button("连续格式刷") { editor.useBrush(repeatUse: true) }
+            if brush.sample != nil { Button("结束格式刷") { brush.cancel() } }
+        }
+        .help(brush.continuous ? "连续格式刷已开启，按 Esc 或点击结束" : "格式刷 · 按住 Option 点击或右键开启连续格式刷")
     }
 }
 

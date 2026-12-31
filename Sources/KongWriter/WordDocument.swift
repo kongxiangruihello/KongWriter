@@ -607,7 +607,7 @@ private struct WordDocumentWindow: View {
         .dropDestination(for: URL.self) { urls, _ in KongWriterWordDocument.openDropped(urls) }
         .sheet(item: $paragraphRequest) { request in
             WordParagraphDialog(initial: request.initial, canSetDefault: model.content?.canSetParagraphDefaults == true,
-                                sample: request.sample) { change in
+                                sample: request.sample, em: request.em) { change in
                 try format(.paragraph(change), request.range)
             }
         }
@@ -741,6 +741,7 @@ private struct WordDocumentWindow: View {
         let range: NSRange
         let initial: WordParagraphSettings
         let sample: String
+        let em: Double
     }
 
     private func requestParagraph() {
@@ -750,7 +751,10 @@ private struct WordDocumentWindow: View {
         guard range.location <= text.length, range.length <= text.length - range.location else { return }
         let paragraph = text.paragraphRange(for: NSRange(location: range.location, length: 0))
         let sample = String(text.substring(with: paragraph).trimmingCharacters(in: .whitespacesAndNewlines).prefix(100))
-        paragraphRequest = ParagraphRequest(range: range, initial: content.paragraphSettings(at: range.location), sample: sample)
+        let position = min(range.location, content.text.length - 1)
+        let size = position < 0 ? nil : content.text.attribute(.wordSourceSize, at: position, effectiveRange: nil) as? NSNumber
+        paragraphRequest = ParagraphRequest(range: range, initial: content.paragraphSettings(at: range.location),
+                                            sample: sample, em: size?.doubleValue ?? 12)
     }
 
     private enum CitationRequest: Identifiable, Hashable {

@@ -97,14 +97,14 @@ struct WordEditorToolbar: View {
                 formatButton(.strike, "strikethrough")
                 inkMenu
                 markMenu
-                Button { format(.clear) } label: { Image(systemName: "eraser").accessibilityLabel("清除字符格式") }
+                Button { editor?.brush.cancel(); format(.clear) } label: { Image(systemName: "eraser").accessibilityLabel("清除字符格式") }
                     .help("清除字符格式，保留段落设置").disabled(selection.length == 0)
             }
             Menu {
                 if compact {
                     inkMenu
                     markMenu
-                    Button("清除字符格式") { format(.clear) }
+                    Button("清除字符格式") { editor?.brush.cancel(); format(.clear) }
                     Divider()
                 }
                 ForEach(WordTextStyle.allCases, id: \.self) { style in

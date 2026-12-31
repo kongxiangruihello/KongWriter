@@ -5,6 +5,7 @@ struct WordParagraphDialog: View {
     let initial: WordParagraphSettings
     let canSetDefault: Bool
     let sample: String
+    let em: Double
     let apply: (WordParagraphChange) throws -> Void
     @State private var draft: WordParagraphSettings
     @State private var category = Category.spacing
@@ -27,11 +28,12 @@ struct WordParagraphDialog: View {
         }
     }
 
-    init(initial: WordParagraphSettings, canSetDefault: Bool, sample: String,
+    init(initial: WordParagraphSettings, canSetDefault: Bool, sample: String, em: Double,
          apply: @escaping (WordParagraphChange) throws -> Void) {
         self.initial = initial
         self.canSetDefault = canSetDefault
         self.sample = sample
+        self.em = em
         self.apply = apply
         _draft = State(initialValue: initial)
     }
@@ -74,7 +76,7 @@ struct WordParagraphDialog: View {
                         .padding(16)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    if category == .spacing { samplePreview }
+                    samplePreview
                 }
             }
             Divider()
@@ -132,11 +134,23 @@ struct WordParagraphDialog: View {
             }
             group("间距") {
                 HStack {
+                    Text("段距预设").foregroundStyle(.secondary)
+                    Button("无段距") { draft.before = .init(); draft.after = .init() }
+                    Button("段后 6 磅") { draft.before = .init(); draft.after = .init(value: 6) }
+                    Button("段前后各半行") {
+                        draft.before = .init(value: 0.5, relative: true)
+                        draft.after = draft.before
+                    }
+                }.controlSize(.small)
+                HStack {
                     measure("段前", value: $draft.before, relative: "行")
                     measure("段后", value: $draft.after, relative: "行")
                 }
                 HStack {
-                    Picker("行距", selection: $draft.lineMode) {
+                    Picker("行距", selection: Binding(
+                        get: { draft.lineMode },
+                        set: { draft.selectLineMode($0, em: em) }
+                    )) {
                         ForEach(WordParagraphSettings.LineMode.allCases) { Text($0.title).tag($0) }
                     }
                     if [.atLeast, .exact, .multiple].contains(draft.lineMode) {
@@ -183,23 +197,24 @@ struct WordParagraphDialog: View {
     }
 
     private var samplePreview: some View {
-        let alignment: Alignment = draft.alignment == "center" ? .center :
-            draft.alignment == "right" ? .trailing : .leading
-        return VStack(alignment: .leading, spacing: 4) {
-            Text("预览").font(.caption).foregroundStyle(.secondary)
-            Text(sample.isEmpty ? "当前段落" : sample)
-                .font(.callout).lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: alignment)
-                .padding(.leading, previewIndent(draft.left))
-                .padding(.trailing, previewIndent(draft.right))
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("段落预览").fontWeight(.semibold)
+                Spacer()
+                if draft.switches["pageBreakBefore"] == true { Text("段前分页") }
+                if draft.switches["keepLines"] == true { Text("段中不分页") }
+                if draft.switches["keepNext"] == true { Text("与下段同页") }
+                if draft.switches["widowControl"] != false { Text("孤行控制") }
+            }.font(.caption).foregroundStyle(.secondary)
+            if let value = try? WordParagraphSample.render(draft, sample: sample, em: em) {
+                WordSampleView(value: value).frame(height: 96)
+            } else {
+                Text("请检查段落数值。").foregroundStyle(.red).frame(height: 96)
+            }
         }
-        .padding(10)
+        .padding(8)
         .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
         .padding(.horizontal, 16).padding(.bottom, 10)
-    }
-
-    private func previewIndent(_ measure: WordParagraphSettings.Measure) -> CGFloat {
-        CGFloat(min(70, max(0, measure.value * (measure.relative ? 12 : 1))))
     }
 
     private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
