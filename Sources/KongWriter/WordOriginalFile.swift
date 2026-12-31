@@ -94,7 +94,8 @@ final class WordOriginalFile {
     var figureWidth: CGFloat { paper.map { $0.width-2*$0.side } ?? 430 }
 
     var text: NSAttributedString { storage }
-    var canEdit: Bool { !spans.isEmpty || !footnotes.isEmpty }
+    private let reviewable: Bool
+    var canEdit: Bool { !spans.isEmpty || !footnotes.isEmpty || reviewable }
     var canSetParagraphDefaults: Bool { stylesEntry != nil }
     var hasChanges: Bool { !dirty.isEmpty || !pending.isEmpty }
 
@@ -106,6 +107,7 @@ final class WordOriginalFile {
             for j in WordFigure.drawings(p).indices { locations.append((i,j)) }
         }
         figures = locations
+        reviewable = preview.editableSpans.isEmpty && ((try? document.nodes(forXPath:"//*[local-name()='ins' or local-name()='del']").isEmpty) == false)
         self.pending = pending
         spacingRules = preview.sections.flatMap(\.layoutRules)
         paper = preview.sections.first.flatMap(WordPaper.init)
@@ -308,6 +310,10 @@ final class WordOriginalFile {
         return output
     }
 
+    func reviewSnapshot() throws -> WordSnapshot {
+        WordSnapshot(original:bytes,replacements:try editedParts())
+    }
+
     func snapshot() throws -> WordSnapshot {
         if let cachedOutput { return WordSnapshot(original: cachedOutput, replacements: [:]) }
         return WordSnapshot(original: bytes, replacements: try editedParts())
@@ -323,6 +329,12 @@ final class WordOriginalFile {
     }
 
     func applying(_ format: WordFormat, to selection: NSRange) throws -> WordOriginalFile {
+        if case .review(let action,let author) = format {
+            let review = try WordReview(self,author:author)
+            if case .decide(let id,let accept) = action { return try review.decide(id,accept:accept) }
+            review.scan()
+            return try WordReview.Comments(review).apply(action,range:selection)
+        }
         if case .setup(let setup,let action) = format { return try setup.build(self,action:action) }
         if case .figure(let draft) = format { return try draft.build(self) }
         if case .table(let draft) = format {

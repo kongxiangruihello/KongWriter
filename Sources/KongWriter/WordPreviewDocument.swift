@@ -1,6 +1,7 @@
 import AppKit
 
 extension NSAttributedString.Key {
+    static let wordReviewInsertion = NSAttributedString.Key("KongWriter.ReviewInsertion")
     static let wordInlineImage = NSAttributedString.Key("KongWriter.WordInlineImage")
     static let wordKeepNext = NSAttributedString.Key("KongWriter.WordKeepNext")
     static let wordWidowControl = NSAttributedString.Key("KongWriter.WordWidowControl")
@@ -249,7 +250,11 @@ struct WordPreviewDocument {
                            let span = WordEditableSpan(node: child, offset: sectionOffset + target.length - inlineCount, text: value) {
                             spans.append(span)
                         }
+                        let position = target.length
                         formatter.append(value, style: style, to: target)
+                        if editable, run.parent?.localName == "ins", target.length > position {
+                            target.addAttribute(.wordReviewInsertion,value:true,range:NSRange(location:position,length:target.length-position))
+                        }
                     case "fldChar":
                         if editable {
                             switch DocxTransfer.attribute("fldCharType", of: child) {

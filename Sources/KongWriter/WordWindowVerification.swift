@@ -532,6 +532,81 @@ extension KongWriterWordDocument {
         Swift.print("Word find passed: 4000 matches, whole word, case, regex groups, stale results, protected rollback, notes, undo and redo.")
     }
 
+    private func verifyWordReview(_ file: WordOriginalFile) throws {
+        let selected = (file.text.string as NSString).range(of:"林乐知")
+        let original = file.text.string
+        func review(_ file:WordOriginalFile, _ command:WordReviewAction) throws -> WordOriginalFile {
+            let revised = try file.applying(.review(command,"审阅人"),to:selected)
+            guard let result = try DocxTransfer.openOriginal(revised.encoded()).original,
+                  result.footnotes == file.footnotes else { throw WordTransferError.malformed }
+            return result
+        }
+        func notes(_ file:WordOriginalFile) throws -> [WordReviewItem] {
+            let parsed = try WordReview(file)
+            parsed.scan()
+            return try WordReview.Comments(parsed).list()
+        }
+        let added = try review(file,.comment("核对《万国公报》 & 原刊"))
+        guard let first = try notes(added).first,first.range == selected,first.author == "审阅人",
+              first.text.contains("&"),added.text.string == original else { throw WordTransferError.incompatible("批注锚点回读失败。") }
+        let edited = try review(added,.edit(first.id,"请补卷期"))
+        let replied = try review(edited,.reply(first.id,"已核对"))
+        let done = try review(replied,.resolve(first.id,true))
+        let thread = try notes(done)
+        guard thread.count == 2,thread[0].done,thread[0].text == "请补卷期",thread[1].parent == first.id,
+              thread[1].range == selected,thread[1].text == "已核对" else {
+            throw WordTransferError.incompatible("批注回复或解决状态没有保留。")
+        }
+        let active = try review(done,.resolve(first.id,false))
+        let single = try review(active,.remove(thread[1].id))
+        guard try notes(single).first?.done == false else { throw WordTransferError.malformed }
+        let clean = try review(single,.remove(first.id))
+        guard try notes(clean).isEmpty,clean.text.string == original else { throw WordTransferError.malformed }
+
+        let probe = KongWriterWordDocument()
+        defer { probe.close() }
+        probe.model.content = done
+        probe.model.tracking = true
+        probe.model.reviewAuthor = "校订"
+        let history = UndoManager()
+        history.groupsByEvent = false
+        probe.undoManager = history
+        let change = WordTextReplacement(range:selected,value:"传教士")
+        let expected = (original as NSString).replacingCharacters(in:selected,with:change.value)
+        history.beginUndoGrouping()
+        _ = try probe.editText(expected,proposed:change)
+        history.endUndoGrouping()
+        guard let revised = probe.model.content,history.canUndo else { throw WordTransferError.malformed }
+        history.undo()
+        guard probe.model.content === done else { throw WordTransferError.incompatible("修订撤销失败。") }
+        history.redo()
+        guard probe.model.content === revised else { throw WordTransferError.incompatible("修订重做失败。") }
+        let parsed = try WordReview(revised)
+        parsed.scan()
+        guard parsed.items.map(\.kind) == ["del","ins"],parsed.items[0].text == "林乐知",parsed.items[1].text == "传教士",
+              parsed.items[1].range == selected else { throw WordTransferError.incompatible("增删修订回读失败。") }
+        let restored = try review(revised,.decide(nil,false))
+        let accepted = try review(revised,.decide(nil,true))
+        let partial = try review(revised,.decide(parsed.items[1].id,false))
+        let remaining = try WordReview(partial)
+        remaining.scan()
+        guard restored.text.string == original,accepted.text.string == expected,
+              try notes(restored).count == 2,try notes(accepted).first?.range == selected,
+              remaining.items.count == 1,remaining.items.first?.kind == "del",
+              WordTextStyle.bold.active(restored.text.attributes(at:selected.location,effectiveRange:nil)),
+              WordTextStyle.bold.active(accepted.text.attributes(at:selected.location,effectiveRange:nil)) else {
+            throw WordTransferError.incompatible("接受或拒绝修订时未保留批注、格式或正文。")
+        }
+        let insertion = WordTextReplacement(range:NSRange(location:NSMaxRange(selected),length:0),value:"𠮷")
+        let continued = (expected as NSString).replacingCharacters(in:insertion.range,with:insertion.value)
+        let next = try WordReview(revised,author:"校订").tracked(insertion,expected:continued)
+        guard try review(next,.decide(nil,false)).text.string == original else { throw WordTransferError.malformed }
+        let host = NSHostingView(rootView:WordReviewPane(model:probe.model,editor:nil,selection:selected,format:{ _,_ in },close:{}))
+        host.frame = NSRect(x:0,y:0,width:280,height:540)
+        host.layoutSubtreeIfNeeded()
+        Swift.print("Word review: comment ranges, reply, resolve, edit, delete, track, accept, reject, undo, rich text and footnotes passed.")
+    }
+
     private func verifyPageSetup(_ file: WordOriginalFile) throws {
         let extra = "\nSecondLeaf\nThirdLeaf"
         let append = WordTextReplacement(range:NSRange(location:file.text.length,length:0),value:extra)
@@ -628,6 +703,7 @@ extension KongWriterWordDocument {
         try verifyEditingTools(file)
         try verifyStructure(file)
         try verifyPageSetup(file)
+        try verifyWordReview(file)
         let source = file.text.string
         let replacement = source.replacingOccurrences(of: "甲", with: "前言")
             .replacingOccurrences(of: "乙", with: "结语")

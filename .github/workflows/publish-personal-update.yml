@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
     paths:
-      - .github/releases/v0.3.21.md
+      - .github/releases/v0.3.22.md
   workflow_dispatch:
     inputs:
       version:
@@ -11,6 +11,7 @@ on:
         required: true
         type: choice
         options:
+          - v0.3.22
           - v0.3.21
           - v0.3.20
           - v0.3.19
@@ -97,12 +98,12 @@ jobs:
     needs: ready
     uses: ./.github/workflows/verify.yml
     with:
-      release_tag: ${{ github.event_name == 'push' && 'v0.3.21' || inputs.version }}
+      release_tag: ${{ github.event_name == 'push' && 'v0.3.22' || inputs.version }}
     permissions:
       contents: read
   release:
     needs: verify
-    runs-on: ${{ (github.event_name == 'push' && 'v0.3.21' || inputs.version) == 'v0.3.10' && 'macos-26' || 'macos-15' }}
+    runs-on: ${{ (github.event_name == 'push' && 'v0.3.22' || inputs.version) == 'v0.3.10' && 'macos-26' || 'macos-15' }}
     permissions:
       contents: write
     steps:
@@ -113,5 +114,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           KONGWRITER_SPARKLE_PRIVATE_KEY: ${{ secrets.KONGWRITER_SPARKLE_PRIVATE_KEY }}
-          VERSION: ${{ github.event_name == 'push' && 'v0.3.21' || inputs.version }}
+          VERSION: ${{ github.event_name == 'push' && 'v0.3.22' || inputs.version }}
         run: bash Tools/publish-personal-update.sh "$VERSION"

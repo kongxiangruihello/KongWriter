@@ -205,6 +205,11 @@ final class KongWriterWordDocument: NSDocument {
         let current = old as NSString
         guard change.value.unicodeScalars.allSatisfy({ ($0.value >= 0x20 && $0.value != 0xfffe && $0.value != 0xffff)
             || [9,10,13].contains($0.value) }) else { throw WordTransferError.malformed }
+        if model.tracking {
+            let revised = try WordReview(content,author:model.author).tracked(change,expected:value)
+            replaceContent(revised,actionName:"文字修订")
+            return change
+        }
         recovery.begin(content.bytes, url: fileURL)
         if change.value.contains("\n") || current.substring(with: change.range).contains("\n") {
             model.content = try content.structuralEdit(change, expected: value)
@@ -222,6 +227,7 @@ final class KongWriterWordDocument: NSDocument {
     }
 
     func replaceMatches(_ result: WordFindResult, index: Int?) throws -> Int {
+        guard !model.tracking else { throw WordTransferError.incompatible("此操作不记录修订，请先停止修订。") }
         guard let original = model.content, original.canEdit,
               model.searchRevision == result.revision else {
             throw WordTransferError.incompatible("文稿已更新，请重新查找。")
@@ -232,6 +238,7 @@ final class KongWriterWordDocument: NSDocument {
     }
 
     func transferText(_ request: WordSelectionTransfer) throws -> NSRange {
+        guard !model.tracking else { throw WordTransferError.incompatible("此操作不记录修订，请先停止修订。") }
         guard let original = model.content, original.canEdit else { throw WordTransferError.malformed }
         let (revised, range) = try request.apply(to: original)
         let name: String
@@ -246,7 +253,8 @@ final class KongWriterWordDocument: NSDocument {
     func apply(_ format: WordFormat, to selection: NSRange) throws {
         guard let original = model.content else { return }
         let revised = try original.applying(format, to: selection)
-        if case .setup = format { replaceContent(revised,actionName:"页面布局") }
+        if case .review = format { replaceContent(revised,actionName:"文稿审阅") }
+        else if case .setup = format { replaceContent(revised,actionName:"页面布局") }
         else if case .figure = format { replaceContent(revised,actionName:"编辑图片") }
         else if case .table = format { replaceContent(revised, actionName: "编辑表格") }
         else { replaceContent(revised, actionName: "Word 格式") }
@@ -263,6 +271,7 @@ final class KongWriterWordDocument: NSDocument {
     }
 
     func editOnPage(_ hit: WordProof.Hit, revision: UUID, value: String) throws {
+        guard !model.tracking else { throw WordTransferError.incompatible("此操作不记录修订，请先停止修订。") }
         guard model.proof?.id == revision, !model.previewNeedsRefresh, let original = model.content,
               original.canEdit else { throw WordTransferError.incompatible("文稿已更新，请重新打开页面上的文字。") }
         if let kind = hit.running {
@@ -343,6 +352,12 @@ private struct WordFootnoteJump: Equatable {
 
 @MainActor
 final class WordDocumentModel: ObservableObject {
+    @Published var tracking = false
+    @Published var reviewAuthor = "KongWriter"
+    var author: String {
+        let name = reviewAuthor.trimmingCharacters(in:.whitespacesAndNewlines)
+        return name.isEmpty ? "KongWriter" : String(name.prefix(80))
+    }
     @Published var location: URL?
     @Published var content: WordOriginalFile?
     @Published var recoveryFailure: String?
@@ -471,6 +486,7 @@ private struct WordDocumentWindow: View {
     let cite: (String, NSRange) throws -> Int?
     let pageEdit: (WordProof.Hit, UUID, String) throws -> Void
     let revise: (Int, String) throws -> Void
+    @State private var reviewing = false
     @State private var findID: UUID?
     @State private var navigationTab = 0
     @State private var showingFootnotes = true
@@ -496,11 +512,16 @@ private struct WordDocumentWindow: View {
             if editing {
                 WordEditorToolbar(editor: editor, text: model.content?.text, selection: selection, save: save, preview: toggleEditor,
                                   citation: requestCitation, paragraph: requestParagraph, format: applyFormat,
-                                  layout: requestLayout, table: requestTable, figureCount: model.content?.figures.count ?? 0, figure: requestFigure, paired: model.paired, togglePair: { model.paired.toggle() })
+                                  review: {
+                                      guard editor?.hasMarkedText() != true else { return }
+                                      findID = nil
+                                      reviewing.toggle()
+                                  }, tracking:model.tracking, layout: requestLayout, table: requestTable, figureCount: model.content?.figures.count ?? 0, figure: requestFigure, paired: model.paired, togglePair: { model.paired.toggle() })
                 if let content = model.content {
                     WordStructureBar(content: content, editor: editor, selection: selection,
                                      navigate: {
                                          guard editor?.hasMarkedText() != true else { return }
+                                         reviewing = false
                                          if findID != nil && navigationTab == 0 { closeFind() }
                                          else { navigationTab = 0; findID = UUID() }
                                      }, apply: applyFormat)
@@ -547,7 +568,9 @@ private struct WordDocumentWindow: View {
                 let searching = editing && findID != nil
                 let paneWidth: CGFloat = searching && !compact ? 275 : 0
                 let paneHeight: CGFloat = searching && compact ? min(230, geometry.size.height * 0.60) : 0
-                let width = available - paneWidth
+                let reviewWidth:CGFloat = reviewing && editing && !compact ? 280 : 0
+                let reviewHeight:CGFloat = reviewing && editing && compact ? min(275,geometry.size.height*0.58) : 0
+                let width = available - paneWidth - reviewWidth
                 let paired = editing && model.paired && width >= 720
                 let side = max(326, min(width - 372, width * fraction - drag))
                 ZStack(alignment: .trailing) {
@@ -575,9 +598,17 @@ private struct WordDocumentWindow: View {
                         }
                     }
                 }
-                .frame(width: width, height: max(0, geometry.size.height - paneHeight))
+                .frame(width: width, height: max(0, geometry.size.height - paneHeight - reviewHeight))
                 .clipped()
                 .padding(.leading, paneWidth).padding(.top, paneHeight)
+                .padding(.trailing,reviewWidth).padding(.bottom,reviewHeight)
+                .overlay(alignment:.bottomTrailing) {
+                    if reviewing && editing {
+                        WordReviewPane(model:model,editor:editor,selection:selection,format:format,close:{ reviewing = false })
+                            .frame(width:compact ? available : reviewWidth,height:compact ? reviewHeight : geometry.size.height)
+                            .clipped()
+                    }
+                }
                 .overlay(alignment: .topLeading) {
                     if let findID, editing {
                         WordFindPane(model: model, editor: editor, focus: findID, compact: compact,
@@ -663,6 +694,7 @@ private struct WordDocumentWindow: View {
     private func openFind() {
         guard editor?.hasMarkedText() != true else { return }
         editor?.hideSelectionBar()
+        reviewing = false
         navigationTab = 2
         findID = UUID()
     }
@@ -695,7 +727,7 @@ private struct WordDocumentWindow: View {
     private func bodyPane(_ content: WordOriginalFile, narrow: Bool) -> some View {
         let hint = paper && !model.paired ? "左侧选行 · 拖动移动 · ⌥ 拖动复制" : narrow ? "加宽窗口即可显示同步预览，或从“更多”打开分页预览。" : "回车新建段落，Shift + 回车段内换行。"
         return VStack(spacing: 0) {
-            WordBodyEditor(content: content, currentContent: { model.content }, editing: editing, paper: paper && !model.paired, editorView: $editor,
+            WordBodyEditor(content: content, tracking:model.tracking, currentContent: { model.content }, editing: editing, paper: paper && !model.paired, editorView: $editor,
                            selection: $selection, find: openFind, pasteFigure: { requestFigure(-2) }, edit: edit, transfer: transfer, followFootnote: showFootnote,
                            format: format, citation: { citationRequest = .insert($0) }) { status = $0 }
             if editing {
@@ -714,6 +746,9 @@ private struct WordDocumentWindow: View {
                     }
                 }
                 HStack {
+                    if model.tracking {
+                        Button("停止修订") { model.tracking = false }.controlSize(.small).foregroundStyle(.red)
+                    }
                     if !model.paired, content.paper != nil {
                         Toggle("纸张", isOn: $paper).toggleStyle(.button).controlSize(.small)
                             .disabled(editor?.hasMarkedText() == true)

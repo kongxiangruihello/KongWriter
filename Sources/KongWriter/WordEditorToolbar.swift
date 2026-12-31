@@ -12,6 +12,12 @@ struct WordEditorToolbar: View {
     let paragraph: () -> Void
     let format: (WordFormat) -> Void
 
+    var review: () -> Void = {}
+    var tracking = false
+    private var reviewButton: some View {
+        Button(tracking ? "修订中" : "审阅",systemImage:"text.bubble",action:review)
+            .foregroundStyle(tracking ? Color.red : Color.primary).disabled(editor == nil)
+    }
     var layout: (WordPageSetup.Action) -> Void = { _ in }
     var table: () -> Void = {}
     private var pages: some View {
@@ -91,7 +97,7 @@ struct WordEditorToolbar: View {
             Button("段落", systemImage: "paragraphsign", action: paragraph)
                 .help("段落设置")
                 .disabled(editor == nil)
-            if !compact { pages; pictures }
+            if !compact { reviewButton; pages; pictures }
             if !compact { Button("表格",systemImage:"tablecells",action:table).disabled(editor == nil) }
             Button("引用", systemImage: "quote.opening", action: citation)
                 .help("插入引用脚注 ⌥⌘F")
@@ -107,6 +113,7 @@ struct WordEditorToolbar: View {
                     Button("撤销") { editor?.undoManager?.undo() }
                     Button("重做") { editor?.undoManager?.redo() }
                     Button("查找", action: find)
+                    reviewButton
                     pages
                     pictures
                     Button("表格",systemImage:"tablecells",action:table)

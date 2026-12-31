@@ -3,6 +3,7 @@ import SwiftUI
 
 struct WordBodyEditor: NSViewRepresentable {
     let content: WordOriginalFile
+    let tracking: Bool
     let currentContent: () -> WordOriginalFile?
     let editing: Bool
     let paper: Bool
@@ -29,7 +30,7 @@ struct WordBodyEditor: NSViewRepresentable {
         view.usesFindBar = true
         view.importsGraphics = false
         view.usesFontPanel = false
-        view.allowsUndo = true
+        view.allowsUndo = !tracking
         view.isVerticallyResizable = true
         view.autoresizingMask = [.width]
         view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
@@ -114,6 +115,10 @@ struct WordBodyEditor: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.editor = self
         guard let view = scroll.documentView as? WordBodyTextView else { return }
+        if view.allowsUndo == tracking {
+            view.breakUndoCoalescing()
+            view.allowsUndo = !tracking
+        }
         view.isEditable = editing
         if !editing { view.stopTrackingSelection(); view.hideSelectionBar() }
         view.configurePaper(paper ? content.paper : nil)
@@ -189,6 +194,11 @@ struct WordBodyEditor: NSViewRepresentable {
                 storage.setAttributedString(next)
             }
             content.applySpacing(to: storage)
+            next.enumerateAttribute(.wordReviewInsertion,in:NSRange(location:0,length:next.length)) { value,range,_ in
+                if value != nil {
+                    storage.addAttributes([.foregroundColor:NSColor.systemBlue,.underlineStyle:NSUnderlineStyle.single.rawValue],range:range)
+                }
+            }
             if let body = view as? WordBodyTextView, let marker = body.afterCitation {
                 body.afterCitation = nil
                 let end = NSMaxRange(marker)
