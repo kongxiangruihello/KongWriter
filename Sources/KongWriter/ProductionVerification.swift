@@ -72,6 +72,62 @@ enum ProductionVerification {
         print("Word columns verified: 5 pages, equal and custom widths, manual and automatic flow, footnote position, page totals, restart and editing.")
     }
 
+    private static func verifyTableTools(_ file: WordOriginalFile) throws {
+        let marker = (file.text.string as NSString).range(of:"KeyTitle")
+        guard marker.location != NSNotFound else { throw WordTransferError.malformed }
+        let draft = try file.tableDraft(at:marker.location,revision:0)
+        guard !draft.inserted, draft.rows.count == 33, draft.header, draft.widths.count == 2,
+              draft.text(draft.selected) == "KeyTitle" else { throw WordTransferError.incompatible("表格定位失败。") }
+        draft.toggleHeader()
+        guard !draft.header else { throw WordTransferError.malformed }
+        draft.toggleHeader()
+        draft.insertRow()
+        draft.insertColumn()
+        draft.write("新增内容", in:draft.selected)
+        draft.remove(row:false)
+        draft.remove(row:true)
+        guard draft.rows.count == 33, draft.widths.count == 2 else { throw WordTransferError.malformed }
+        draft.selectedRow = 1
+        draft.mergeRight()
+        guard draft.span(draft.selected) == 2, draft.text(draft.selected) == "R001\nV001" else {
+            throw WordTransferError.incompatible("合并单元格未保留两段内容。")
+        }
+        draft.split()
+        guard draft.text(draft.cells(1)[1]) == "V001" else { throw WordTransferError.malformed }
+        draft.resizeColumn(0,135)
+        draft.resizeRow(draft.rows[1],42)
+        draft.decorate(fill:"DFEBFA",border:"double",alignment:.center)
+        draft.write("书稿 & 𠮷 <2026>",in:draft.selected)
+        draft.selectedRow = 2
+        draft.mergeRight()
+        let edited = try file.applying(.table(draft),to:marker)
+        let roundtrip = try DocxTransfer.openOriginal(edited.encoded())
+        guard let reopened = roundtrip.original, let preview = roundtrip.preview,
+              let section = preview.sections.first, section.rows.count == 33, section.images.count == 1,
+              reopened.text.string.contains("书稿 & 𠮷 <2026>"), !reopened.text.string.contains("新增内容"),
+              reopened.text.string.contains("R002\nV002"), file.text.string.contains("R001"),
+              let row = section.rows.values.first(where:{ $0.minHeight == 42 }),
+              row.cells.first?.weight == 2700, row.cells.first?.style.edges["top"]?.kind == "double",
+              row.cells.first?.style.fill != nil, section.rows.values.contains(where:{ $0.cells.count == 1 }),
+              let pdf = PDFDocument(data:try PageComposer.pdf(for:preview)) else {
+            throw WordTransferError.incompatible("表格结构、内容、行高或样式回读失败。")
+        }
+        let pages = (0..<pdf.pageCount).compactMap { pdf.page(at:$0)?.string }
+        guard pages.filter({ $0.contains("KeyTitle") }).count >= 2 else { throw WordTransferError.malformed }
+        let location = (file.text.string as NSString).range(of:"AfterTable")
+        let added = try file.tableDraft(at:location.location,revision:0)
+        guard added.inserted else { throw WordTransferError.malformed }
+        added.write("新表格",in:added.selected)
+        let created = try file.applying(.table(added),to:location)
+        guard created.text.string.contains("新表格"), !file.text.string.contains("新表格") else {
+            throw WordTransferError.incompatible("新建表格失败。")
+        }
+        let host = NSHostingView(rootView:WordTableSheet(draft:added,apply:{}))
+        host.frame = NSRect(x:0,y:0,width:740,height:520)
+        host.layoutSubtreeIfNeeded()
+        print("Word table tools: insert, edit, resize, merge, split, row and column changes, formatting and repeated headers passed.")
+    }
+
     static func verifyWordFlow(at url: URL) throws {
         let bytes = try Data(contentsOf: url)
         let imported = try DocxTransfer.openOriginal(bytes)
@@ -113,6 +169,7 @@ enum ProductionVerification {
                 }
             }
         }
+        try verifyTableTools(original)
         let unchanged = try original.encoded()
         let edited = original.text.string.replacingOccurrences(of: "AfterTable", with: "CheckedTable")
         guard unchanged == bytes, try original.updateText(edited),

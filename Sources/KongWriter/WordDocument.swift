@@ -246,7 +246,8 @@ final class KongWriterWordDocument: NSDocument {
     func apply(_ format: WordFormat, to selection: NSRange) throws {
         guard let original = model.content else { return }
         let revised = try original.applying(format, to: selection)
-        replaceContent(revised, actionName: "Word 格式")
+        if case .table = format { replaceContent(revised, actionName: "编辑表格") }
+        else { replaceContent(revised, actionName: "Word 格式") }
     }
 
     @discardableResult
@@ -473,6 +474,7 @@ private struct WordDocumentWindow: View {
     @State private var showingFootnotes = true
     @State private var footnoteJump: WordFootnoteJump?
     @State private var citationRequest: CitationRequest?
+    @State private var tableDraft: WordTableDraft?
     @State private var paragraphRequest: ParagraphRequest?
     @State private var editor: WordBodyTextView?
     @State private var selection = NSRange(location: 0, length: 0)
@@ -490,7 +492,7 @@ private struct WordDocumentWindow: View {
             if editing {
                 WordEditorToolbar(editor: editor, text: model.content?.text, selection: selection, save: save, preview: toggleEditor,
                                   citation: requestCitation, paragraph: requestParagraph, format: applyFormat,
-                                  paired: model.paired, togglePair: { model.paired.toggle() })
+                                  table: requestTable, paired: model.paired, togglePair: { model.paired.toggle() })
                 if let content = model.content {
                     WordStructureBar(content: content, editor: editor, selection: selection,
                                      navigate: {
@@ -605,6 +607,14 @@ private struct WordDocumentWindow: View {
             }
         }
         .dropDestination(for: URL.self) { urls, _ in KongWriterWordDocument.openDropped(urls) }
+        .sheet(item: $tableDraft) { draft in
+            WordTableSheet(draft:draft) {
+                guard draft.revision == model.searchRevision else {
+                    throw WordTransferError.incompatible("文稿已改变，请重新打开表格。")
+                }
+                try format(.table(draft), selection)
+            }
+        }
         .sheet(item: $paragraphRequest) { request in
             WordParagraphDialog(initial: request.initial, canSetDefault: model.content?.canSetParagraphDefaults == true,
                                 sample: request.sample, em: request.em) { change in
@@ -742,6 +752,16 @@ private struct WordDocumentWindow: View {
         let initial: WordParagraphSettings
         let sample: String
         let em: Double
+    }
+
+    private func requestTable() {
+        guard let editor, !editor.hasMarkedText(), let content = model.content else { return }
+        editor.hideSelectionBar()
+        editor.brush.cancel()
+        do {
+            tableDraft = try content.tableDraft(at:editor.selectedRange().location, revision:model.searchRevision)
+            status = ""
+        } catch { status = error.localizedDescription; NSSound.beep() }
     }
 
     private func requestParagraph() {

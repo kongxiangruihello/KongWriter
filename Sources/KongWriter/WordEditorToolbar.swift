@@ -12,6 +12,7 @@ struct WordEditorToolbar: View {
     let paragraph: () -> Void
     let format: (WordFormat) -> Void
 
+    var table: () -> Void = {}
     var paired = false
     var togglePair: () -> Void = {}
 
@@ -62,6 +63,7 @@ struct WordEditorToolbar: View {
             Button("段落", systemImage: "paragraphsign", action: paragraph)
                 .help("段落设置")
                 .disabled(editor == nil)
+            if !compact { Button("表格",systemImage:"tablecells",action:table).disabled(editor == nil) }
             Button("引用", systemImage: "quote.opening", action: citation)
                 .help("插入引用脚注 ⌥⌘F")
                 .disabled(editor == nil)
@@ -76,6 +78,7 @@ struct WordEditorToolbar: View {
                     Button("撤销") { editor?.undoManager?.undo() }
                     Button("重做") { editor?.undoManager?.redo() }
                     Button("查找", action: find)
+                    Button("表格",systemImage:"tablecells",action:table)
                     pasteActions
                     Button(paired ? "关闭同步预览" : "同步预览", action: togglePair)
                     Button("分页预览", action: preview)

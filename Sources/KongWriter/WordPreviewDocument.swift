@@ -309,10 +309,18 @@ struct WordPreviewDocument {
             formatter.append("\n", style: formatter.run(nil, in: format), to: target)
         }
 
+        let blocks = DocxTransfer.elements(body)
+        let blockIndices = Dictionary(uniqueKeysWithValues: blocks.enumerated().map { (ObjectIdentifier($0.element), $0.offset) })
         for paragraph in paragraphs where Self.isVisible(paragraph, in: body) {
             let start = source.length
             let inContents = (paragraph.parent?.parent as? XMLElement).map { WordStructure.tagged($0, WordStructure.tocTag) } ?? false
             appendParagraph(paragraph, to: source, editable: recordEdits && !inContents)
+            if recordEdits {
+                let owner = paragraph.parent === body ? paragraph : paragraph.parent?.parent?.parent as? XMLElement
+                if let owner, let ordinal = blockIndices[ObjectIdentifier(owner)] {
+                    source.addAttribute(.wordBodyBlock, value: ordinal, range: NSRange(location:start,length:source.length - start))
+                }
+            }
             if let row = table.collect(paragraph, range: NSRange(location: start, length: source.length - start)) {
                 rows[row.range.location] = row
             }

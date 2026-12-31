@@ -299,7 +299,23 @@ final class WordOriginalFile {
         return WordSnapshot(original: bytes, replacements: try editedParts())
     }
 
+    func tableDraft(at position: Int, revision: UInt64) throws -> WordTableDraft {
+        let parts = try editedParts()
+        let data = parts[entry] ?? document.xmlData
+        let xml = try XMLDocument(data:data,options:[.nodeLoadExternalEntitiesNever])
+        let block = storage.length == 0 ? 0 : storage.attribute(.wordBodyBlock, at:min(max(0,position),storage.length - 1),
+                                                              effectiveRange:nil) as? Int
+        return try WordTableDraft(xml:xml,block:block,revision:revision)
+    }
+
     func applying(_ format: WordFormat, to selection: NSRange) throws -> WordOriginalFile {
+        if case .table(let draft) = format {
+            var parts = try editedParts()
+            parts[entry] = draft.xml.xmlData
+            let result = try revised(parts)
+            guard result.footnoteIDs == footnoteIDs, result.footnotes == footnotes else { throw Self.restrictedEdit }
+            return result
+        }
         if case .structure(let action) = format {
             var parts = try editedParts()
             let xml: XMLDocument
