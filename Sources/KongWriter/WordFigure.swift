@@ -74,7 +74,7 @@ final class WordFigure: ObservableObject, Identifiable {
     func png(cropped: Bool) throws -> Data {
         let bitmap = cropped ? crop.apply(image) : image
         guard let bytes = NSBitmapImageRep(cgImage:bitmap).representation(using:.png,properties:[:]) else {
-            throw WordTransferError.malformed
+            throw WordTransferError.incompatible("无法编码 PNG。")
         }
         return bytes
     }
@@ -98,11 +98,11 @@ final class WordFigure: ObservableObject, Identifiable {
     static func load(file: WordOriginalFile, block: Int, index: Int, revision: UInt64, area: CGFloat) throws -> WordFigure {
         let archive = try Archive(data:file.encoded(),accessMode:.read)
         let (dir,path) = paths(file.entry)
-        guard let main = archive[file.entry], let relationships = archive[path] else { throw WordTransferError.malformed }
+        guard let main = archive[file.entry], let relationships = archive[path] else { throw WordTransferError.incompatible("找不到正文或图片关系文件。") }
         let xml = try WordPackage.readXML(archive,entry:main)
         let body = DocxTransfer.wordChildren(xml.rootElement(),named:"body").first
         let blocks = DocxTransfer.elements(body)
-        guard blocks.indices.contains(block) else { throw WordTransferError.malformed }
+        guard blocks.indices.contains(block) else { throw WordTransferError.incompatible("原图所在段落已改变。") }
         let list = drawings(blocks[block])
         guard list.indices.contains(index),
               let blip = try list[index].nodes(forXPath:".//*[local-name()='blip']").first as? XMLElement,
@@ -116,15 +116,15 @@ final class WordFigure: ObservableObject, Identifiable {
               let target = link.attribute(forName:"Target")?.stringValue, !target.contains(":"),
               !target.contains("\\"), !target.split(separator:"/").contains(".."),
               let part = archive[target.hasPrefix("/") ? String(target.dropFirst()) : dir+target],
-              part.type == .file, part.uncompressedSize <= 16*1024*1024 else { throw WordTransferError.malformed }
+              part.type == .file, part.uncompressedSize <= 16*1024*1024 else { throw WordTransferError.incompatible("找不到内嵌图片资源，或文件过大。") }
         var data = Data()
         let crc = try archive.extract(part) { chunk in
             guard chunk.count <= 16*1024*1024-data.count else { throw WordTransferError.tooLarge }
             data.append(chunk)
         }
-        guard crc == part.checksum else { throw WordTransferError.malformed }
+        guard crc == part.checksum else { throw WordTransferError.incompatible("原始图片校验失败。") }
         let draft = try WordFigure(data:data,revision:revision,block:block,area:area,existing:index)
-        guard let picture = WordPicture(list[index],load:{ _ in draft.image }) else { throw WordTransferError.malformed }
+        guard let picture = WordPicture(list[index],load:{ _ in draft.image }) else { throw WordTransferError.incompatible("无法解析图片布局。") }
         draft.crop = WordCrop(try list[index].nodes(forXPath:".//*[local-name()='srcRect']").first as? XMLElement)
         draft.mode = picture.inline ? "inline" : picture.wrap ? "square" : "above"
         draft.width = min(draft.maxWidth,picture.size.width)
@@ -140,9 +140,9 @@ final class WordFigure: ObservableObject, Identifiable {
         let links = try archive[path].map { try WordPackage.readXML(archive,entry:$0) }
             ?? XMLDocument(xmlString:"<Relationships xmlns=\"\(WordPackage.relationshipsNamespace)\"/>",options:[])
         guard let root = links.rootElement(), root.uri == WordPackage.relationshipsNamespace,
-              let types = archive["[Content_Types].xml"] else { throw WordTransferError.malformed }
+              let types = archive["[Content_Types].xml"] else { throw WordTransferError.incompatible("缺少文档关系或内容类型。") }
         let content = try WordPackage.readXML(archive,entry:types)
-        guard let typesRoot = content.rootElement(), typesRoot.uri == WordPackage.contentTypesNamespace else { throw WordTransferError.malformed }
+        guard let typesRoot = content.rootElement(), typesRoot.uri == WordPackage.contentTypesNamespace else { throw WordTransferError.incompatible("文档内容类型异常。") }
         let rid = "rIdKW"+id.uuidString
         let target = "media/KW-\(id.uuidString).png"
         let data = try png(cropped:false)
@@ -158,9 +158,9 @@ final class WordFigure: ObservableObject, Identifiable {
 
     func build(_ file: WordOriginalFile) throws -> WordOriginalFile {
         let archive = try Archive(data:file.encoded(),accessMode:.read)
-        guard let main = archive[file.entry] else { throw WordTransferError.malformed }
+        guard let main = archive[file.entry] else { throw WordTransferError.incompatible("未找到文档主体。") }
         let xml = try WordPackage.readXML(archive,entry:main)
-        guard let body = DocxTransfer.wordChildren(xml.rootElement(),named:"body").first else { throw WordTransferError.malformed }
+        guard let body = DocxTransfer.wordChildren(xml.rootElement(),named:"body").first else { throw WordTransferError.incompatible("未找到正文。") }
         let blocks = DocxTransfer.elements(body)
         guard blocks.indices.contains(block), blocks[block].localName == "p", actualWidth >= 1, height >= 1 else {
             throw WordTransferError.incompatible("请在普通正文段落插图，并检查图片比例。")
@@ -171,7 +171,7 @@ final class WordFigure: ObservableObject, Identifiable {
         let rid: String
         if let existing {
             let list = Self.drawings(paragraph)
-            guard list.indices.contains(existing) else { throw WordTransferError.malformed }
+            guard list.indices.contains(existing) else { throw WordTransferError.incompatible("未找到要编辑的图片。") }
             previous = list[existing]
             rid = "existing"
         } else {
@@ -204,10 +204,10 @@ final class WordFigure: ObservableObject, Identifiable {
         <pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="\(cx)" cy="\(cy)"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>
         </pic:pic></a:graphicData></a:graphic></wp:\(tag)></w:drawing>
         """)
-        guard let box = DocxTransfer.elements(drawing).first else { throw WordTransferError.malformed }
+        guard let box = DocxTransfer.elements(drawing).first else { throw WordTransferError.incompatible("图片布局节点缺失。") }
         if let previous {
             guard let run = previous.parent as? XMLElement, let old = DocxTransfer.elements(previous).first,
-                  try old.nodes(forXPath:".//*[local-name()='pic']").count == 1 else { throw WordTransferError.malformed }
+                  try old.nodes(forXPath:".//*[local-name()='pic']").count == 1 else { throw WordTransferError.incompatible("仅支持独立的正文图片。") }
             for key in ["docPr","cNvGraphicFramePr","graphic"] {
                 guard let original = DocxTransfer.elements(old).first(where:{$0.localName == key}),
                       let placeholder = DocxTransfer.elements(box).first(where:{$0.localName == key}) else { continue }
@@ -252,7 +252,7 @@ final class WordFigure: ObservableObject, Identifiable {
         }
         parts[file.entry] = xml.xmlData
         let data = try WordPackage.rewrite(archive,replacing:parts)
-        guard let result = try DocxTransfer.openOriginal(data).original, result.footnotes == file.footnotes else { throw WordTransferError.malformed }
+        guard let result = try DocxTransfer.openOriginal(data).original, result.footnotes == file.footnotes else { throw WordTransferError.incompatible("图片回读或脚注校验失败。") }
         return result
     }
 
