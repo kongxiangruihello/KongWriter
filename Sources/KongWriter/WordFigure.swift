@@ -205,9 +205,23 @@ final class WordFigure: ObservableObject, Identifiable {
         </pic:pic></a:graphicData></a:graphic></wp:\(tag)></w:drawing>
         """)
         guard let box = DocxTransfer.elements(drawing).first else { throw WordTransferError.incompatible("图片布局节点缺失。") }
+        func child(_ parent: XMLElement?, _ key: String) -> XMLElement? {
+            DocxTransfer.elements(parent).first { $0.localName == key }
+        }
+        func picture(_ layout: XMLElement) throws -> XMLElement {
+            guard let graphic = child(layout,"graphic"), let data = child(graphic,"graphicData"),
+                  let image = child(data,"pic"), image.uri == Self.pic,
+                  DocxTransfer.elements(data).count == 1 else {
+                throw WordTransferError.incompatible("仅支持独立的正文图片，原图形已保留。")
+            }
+            return image
+        }
         if let previous {
-            guard let run = previous.parent as? XMLElement, let old = DocxTransfer.elements(previous).first,
-                  try old.nodes(forXPath:".//*[local-name()='pic']").count == 1 else { throw WordTransferError.incompatible("仅支持独立的正文图片。") }
+            guard let run = previous.parent as? XMLElement,
+                  let old = child(previous,"inline") ?? child(previous,"anchor") else {
+                throw WordTransferError.incompatible("原图缺少定位信息。")
+            }
+            _ = try picture(old)
             for key in ["docPr","cNvGraphicFramePr","graphic"] {
                 guard let original = DocxTransfer.elements(old).first(where:{$0.localName == key}),
                       let placeholder = DocxTransfer.elements(box).first(where:{$0.localName == key}) else { continue }
@@ -224,15 +238,15 @@ final class WordFigure: ObservableObject, Identifiable {
             run.addChild(drawing)
             paragraph.addChild(run)
         }
-        guard let fill = try box.nodes(forXPath:".//*[local-name()='blipFill']").first as? XMLElement,
-              let blip = DocxTransfer.elements(fill).first(where:{$0.localName == "blip"}),
-              blip.attribute(forLocalName:"embed",uri:Self.rel)?.stringValue != "existing" else {
+        let imageNode = try picture(box)
+        guard let fill = child(imageNode,"blipFill"), let blip = child(fill,"blip"),
+              let relation = blip.attribute(forLocalName:"embed",uri:Self.rel)?.stringValue, relation != "existing" else {
             throw WordTransferError.incompatible("该图形无法保留原始图片。")
         }
         for old in DocxTransfer.elements(fill) where old.localName == "srcRect" { old.detach() }
         let rect = try XMLElement(xmlString:"<a:srcRect xmlns:a=\"\(Self.a)\" l=\"\(Int(crop.left*1000))\" t=\"\(Int(crop.top*1000))\" r=\"\(Int(crop.right*1000))\" b=\"\(Int(crop.bottom*1000))\"/>")
         fill.insertChild(rect,at:blip.index+1)
-        if let ext = try box.nodes(forXPath:".//*[local-name()='xfrm']/*[local-name()='ext']").first as? XMLElement {
+        if let ext = child(child(child(imageNode,"spPr"),"xfrm"),"ext") {
             ext.attribute(forName:"cx")?.stringValue = String(cx)
             ext.attribute(forName:"cy")?.stringValue = String(cy)
         }
