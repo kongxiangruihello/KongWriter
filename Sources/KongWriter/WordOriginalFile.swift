@@ -77,7 +77,7 @@ final class WordOriginalFile {
     let entry: String
     private let stylesEntry: String?
     private let footnotesEntry: String?
-    private let footnoteIDs: [Int: Int]
+    let footnoteIDs: [Int: Int]
     private var spans: [WordEditableSpan]
     private let storage = NSMutableAttributedString(string: "")
     let footnotes: [Int: String]
@@ -329,6 +329,7 @@ final class WordOriginalFile {
     }
 
     func applying(_ format: WordFormat, to selection: NSRange) throws -> WordOriginalFile {
+        if case .notes(let command) = format { return try command.apply(self, selection) }
         if case .review(let action,let author) = format {
             let review = try WordReview(self,author:author)
             if case .decide(let id,let accept) = action { return try review.decide(id,accept:accept) }
@@ -550,14 +551,14 @@ final class WordOriginalFile {
         .incompatible("选区含受保护的域、脚注或复杂结构，请分段编辑。")
     }
 
-    private static func insertCitation(_ id: Int, in element: XMLElement, value: String, offset: Int) throws {
-        let reference = try WordCitation.reference(id)
+    static func insertCitation(_ id: Int, in element: XMLElement, value: String, offset: Int, field:XMLElement? = nil) throws {
+        let reference = try field ?? WordCitation.reference(id)
         if element.localName == "p" {
             let text = XMLElement(name: "w:t", uri: DocxTransfer.wordNamespace)
             let run = XMLElement(name: "w:r", uri: DocxTransfer.wordNamespace)
             run.addChild(text)
             element.addChild(run)
-            try insertCitation(id, in: text, value: value, offset: offset)
+            try insertCitation(id, in: text, value: value, offset: offset, field:field)
             return
         }
         guard element.localName == "t", let run = element.parent as? XMLElement,

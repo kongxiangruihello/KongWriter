@@ -179,7 +179,7 @@ extension WordPreviewDocument.Section {
         text.enumerateAttribute(.wordPreviewFootnote, in: full) { value, range, _ in
             guard let id = value as? Int else { return }
             let rule = layoutRules[ruleIndex(range.location)].notes
-            rulesByID[id] = rule
+            if rulesByID[id] == nil { rulesByID[id] = rule }
             guard rule.custom else { return }
             let attrs = text.attributes(at: range.location, effectiveRange: nil)
             let font = attrs[.font] as? NSFont ?? .systemFont(ofSize: 8)

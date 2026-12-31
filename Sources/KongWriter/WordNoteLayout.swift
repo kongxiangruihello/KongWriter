@@ -68,6 +68,10 @@ struct WordNoteLayout {
         let delta = restart == "eachPage" ? ordinal : restart == "eachSect" ? id - firstID : id - 1
         let number = max(1, start + delta)
         switch format {
+        case "lowerLetter", "upperLetter":
+            let base = format == "lowerLetter" ? 97 : 65
+            let letter = UnicodeScalar(base + (number - 1) % 26)!
+            return number > 416 ? String(number) : String(repeating: String(letter), count: (number - 1) / 26 + 1)
         case "lowerRoman": return WriterPageLayout.Numbering.roman.label(number)
         case "upperRoman": return WriterPageLayout.Numbering.roman.label(number).uppercased()
         case "decimalEnclosedCircle", "decimalEnclosedCircleChinese":

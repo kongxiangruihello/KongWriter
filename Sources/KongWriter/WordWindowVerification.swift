@@ -532,6 +532,47 @@ extension KongWriterWordDocument {
         Swift.print("Word find passed: 4000 matches, whole word, case, regex groups, stale results, protected rollback, notes, undo and redo.")
     }
 
+    private func verifyWordNotes(_ file: WordOriginalFile) throws {
+        let cursor = NSRange(location:6,length:0)
+        var settings = WordNoteCommand()
+        settings.edits = [1:"《万国公报》，卷二"]
+        settings.numbering = "decimalEnclosedCircle"
+        settings.start = 2
+        settings.restart = "eachPage"
+        settings.spacing = 300
+        settings.size = 21
+        settings.font = "Songti SC"
+        settings.separator = "double"
+        let styled = try file.applying(.notes(settings),to:cursor)
+        let proof = try PageComposer.proof(for:DocxTransfer.previewOnly(styled.snapshot()))
+        guard proof.labels[1] == "②", styled.footnotes[1] == settings.edits[1] else {
+            throw WordTransferError.incompatible("脚注格式或编号回读异常。")
+        }
+        var link = WordNoteCommand()
+        link.reference = 1
+        let linked = try styled.applying(.notes(link),to:cursor)
+        let mapped = try PageComposer.proof(for:DocxTransfer.previewOnly(linked.snapshot()))
+        guard linked.footnoteNumber(at:6) == 1, mapped.labels == proof.labels,
+              linked.footnotes.count == 1 else { throw WordTransferError.incompatible("交叉引用异常。") }
+        var convert = WordNoteCommand()
+        convert.conversion = "endnote"
+        let end = try linked.applying(.notes(convert),to:cursor)
+        guard end.footnotes.isEmpty, end.text.string.contains("《万国公报》，卷二") else {
+            throw WordTransferError.incompatible("尾注转换异常。")
+        }
+        convert.conversion = "footnote"
+        let back = try end.applying(.notes(convert),to:cursor)
+        guard back.footnotes == linked.footnotes, back.text.string == linked.text.string, back.footnoteNumber(at:6) == 1 else {
+            throw WordTransferError.incompatible("脚注往返转换异常。")
+        }
+        let long = try file.editingFootnote(1,source:String(repeating:"《万国公报》版本考证。",count:550))
+        let pages = try PageComposer.proof(for:DocxTransfer.previewOnly(long.snapshot()))
+        guard pages.pages.filter({ $0.contains(where:{ $0.note == 1 }) }).count >= 2 else {
+            throw WordTransferError.incompatible("长脚注续排异常。")
+        }
+        Swift.print("Word notes: numbering, formatting, NOTEREF, conversion and continuation passed.")
+    }
+
     private func verifyWordReview(_ file: WordOriginalFile) throws {
         let selected = (file.text.string as NSString).range(of:"林乐知")
         let original = file.text.string
@@ -704,6 +745,7 @@ extension KongWriterWordDocument {
         try verifyStructure(file)
         try verifyPageSetup(file)
         try verifyWordReview(file)
+        try verifyWordNotes(file)
         let source = file.text.string
         let replacement = source.replacingOccurrences(of: "甲", with: "前言")
             .replacingOccurrences(of: "乙", with: "结语")

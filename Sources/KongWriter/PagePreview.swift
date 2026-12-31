@@ -210,6 +210,7 @@ enum PageComposer {
         var parts: [Part] = []
         var total = 0
         var firstPage = 1
+        var earlierNotes: [Int:String] = [:]
         for section in preview.sections {
             let parity = ["oddPage": 1, "evenPage": 0][section.start]
             let padding = total > 0 && parity.map { (total + 1) % 2 != $0 } == true
@@ -217,7 +218,8 @@ enum PageComposer {
             firstPage = section.firstPage ?? firstPage
             index?.begin(section, padding: padding)
             let rendered = try render(section.text, notes: [], margin: 0, firstPage: firstPage,
-                                      wordSection: section, wordNotes: preview.notes, index: index, physicalStart: total+1)
+                                      wordSection: section, wordNotes: preview.notes, index: index, physicalStart: total+1, earlierNotes:earlierNotes)
+            earlierNotes.merge(rendered.labels) { first,_ in first }
             guard let provider = CGDataProvider(data: rendered.data as CFData),
                   let part = CGPDFDocument(provider), part.numberOfPages > 0,
                   part.numberOfPages == rendered.starts.count else {
@@ -288,12 +290,13 @@ enum PageComposer {
         let data: Data
         let starts: [Int]
         let links: [ContentsLink]
+        let labels: [Int:String]
     }
 
     private static func render(_ manuscript: NSAttributedString, notes: [WriterNote], margin: CGFloat,
                                firstPage: Int, pageLayout: WriterPageLayout = .init(),
                                contentsOffsets: [Int: Int] = [:], wordSection: WordPreviewDocument.Section? = nil,
-                               wordNotes: [Int: NSAttributedString] = [:], index: WordProofBuilder? = nil, physicalStart: Int = 1) throws -> Rendered {
+                               wordNotes: [Int: NSAttributedString] = [:], index: WordProofBuilder? = nil, physicalStart: Int = 1, earlierNotes:[Int:String] = [:]) throws -> Rendered {
         let text = NSMutableAttributedString(attributedString: manuscript)
         let full = NSRange(location: 0, length: text.length)
         manuscript.enumerateAttribute(.foregroundColor, in: full) { value, range, _ in
@@ -314,7 +317,7 @@ enum PageComposer {
         let framesetter = CTFramesetterCreateWithAttributedString(text)
         let marker = try NSRegularExpression(pattern: "〔注([0-9]+)〕")
         let noteByNumber = Dictionary(uniqueKeysWithValues: notes.map { ($0.number, $0.text) })
-        var included = Set<Int>()
+        var included = Set(earlierNotes.keys)
         let pending = NSMutableAttributedString(string: "")
         var cursor = 0
         var pageNumber = firstPage
@@ -438,7 +441,7 @@ enum PageComposer {
             }
             if isContinuation || !noteIDs.isEmpty {
                 if let rules {
-                    let cap = cursor >= text.length ? textArea.height : textArea.height * 0.52
+                    let cap = cursor >= text.length ? textArea.height : textArea.height * (isContinuation ? 0.70 : 0.52)
                     func required(_ ids: [Int]) -> CGFloat {
                         if ids.isEmpty && !isContinuation { return 0 }
                         let candidate = NSMutableAttributedString(attributedString: pending)
@@ -531,7 +534,8 @@ enum PageComposer {
                 if wordSection == nil, let frame = body.frames.first {
                     CTFrameDraw(frame, context)
                 } else {
-                    body.draw(in: context, labels: displayed, index: index)
+                    let pageLabels = earlierNotes.isEmpty ? displayed : earlierNotes.merging(displayed) { first,_ in first }
+                    body.draw(in: context, labels: pageLabels, index: index)
                     for frame in body.paragraphFrames {
                         index?.record(frame)
                         drawWordBorders(in: frame, text: text, context: context)
@@ -599,7 +603,7 @@ enum PageComposer {
         } while cursor < text.length || pending.length > 0
         index?.remember(displayed)
         context.closePDF()
-        return Rendered(data: data as Data, starts: starts, links: links)
+        return Rendered(data: data as Data, starts: starts, links: links, labels:displayed)
     }
 
     private static func drawWordBorders(in frame: CTFrame, text: NSAttributedString, context: CGContext) {

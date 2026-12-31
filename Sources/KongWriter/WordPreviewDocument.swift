@@ -121,6 +121,7 @@ struct WordPreviewDocument {
         var firstNoteID = 1
         var footnoteNumbers: [Int: Int] = [:]
         var endnoteNumbers: [Int: Int] = [:]
+        var targets: [String:(Int,Bool)] = [:]
         var running: [String: Running] = [:]
         var images: [Int: [WordPicture]] = [:]
         var rows: [Int: WordTableRow] = [:]
@@ -245,6 +246,14 @@ struct WordPreviewDocument {
                 for child in DocxTransfer.elements(run) where child.uri == DocxTransfer.wordNamespace {
                     switch child.localName {
                     case "t":
+                        if let field = run.parent as? XMLElement, field.localName == "fldSimple",
+                           let instruction = DocxTransfer.attribute("instr",of:field) {
+                            let parts = instruction.split(whereSeparator:{ $0.isWhitespace })
+                            if parts.count >= 2, parts[0] == "NOTEREF", let (ordinal,foot) = targets[String(parts[1])] {
+                                formatter.append(String(ordinal),style:style,to:target,footnote:foot ? ordinal : nil,superscript:true)
+                                continue
+                            }
+                        }
                         let value = child.stringValue ?? ""
                         if editable, fieldDepth == 0, run.parent === paragraph, !value.isEmpty,
                            let span = WordEditableSpan(node: child, offset: sectionOffset + target.length - inlineCount, text: value) {
@@ -302,6 +311,18 @@ struct WordPreviewDocument {
                             let number = endnoteNumbers[id] ?? (endnoteNumbers.count + 1)
                             endnoteNumbers[id] = number
                             formatter.append(String(number), style: style, to: target, superscript: true)
+                        }
+                        let foot = child.localName == "footnoteReference"
+                        if let ordinal = foot ? footnoteNumbers[id] : endnoteNumbers[id] {
+                            var previous = run.previousSibling
+                            while let node = previous {
+                                previous = node.previousSibling
+                                if node.kind == .text { continue }
+                                guard let mark = node as? XMLElement, mark.localName == "bookmarkStart" else { break }
+                                if let name = DocxTransfer.attribute("name",of:mark), name.hasPrefix("KWNote") {
+                                    targets[name] = (ordinal,foot)
+                                }
+                            }
                         }
                     default: break
                     }

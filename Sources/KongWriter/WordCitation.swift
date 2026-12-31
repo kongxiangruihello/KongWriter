@@ -4,7 +4,6 @@ import ZIPFoundation
 @MainActor
 enum WordCitation {
     private static let namespace = DocxTransfer.wordNamespace
-    private static let relationshipType = DocxTransfer.officeRelationships + "/footnotes"
 
     struct Insertion {
         let id: Int
@@ -23,8 +22,8 @@ enum WordCitation {
             .replacingOccurrences(of: "\u{2028}", with: "\n").components(separatedBy: "\n")
     }
 
-    static func add(_ source: String, in archive: Archive, documentPath: String, main: XMLElement) throws -> Insertion {
-        let lines = try Self.lines(source)
+    static func notePart(_ kind:String, archive:Archive, documentPath:String) throws -> (String,XMLDocument,[String:Data]) {
+        let linkType = DocxTransfer.officeRelationships + "/" + kind + "s"
         let components = documentPath.split(separator: "/")
         guard let filename = components.last else { throw WordTransferError.malformed }
         let directory = components.dropLast().map { String($0) + "/" }.joined()
@@ -35,7 +34,7 @@ enum WordCitation {
               relationshipsRoot.uri == WordPackage.relationshipsNamespace else { throw WordTransferError.malformed }
 
         let links = DocxTransfer.elements(relationshipsRoot)
-        let footnoteLinks = links.filter { $0.attribute(forName: "Type")?.stringValue == relationshipType }
+        let footnoteLinks = links.filter { $0.attribute(forName: "Type")?.stringValue == linkType }
         guard footnoteLinks.count <= 1 else { throw WordTransferError.malformed }
         let path: String
         let footnotes: XMLDocument
@@ -53,15 +52,15 @@ enum WordCitation {
             let usedIDs = Set(links.compactMap { $0.attribute(forName: "Id")?.stringValue })
             let id = (1...links.count + 1).map { "rId\($0)" }.first { !usedIDs.contains($0) }
             guard let id else { throw WordTransferError.malformed }
-            var target = "footnotes.xml"
+            var target = "\(kind)s.xml"
             var suffix = 1
             while archive[directory + target] != nil {
-                target = "footnotes\(suffix).xml"
+                target = "\(kind)s\(suffix).xml"
                 suffix += 1
             }
             path = directory + target
             let reference = """
-            <Relationship xmlns="\(WordPackage.relationshipsNamespace)" Id="\(id)" Type="\(relationshipType)" Target="\(target)"/>
+            <Relationship xmlns="\(WordPackage.relationshipsNamespace)" Id="\(id)" Type="\(linkType)" Target="\(target)"/>
             """
             relationshipsRoot.addChild(try XMLElement(xmlString: reference))
             parts[relationshipsPath] = relationships.xmlData
@@ -70,7 +69,7 @@ enum WordCitation {
             let types = try WordPackage.readXML(archive, entry: contentTypes)
             guard let typesRoot = types.rootElement(), typesRoot.localName == "Types",
                   typesRoot.uri == WordPackage.contentTypesNamespace else { throw WordTransferError.malformed }
-            let type = "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"
+            let type = "application/vnd.openxmlformats-officedocument.wordprocessingml.\(kind)s+xml"
             let partName = DocxTransfer.escaped(path).replacingOccurrences(of: "\"", with: "&quot;")
             let override = """
             <Override xmlns="\(WordPackage.contentTypesNamespace)" PartName="/\(partName)" ContentType="\(type)"/>
@@ -79,16 +78,23 @@ enum WordCitation {
             parts["[Content_Types].xml"] = types.xmlData
 
             footnotes = try XMLDocument(xmlString: """
-            <w:footnotes xmlns:w="\(namespace)">
-                <w:footnote w:id="-1" w:type="separator"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>
-                <w:footnote w:id="0" w:type="continuationSeparator"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>
-            </w:footnotes>
+            <w:\(kind)s xmlns:w="\(namespace)">
+                <w:\(kind) w:id="-1" w:type="separator"><w:p><w:r><w:separator/></w:r></w:p></w:\(kind)>
+                <w:\(kind) w:id="0" w:type="continuationSeparator"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:\(kind)>
+            </w:\(kind)s>
             """, options: [])
         }
 
-        guard let root = footnotes.rootElement(), root.localName == "footnotes", root.uri == namespace else {
+        guard let root = footnotes.rootElement(), root.localName == kind + "s", root.uri == namespace else {
             throw WordTransferError.malformed
         }
+        return (path,footnotes,parts)
+    }
+
+    static func add(_ source: String, in archive: Archive, documentPath: String, main: XMLElement) throws -> Insertion {
+        let lines = try Self.lines(source)
+        var (path,footnotes,parts) = try notePart("footnote", archive:archive, documentPath:documentPath)
+        guard let root = footnotes.rootElement() else { throw WordTransferError.malformed }
         let references = try main.nodes(forXPath: ".//*[local-name()='footnoteReference']").compactMap { $0 as? XMLElement }
         let nodes = DocxTransfer.wordChildren(root, named: "footnote") + references
         let used = Set(nodes.compactMap { DocxTransfer.attribute("id", of: $0).flatMap(Int.init) })

@@ -253,7 +253,8 @@ final class KongWriterWordDocument: NSDocument {
     func apply(_ format: WordFormat, to selection: NSRange) throws {
         guard let original = model.content else { return }
         let revised = try original.applying(format, to: selection)
-        if case .review = format { replaceContent(revised,actionName:"文稿审阅") }
+        if case .notes = format { replaceContent(revised,actionName:"脚注与尾注") }
+        else if case .review = format { replaceContent(revised,actionName:"文稿审阅") }
         else if case .setup = format { replaceContent(revised,actionName:"页面布局") }
         else if case .figure = format { replaceContent(revised,actionName:"编辑图片") }
         else if case .table = format { replaceContent(revised, actionName: "编辑表格") }
@@ -492,6 +493,7 @@ private struct WordDocumentWindow: View {
     @State private var showingFootnotes = true
     @State private var footnoteJump: WordFootnoteJump?
     @State private var citationRequest: CitationRequest?
+    @State private var noteRequest: WordNoteRequest?
     @State private var setup: WordPageSetup?
     @State private var figure: WordFigure?
     @State private var tableDraft: WordTableDraft?
@@ -512,7 +514,12 @@ private struct WordDocumentWindow: View {
             if editing {
                 WordEditorToolbar(editor: editor, text: model.content?.text, selection: selection, save: save, preview: toggleEditor,
                                   citation: requestCitation, paragraph: requestParagraph, format: applyFormat,
-                                  review: {
+                                  notes: {
+                                      guard let editor, !editor.hasMarkedText(), let file = model.content else { return }
+                                      editor.hideSelectionBar()
+                                      noteRequest = WordNoteRequest(revision:model.searchRevision,range:editor.selectedRange(),
+                                          notes:file.footnotes,labels:model.previewNeedsRefresh ? [:] : model.proof?.labels ?? [:])
+                                  }, review: {
                                       guard editor?.hasMarkedText() != true else { return }
                                       findID = nil
                                       reviewing.toggle()
@@ -642,6 +649,16 @@ private struct WordDocumentWindow: View {
             }
         }
         .dropDestination(for: URL.self) { urls, _ in KongWriterWordDocument.openDropped(urls) }
+        .sheet(item: $noteRequest) { request in
+            WordNotesSheet(request:request,save:{ command in
+                guard request.revision == model.searchRevision else { throw WordTransferError.incompatible("文稿已改变，请重新打开注释面板。") }
+                try format(.notes(command),request.range)
+            },jump:{ number in
+                if let file = model.content, request.revision == model.searchRevision {
+                    editor?.navigateToFootnote(number,in:file,preferred:nil)
+                }
+            })
+        }
         .sheet(item: $setup) { draft in
             WordSetupSheet(draft:draft) {
                 guard model.searchRevision == draft.revision else { throw WordTransferError.incompatible("文稿已改变，请重新打开页面设置。") }
