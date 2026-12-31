@@ -9,6 +9,7 @@ struct WordBodyEditor: NSViewRepresentable {
     @Binding var editorView: WordBodyTextView?
     @Binding var selection: NSRange
     let find: () -> Void
+    let pasteFigure: () -> Void
     let edit: (String, WordTextReplacement?) throws -> WordTextReplacement?
     let transfer: (WordSelectionTransfer) throws -> NSRange
     let followFootnote: (Int, NSRange) -> Void
@@ -51,6 +52,7 @@ struct WordBodyEditor: NSViewRepresentable {
                 if error != nil { NSSound.beep() }
             }
         }
+        view.pasteFigure = { [weak coordinator = context.coordinator] in coordinator?.editor.pasteFigure() }
         view.findCommand = { [weak coordinator = context.coordinator] in coordinator?.editor.find() }
         view.transferCommand = { [weak coordinator = context.coordinator, weak view] request in
             guard let coordinator, let view, view.isEditable, !view.hasMarkedText(),
@@ -94,6 +96,7 @@ struct WordBodyEditor: NSViewRepresentable {
         view.followFootnote = nil
         view.formatCommand = nil
         view.findCommand = nil
+        view.pasteFigure = nil
         view.transferCommand = nil
         view.stopTrackingSelection()
         view.hideSelectionBar()
@@ -347,6 +350,7 @@ final class WordBodyTextView: WordDropTextView {
 
     var mouseSession: WordMouse?
     var selectionBar: NSVisualEffectView?
+    var pasteFigure: (() -> Void)?
     var findCommand: (() -> Void)?
     var transferCommand: ((WordSelectionTransfer) -> Void)?
     let brush = WordBrush()
@@ -531,6 +535,12 @@ final class WordBodyTextView: WordDropTextView {
     }
 
     override func paste(_ sender: Any?) {
+        if isEditable, !hasMarkedText(), let pasteFigure,
+           NSPasteboard.general.string(forType:.string) == nil,
+           NSPasteboard.general.availableType(from:[.png,.tiff]) != nil {
+            pasteFigure()
+            return
+        }
         guard let plain = NSPasteboard.general.string(forType: .string) else { pasteAsPlainText(sender); return }
         brush.cancel()
         insertText(WordSmartPaste.normalized(plain), replacementRange: selectedRange())

@@ -7,6 +7,7 @@ enum WordFormat {
     case indent(String, Int)
     case structure(WordStructureAction)
     case table(WordTableDraft)
+    case figure(WordFigure)
     case font(String)
     case ink(String), highlight(String), clear, paint([WordFormat])
     case families(String, String), halfPoints(Int), lineSpacing(Int)
@@ -29,7 +30,7 @@ enum WordFormat {
 
     func apply(to container: XMLElement) throws {
         switch self {
-        case .structure, .table: throw WordTransferError.malformed
+        case .structure, .table, .figure: throw WordTransferError.malformed
         case .style(let id, let depth):
             let p = Self.child("pPr", in: container, first: true)
             Self.set("val", id, on: Self.child("pStyle", in: p, first: true))
@@ -112,7 +113,7 @@ enum WordFormat {
                 Self.set("val", enabled ? "1" : "0", on: property("strike"))
                 for item in DocxTransfer.wordChildren(properties, named: "dstrike") { item.detach() }
             case .vertical(let position): Self.set("val", position.rawValue, on: property("vertAlign"))
-            case .alignment, .paragraph, .paint, .lineSpacing, .style, .indent, .structure, .table: break
+            case .alignment, .paragraph, .paint, .lineSpacing, .style, .indent, .structure, .table, .figure: break
             }
         }
     }

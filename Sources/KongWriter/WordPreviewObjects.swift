@@ -148,7 +148,9 @@ struct WordPicture {
               let blip = (try? box.nodes(forXPath: ".//*[local-name()='blip']"))?.first as? XMLElement,
               let id = blip.attribute(forLocalName: "embed", uri: DocxTransfer.officeRelationships)?.stringValue,
               let image = load(id) else { return nil }
-        self.image = image
+        let crop = WordCrop((try? box.nodes(forXPath:".//*[local-name()='srcRect']"))?.first as? XMLElement)
+        let rendered = crop.apply(image)
+        self.image = rendered
         let parts = DocxTransfer.elements(box)
         let extent = parts.first { $0.localName == "extent" }
         func points(_ raw: String?) -> CGFloat? {
@@ -157,7 +159,7 @@ struct WordPicture {
         }
         let w = max(1, points(extent?.attribute(forName: "cx")?.stringValue) ?? CGFloat(image.width))
         let h = max(1, points(extent?.attribute(forName: "cy")?.stringValue) ?? CGFloat(image.height))
-        let ratio = CGFloat(image.width) / CGFloat(image.height)
+        let ratio = CGFloat(rendered.width) / CGFloat(rendered.height)
         size = CGSize(width: w, height: h)
         fitted = CGSize(width: min(w, h * ratio), height: min(h, w / ratio))
         inline = box.localName == "inline"

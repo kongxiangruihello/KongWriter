@@ -13,6 +13,24 @@ struct WordEditorToolbar: View {
     let format: (WordFormat) -> Void
 
     var table: () -> Void = {}
+    var figureCount = 0
+    var figure: (Int) -> Void = { _ in }
+
+    private var pictures: some View {
+        Menu {
+            Button("从文件插入…") { figure(-1) }
+            Button("粘贴图片") { figure(-2) }
+            if figureCount > 0 {
+                Divider()
+                Menu("编辑或另存文中图片") {
+                    ForEach(0..<figureCount,id: \.self) { i in
+                        Button("图片 \(i+1)") { figure(i) }
+                    }
+                }
+            }
+        } label: { Label("图片",systemImage:"photo") }
+        .disabled(editor == nil)
+    }
     var paired = false
     var togglePair: () -> Void = {}
 
@@ -63,6 +81,7 @@ struct WordEditorToolbar: View {
             Button("段落", systemImage: "paragraphsign", action: paragraph)
                 .help("段落设置")
                 .disabled(editor == nil)
+            if !compact { pictures }
             if !compact { Button("表格",systemImage:"tablecells",action:table).disabled(editor == nil) }
             Button("引用", systemImage: "quote.opening", action: citation)
                 .help("插入引用脚注 ⌥⌘F")
@@ -78,6 +97,7 @@ struct WordEditorToolbar: View {
                     Button("撤销") { editor?.undoManager?.undo() }
                     Button("重做") { editor?.undoManager?.redo() }
                     Button("查找", action: find)
+                    pictures
                     Button("表格",systemImage:"tablecells",action:table)
                     pasteActions
                     Button(paired ? "关闭同步预览" : "同步预览", action: togglePair)

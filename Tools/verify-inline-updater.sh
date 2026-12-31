@@ -26,17 +26,17 @@ codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 "$app/Contents/MacOS/KongWriter" --smoke-inline-updater
 
-archive="$scratch/KongWriter-v0.3.19-macos-arm64.zip"
+archive="$scratch/KongWriter-v0.3.20-macos-arm64.zip"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
 KONGWRITER_SPARKLE_PRIVATE_KEY_FILE="$scratch/ed-key" \
-    bash "$root/Tools/make-sparkle-feed.sh" v0.3.19 "$archive" "$scratch/appcast.xml"
+    bash "$root/Tools/make-sparkle-feed.sh" v0.3.20 "$archive" "$scratch/appcast.xml"
 "$tool" --verify --ed-key-file "$scratch/ed-key" "$scratch/appcast.xml"
 python3 - "$scratch/appcast.xml" <<'PYTAMPER'
 from pathlib import Path
 import sys
 feed = Path(sys.argv[1])
 payload = feed.read_bytes()
-expected = b"/releases/download/v0.3.19/"
+expected = b"/releases/download/v0.3.20/"
 assert expected in payload
 modified = payload.replace(expected, b"/releases/download/invalid/", 1)
 assert modified != payload

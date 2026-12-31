@@ -84,6 +84,14 @@ final class WordOriginalFile {
     let paper: WordPaper?
     private let spacingRules: [WordLayoutRules]
     let styleLibrary: [String: String]
+    let figures: [(block:Int,index:Int)]
+
+    func figureBlock(at position: Int) throws -> Int {
+        let block = storage.length == 0 ? 0 : storage.attribute(.wordBodyBlock,at:min(max(0,position),storage.length-1),effectiveRange:nil) as? Int
+        guard let block else { throw WordTransferError.incompatible("请在正文段落插入图片。") }
+        return block
+    }
+    var figureWidth: CGFloat { paper.map { $0.width-2*$0.side } ?? 430 }
 
     var text: NSAttributedString { storage }
     var canEdit: Bool { !spans.isEmpty || !footnotes.isEmpty }
@@ -92,6 +100,12 @@ final class WordOriginalFile {
 
     init(bytes: Data, document: XMLDocument, entry: String, stylesEntry: String?,
          footnotesEntry: String?, preview: WordPreviewDocument, pending: [String: Data] = [:]) {
+        let body = DocxTransfer.wordChildren(document.rootElement(),named:"body").first
+        var locations: [(block:Int,index:Int)] = []
+        for (i,p) in DocxTransfer.elements(body).enumerated() where p.localName == "p" {
+            for j in WordFigure.drawings(p).indices { locations.append((i,j)) }
+        }
+        figures = locations
         self.pending = pending
         spacingRules = preview.sections.flatMap(\.layoutRules)
         paper = preview.sections.first.flatMap(WordPaper.init)
@@ -309,6 +323,7 @@ final class WordOriginalFile {
     }
 
     func applying(_ format: WordFormat, to selection: NSRange) throws -> WordOriginalFile {
+        if case .figure(let draft) = format { return try draft.build(self) }
         if case .table(let draft) = format {
             var parts = try editedParts()
             parts[entry] = draft.xml.xmlData
@@ -324,6 +339,7 @@ final class WordOriginalFile {
             else { throw WordTransferError.malformed }
             if case .chapter(let chapter) = action {
                 let needed = try WordStructure.editChapter(chapter, xml: xml)
+                try WordFigure.renumber(xml)
                 for depth in needed.sorted() {
                     try ensureStyle("Heading\(depth)", depth: depth, parts: &parts)
                 }

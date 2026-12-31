@@ -246,7 +246,8 @@ final class KongWriterWordDocument: NSDocument {
     func apply(_ format: WordFormat, to selection: NSRange) throws {
         guard let original = model.content else { return }
         let revised = try original.applying(format, to: selection)
-        if case .table = format { replaceContent(revised, actionName: "编辑表格") }
+        if case .figure = format { replaceContent(revised,actionName:"编辑图片") }
+        else if case .table = format { replaceContent(revised, actionName: "编辑表格") }
         else { replaceContent(revised, actionName: "Word 格式") }
     }
 
@@ -474,6 +475,7 @@ private struct WordDocumentWindow: View {
     @State private var showingFootnotes = true
     @State private var footnoteJump: WordFootnoteJump?
     @State private var citationRequest: CitationRequest?
+    @State private var figure: WordFigure?
     @State private var tableDraft: WordTableDraft?
     @State private var paragraphRequest: ParagraphRequest?
     @State private var editor: WordBodyTextView?
@@ -492,7 +494,7 @@ private struct WordDocumentWindow: View {
             if editing {
                 WordEditorToolbar(editor: editor, text: model.content?.text, selection: selection, save: save, preview: toggleEditor,
                                   citation: requestCitation, paragraph: requestParagraph, format: applyFormat,
-                                  table: requestTable, paired: model.paired, togglePair: { model.paired.toggle() })
+                                  table: requestTable, figureCount: model.content?.figures.count ?? 0, figure: requestFigure, paired: model.paired, togglePair: { model.paired.toggle() })
                 if let content = model.content {
                     WordStructureBar(content: content, editor: editor, selection: selection,
                                      navigate: {
@@ -607,6 +609,15 @@ private struct WordDocumentWindow: View {
             }
         }
         .dropDestination(for: URL.self) { urls, _ in KongWriterWordDocument.openDropped(urls) }
+        .sheet(item: $figure) { draft in
+            WordFigureSheet(figure:draft) {
+                guard draft.revision == model.searchRevision else {
+                    throw WordTransferError.incompatible("文稿已改变，请重新打开图片。")
+                }
+                try format(.figure(draft),selection)
+                model.paired = true
+            }
+        }
         .sheet(item: $tableDraft) { draft in
             WordTableSheet(draft:draft) {
                 guard draft.revision == model.searchRevision else {
@@ -676,7 +687,7 @@ private struct WordDocumentWindow: View {
         let hint = paper && !model.paired ? "左侧选行 · 拖动移动 · ⌥ 拖动复制" : narrow ? "加宽窗口即可显示同步预览，或从“更多”打开分页预览。" : "回车新建段落，Shift + 回车段内换行。"
         return VStack(spacing: 0) {
             WordBodyEditor(content: content, currentContent: { model.content }, editing: editing, paper: paper && !model.paired, editorView: $editor,
-                           selection: $selection, find: openFind, edit: edit, transfer: transfer, followFootnote: showFootnote,
+                           selection: $selection, find: openFind, pasteFigure: { requestFigure(-2) }, edit: edit, transfer: transfer, followFootnote: showFootnote,
                            format: format, citation: { citationRequest = .insert($0) }) { status = $0 }
             if editing {
                 if !content.footnotes.isEmpty {
@@ -752,6 +763,36 @@ private struct WordDocumentWindow: View {
         let initial: WordParagraphSettings
         let sample: String
         let em: Double
+    }
+
+    private func requestFigure(_ index: Int) {
+        guard let editor, !editor.hasMarkedText(), let content = model.content else { return }
+        editor.hideSelectionBar()
+        editor.brush.cancel()
+        let revision = model.searchRevision
+        do {
+            if index >= 0 {
+                guard content.figures.indices.contains(index) else { return }
+                let target = content.figures[index]
+                figure = try WordFigure.load(file:content,block:target.block,index:target.index,
+                                             revision:revision,area:content.figureWidth)
+            } else {
+                let block = try content.figureBlock(at:editor.selectedRange().location)
+                let data: Data
+                if index == -2 {
+                    guard let image = NSPasteboard.general.data(forType:.png) ?? NSPasteboard.general.data(forType:.tiff)
+                    else { throw WordTransferError.incompatible("剪贴板中没有可读取的图片。") }
+                    data = image
+                } else {
+                    let panel = NSOpenPanel()
+                    panel.allowedContentTypes = [.png,.jpeg,.heic,.tiff]
+                    guard panel.runModal() == .OK, let url = panel.url else { return }
+                    data = try ManuscriptVersions.read(url,limit:16*1024*1024)
+                }
+                figure = try WordFigure(data:data,revision:revision,block:block,area:content.figureWidth)
+            }
+            status = ""
+        } catch { status = error.localizedDescription; NSAlert(error:error).runModal() }
     }
 
     private func requestTable() {

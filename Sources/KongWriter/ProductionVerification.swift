@@ -72,6 +72,66 @@ enum ProductionVerification {
         print("Word columns verified: 5 pages, equal and custom widths, manual and automatic flow, footnote position, page totals, restart and editing.")
     }
 
+    private static func verifyFigureTools(_ file: WordOriginalFile) throws {
+        guard let target = file.figures.first else { throw WordTransferError.malformed }
+        let original = try WordFigure.load(file:file,block:target.block,index:target.index,revision:0,area:file.figureWidth)
+        guard original.mode == "square", original.alignment == "right" else { throw WordTransferError.malformed }
+        let range = NSRange(location:0,length:0)
+        original.width = 52
+        original.alignment = "custom"
+        original.x = 23
+        original.y = 8
+        original.caption = "原图"
+        let revised = try file.applying(.figure(original),to:range)
+        let redrawn = try WordFigure.load(file:revised,block:target.block,index:0,revision:1,area:file.figureWidth)
+        guard redrawn.x == 23, redrawn.y == 8, redrawn.width == 52, redrawn.source == original.source else {
+            throw WordTransferError.incompatible("原图或图片位置回读失败。")
+        }
+        guard let canvas = CGContext(data:nil,width:100,height:80,bitsPerComponent:8,bytesPerRow:400,
+                                     space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { throw WordTransferError.malformed }
+        canvas.setFillColor(NSColor.blue.cgColor)
+        canvas.fill(CGRect(x:0,y:0,width:100,height:80))
+        guard let bitmap = canvas.makeImage(), let data = NSBitmapImageRep(cgImage:bitmap).representation(using:.png,properties:[:])
+        else { throw WordTransferError.malformed }
+        let added = try WordFigure(data:data,revision:1,block:revised.figureBlock(at:0),area:file.figureWidth)
+        added.crop.left = 20
+        added.crop.bottom = 25
+        added.width = 64
+        added.caption = "示意 & <测试>"
+        let inserted = try revised.applying(.figure(added),to:range)
+        guard let first = inserted.figures.first, inserted.figures.count == 2,
+              inserted.text.string.contains("图 1　示意 & <测试>"), inserted.text.string.contains("图 2　原图"),
+              let inline = try DocxTransfer.openOriginal(inserted.encoded()).preview,
+              let section = inline.sections.first else { throw WordTransferError.incompatible("图片或题注编号回读失败。") }
+        var match = false
+        section.text.enumerateAttribute(.wordInlineImage,in:NSRange(location:0,length:section.text.length)) { value,_,_ in
+            if let p = value as? WordPicture, p.image.width == 80, p.image.height == 60, p.size == CGSize(width:64,height:48) { match = true }
+        }
+        guard match else { throw WordTransferError.incompatible("嵌入图片裁剪回读失败。") }
+        let again = try WordFigure.load(file:inserted,block:first.block,index:first.index,revision:2,area:file.figureWidth)
+        let png = try again.png(cropped:true)
+        guard NSBitmapImageRep(data:png)?.pixelsWide == 80 else { throw WordTransferError.malformed }
+        again.mode = "above"
+        again.alignment = "center"
+        let final = try inserted.applying(.figure(again),to:range)
+        guard let proof = try DocxTransfer.openOriginal(final.encoded()).preview,
+              let image = proof.sections.first?.images.values.flatMap({ $0 }).first(where:{ !$0.wrap }),
+              image.alignment == "center", image.image.width == 80, final.footnotes == file.footnotes else {
+            throw WordTransferError.incompatible("上下环绕回读失败。")
+        }
+        let pages = try PageComposer.proof(for:proof)
+        guard PDFDocument(data:pages.data) != nil,
+              pages.pages.joined().contains(where:{ $0.picture && abs($0.rect.width-64)<1 }),
+              pages.pages.joined().contains(where:{ $0.picture && abs($0.rect.width-52)<1 }) else {
+            throw WordTransferError.incompatible("导出 PDF 时未找到两幅图片。")
+        }
+        let host = NSHostingView(rootView:WordFigureSheet(figure:again,apply:{}))
+        host.frame = NSRect(x:0,y:0,width:735,height:520)
+        host.layoutSubtreeIfNeeded()
+        print("Word figures: original bytes, placement, crop, PNG, captions, three wrapping modes and PDF geometry passed.")
+    }
+
     private static func verifyTableTools(_ file: WordOriginalFile) throws {
         let marker = (file.text.string as NSString).range(of:"KeyTitle")
         guard marker.location != NSNotFound else { throw WordTransferError.malformed }
@@ -170,6 +230,7 @@ enum ProductionVerification {
             }
         }
         try verifyTableTools(original)
+        try verifyFigureTools(original)
         let unchanged = try original.encoded()
         let edited = original.text.string.replacingOccurrences(of: "AfterTable", with: "CheckedTable")
         guard unchanged == bytes, try original.updateText(edited),
