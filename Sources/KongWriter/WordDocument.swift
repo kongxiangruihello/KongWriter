@@ -469,6 +469,7 @@ private struct WordDocumentWindow: View {
     let pageEdit: (WordProof.Hit, UUID, String) throws -> Void
     let revise: (Int, String) throws -> Void
     @State private var findID: UUID?
+    @State private var navigationTab = 0
     @State private var showingFootnotes = true
     @State private var footnoteJump: WordFootnoteJump?
     @State private var citationRequest: CitationRequest?
@@ -492,7 +493,11 @@ private struct WordDocumentWindow: View {
                                   paired: model.paired, togglePair: { model.paired.toggle() })
                 if let content = model.content {
                     WordStructureBar(content: content, editor: editor, selection: selection,
-                                     proof: model.previewNeedsRefresh ? nil : model.proof, apply: applyFormat)
+                                     navigate: {
+                                         guard editor?.hasMarkedText() != true else { return }
+                                         if findID != nil && navigationTab == 0 { closeFind() }
+                                         else { navigationTab = 0; findID = UUID() }
+                                     }, apply: applyFormat)
                 }
                 Divider()
             } else {
@@ -570,6 +575,7 @@ private struct WordDocumentWindow: View {
                 .overlay(alignment: .topLeading) {
                     if let findID, editing {
                         WordFindPane(model: model, editor: editor, focus: findID, compact: compact,
+                                     tab: $navigationTab, selection: selection, apply: format,
                                      jump: showMatch, replace: replace, close: closeFind)
                             .frame(width: compact ? available : paneWidth,
                                    height: compact ? paneHeight : geometry.size.height)
@@ -627,6 +633,7 @@ private struct WordDocumentWindow: View {
     private func openFind() {
         guard editor?.hasMarkedText() != true else { return }
         editor?.hideSelectionBar()
+        navigationTab = 2
         findID = UUID()
     }
 

@@ -306,14 +306,31 @@ final class WordOriginalFile {
             if let data = parts[entry] { xml = try XMLDocument(data: data, options: [.nodeLoadExternalEntitiesNever]) }
             else if let clone = document.copy() as? XMLDocument { xml = clone }
             else { throw WordTransferError.malformed }
-            try WordStructure.update(action, xml: xml)
+            if case .chapter(let chapter) = action {
+                let needed = try WordStructure.editChapter(chapter, xml: xml)
+                for depth in needed.sorted() {
+                    try ensureStyle("Heading\(depth)", depth: depth, parts: &parts)
+                }
+            } else {
+                try WordStructure.update(action, xml: xml)
+            }
             parts[entry] = xml.xmlData
             let result = try revised(parts)
-            guard result.footnotes == footnotes else { throw Self.restrictedEdit }
+            guard result.footnoteIDs.count == footnoteIDs.count,
+                  result.footnotes.count == footnotes.count else { throw Self.restrictedEdit }
+            let ordinals = Dictionary(uniqueKeysWithValues: footnoteIDs.map { ($0.value, $0.key) })
+            for (number, id) in result.footnoteIDs {
+                guard let prior = ordinals[id], result.footnotes[number] == footnotes[prior] else { throw Self.restrictedEdit }
+            }
             return result
         }
         var parts = try editedParts(format: format, selection: selection)
-        if case .style(let id, let depth) = format, styleLibrary[id] == nil, let path = stylesEntry {
+        if case .style(let id, let depth) = format { try ensureStyle(id, depth: depth, parts: &parts) }
+        return try revised(parts)
+    }
+
+    private func ensureStyle(_ id: String, depth: Int, parts: inout [String: Data]) throws {
+        if styleLibrary[id] == nil, let path = stylesEntry {
             let archive = try Archive(data: bytes, accessMode: .read)
             guard let item = archive[path] else { throw WordTransferError.malformed }
             let styles = try parts[path].map { try XMLDocument(data: $0, options: [.nodeLoadExternalEntitiesNever]) }
@@ -324,7 +341,6 @@ final class WordOriginalFile {
             root.addChild(try WordStructure.definition(id, depth: depth))
             parts[path] = styles.xmlData
         }
-        return try revised(parts)
     }
 
     private func revised(_ parts: [String: Data]) throws -> WordOriginalFile {

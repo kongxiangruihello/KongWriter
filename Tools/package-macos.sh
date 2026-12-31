@@ -27,7 +27,10 @@ iconutil -c icns "$iconset" -o "$app/Contents/Resources/KongWriter.icns"
 rm -r "$iconset"
 cp "$binary_directory/KongWriter" "$app/Contents/MacOS/KongWriter"
 cp Tools/Info.plist "$app/Contents/Info.plist"
-if [[ "${KONGWRITER_RELEASE_TAG:-}" == v0.3.16 ]]; then
+if [[ "${KONGWRITER_RELEASE_TAG:-}" == v0.3.17 ]]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleVersion 61" -c "Set :CFBundleShortVersionString 0.3.17" \
+        -c "Set :KongWriterReleaseTag v0.3.17" "$app/Contents/Info.plist"
+elif [[ "${KONGWRITER_RELEASE_TAG:-}" == v0.3.16 ]]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleVersion 60" -c "Set :CFBundleShortVersionString 0.3.16" \
         -c "Set :KongWriterReleaseTag v0.3.16" "$app/Contents/Info.plist"
 elif [[ "${KONGWRITER_RELEASE_TAG:-}" == v0.3.15 ]]; then

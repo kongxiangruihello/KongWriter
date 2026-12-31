@@ -6,6 +6,9 @@ struct WordFindPane: View {
     let editor: WordBodyTextView?
     let focus: UUID
     let compact: Bool
+    @Binding var tab: Int
+    let selection: NSRange
+    let apply: (WordFormat, NSRange) throws -> Void
     let jump: (WordFindHit) -> Void
     let replace: (WordFindResult, Int?) throws -> Int
     let close: () -> Void
@@ -28,53 +31,64 @@ struct WordFindPane: View {
         return result
     }
 
+    @ViewBuilder private var searchFields: some View {
+        HStack {
+            TextField("查找", text: $query.text).focused($focused).onSubmit { advance(1) }
+            Button { advance(-1) } label: { Image(systemName: "chevron.up") }
+                .help("上一处").disabled(current?.hits.isEmpty != false)
+            Button { advance(1) } label: { Image(systemName: "chevron.down") }
+                .help("下一处").disabled(current?.hits.isEmpty != false)
+        }
+        HStack {
+            TextField(query.regex ? "替换为（分组用 $1）" : "替换为", text: $query.replacement)
+            Button("替换") { perform(all: false) }.disabled(current?.hits.isEmpty != false)
+            Button("全部替换") { confirm = true }.disabled(current?.hits.isEmpty != false)
+        }
+        HStack {
+            Picker("范围", selection: $query.notes) {
+                Text("正文").tag(false)
+                Text("脚注").tag(true)
+            }.labelsHidden().pickerStyle(.segmented)
+            Button("Aa") { query.exactCase.toggle() }
+                .help("区分大小写").accessibilityLabel("区分大小写").tint(query.exactCase ? .accentColor : .secondary)
+                .buttonStyle(.borderedProminent)
+            Toggle("全字", isOn: $query.whole).toggleStyle(.button).help("只匹配完整单词")
+            Toggle("正则", isOn: $query.regex).toggleStyle(.button).help("使用正则表达式")
+        }
+        if let error {
+            Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+        } else if let current {
+            HStack {
+                Text(selected.map { "第 \($0 + 1) / \(current.hits.count) 处" } ?? "共 \(current.hits.count) 处")
+                Spacer()
+                Text(message)
+            }.font(.caption).foregroundStyle(.secondary)
+        } else if !query.text.isEmpty {
+            Text("正在查找…").font(.caption).foregroundStyle(.secondary)
+        }
+        Divider()
+        if let current {
+            results(current)
+        } else {
+            Spacer(minLength: 0)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text("查找与替换").font(.headline)
-                Spacer()
-                Button { close() } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.plain).accessibilityLabel("关闭查找").keyboardShortcut(.cancelAction)
-            }
-            HStack {
-                TextField("查找", text: $query.text).focused($focused).onSubmit { advance(1) }
-                Button { advance(-1) } label: { Image(systemName: "chevron.up") }
-                    .help("上一处").disabled(current?.hits.isEmpty != false)
-                Button { advance(1) } label: { Image(systemName: "chevron.down") }
-                    .help("下一处").disabled(current?.hits.isEmpty != false)
-            }
-            HStack {
-                TextField(query.regex ? "替换为（分组用 $1）" : "替换为", text: $query.replacement)
-                Button("替换") { perform(all: false) }.disabled(current?.hits.isEmpty != false)
-                Button("全部替换") { confirm = true }.disabled(current?.hits.isEmpty != false)
-            }
-            HStack {
-                Picker("范围", selection: $query.notes) {
-                    Text("正文").tag(false)
-                    Text("脚注").tag(true)
+                Picker("文稿导航", selection: $tab) {
+                    Text("标题").tag(0)
+                    Text("页面").tag(1)
+                    Text("查找替换").tag(2)
                 }.labelsHidden().pickerStyle(.segmented)
-                Button("Aa") { query.exactCase.toggle() }
-                    .help("区分大小写").accessibilityLabel("区分大小写").tint(query.exactCase ? .accentColor : .secondary)
-                    .buttonStyle(.borderedProminent)
-                Toggle("全字", isOn: $query.whole).toggleStyle(.button).help("只匹配完整单词")
-                Toggle("正则", isOn: $query.regex).toggleStyle(.button).help("使用正则表达式")
+                Button { close() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain).accessibilityLabel("关闭导航").keyboardShortcut(.cancelAction)
             }
-            if let error {
-                Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
-            } else if let current {
-                HStack {
-                    Text(selected.map { "第 \($0 + 1) / \(current.hits.count) 处" } ?? "共 \(current.hits.count) 处")
-                    Spacer()
-                    Text(message)
-                }.font(.caption).foregroundStyle(.secondary)
-            } else if !query.text.isEmpty {
-                Text("正在查找…").font(.caption).foregroundStyle(.secondary)
-            }
-            Divider()
-            if let current {
-                results(current)
+            if tab == 2 {
+                searchFields
             } else {
-                Spacer(minLength: 0)
+                WordNavigation(model: model, editor: editor, selection: selection, pages: tab == 1, apply: apply)
             }
         }
         .controlSize(.small).textFieldStyle(.roundedBorder)
@@ -82,9 +96,10 @@ struct WordFindPane: View {
         .onChange(of: focus, initial: true) {
             Task { @MainActor in
                 await Task.yield()
-                focused = true
+                focused = tab == 2
             }
         }
+        .onChange(of: tab) { focused = tab == 2 }
         .onChange(of: query) { previous, next in
             var normalized = previous
             normalized.replacement = next.replacement

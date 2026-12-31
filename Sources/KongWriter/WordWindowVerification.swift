@@ -156,6 +156,37 @@ extension KongWriterWordDocument {
               saved.text.string.hasPrefix("目录\n1　引言\n1.1　缘起\n1.1.1　材料\n2　结语\n"),
               WordOutlineItem.read(saved.text, proof: nil).map(\.depth) == [1, 2, 3, 1]
         else { throw WordTransferError.incompatible("目录和标题编号回读失败。") }
+        let outline = WordChapterIndex(saved.text)
+        func change(_ source: WordOriginalFile, _ edit: WordChapter.Edit) throws -> WordOriginalFile {
+            let chapter = WordChapter(depths: WordChapterIndex(source.text).depths, edit: edit)
+            let next = try source.applying(.structure(.chapter(chapter)), to: first)
+            guard let reopened = try DocxTransfer.openOriginal(next.encoded()).original else { throw WordTransferError.malformed }
+            return reopened
+        }
+        let moved = try change(saved, .move(0, 3))
+        let restored = try change(moved, .move(1, 0))
+        let nested = try change(saved, .level(3, 1))
+        guard outline.visible([0]) == [0, 3], outline.counts[0] > outline.counts[1],
+              outline.total == WritingMetrics.measure(saved.text.string),
+              moved.text.string.hasPrefix("目录\n1　结语\n2　引言\n2.1　缘起\n2.1.1　材料\n"),
+              restored.text.string == saved.text.string,
+              WordChapterIndex(nested.text).depths == [1, 2, 3, 2],
+              try change(nested, .level(3, -1)).text.string == saved.text.string,
+              (try? change(saved, .move(0, 2))) == nil, (try? change(saved, .level(0, 1))) == nil
+        else { throw WordTransferError.incompatible("大纲移动、层级、统计或自动目录校验失败。") }
+        var annotated = book
+        for name in ["引言", "结语"] {
+            let anchor = (annotated.text.string as NSString).range(of: name)
+            let data = try annotated.encoded(selection: anchor, citation: name + "注")
+            guard let next = try DocxTransfer.openOriginal(data).original else { throw WordTransferError.malformed }
+            annotated = next
+        }
+        let reordered = try change(annotated, .move(3, 0))
+        guard reordered.footnotes[annotated.footnotes.count] == "引言注",
+              reordered.footnotes[annotated.footnotes.count - 1] == "结语注",
+              try change(reordered, .move(0, 1)).text.string == annotated.text.string
+        else { throw WordTransferError.incompatible("章节脚注未同步移动。") }
+        Swift.print("Word navigation: subtree moves, levels, counts, numbering, TOC and note identity passed.")
         let split = WordTextReplacement(range: NSRange(location: saved.text.length, length: 0), value: "\n续文")
         let continued = try saved.structuralEdit(split, expected: saved.text.string + split.value)
         guard WordOutlineItem.read(continued.text, proof: nil).count == 4 else { throw WordTransferError.malformed }

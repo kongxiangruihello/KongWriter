@@ -1,7 +1,8 @@
 import AppKit
 import SwiftUI
 
-enum WordStructureAction {
+enum WordStructureAction: Equatable {
+    case chapter(WordChapter)
     case number, unnumber, contents, removeContents
 }
 
@@ -46,6 +47,21 @@ enum WordStructure {
             guard let node = node as? XMLElement, node.uri == DocxTransfer.wordNamespace, WordPreviewDocument.isVisible(node, in: p) else { return nil }
             return node.stringValue
         }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func editChapter(_ chapter: WordChapter, xml: XMLDocument) throws -> Set<Int> {
+        guard let body = DocxTransfer.wordChildren(xml.rootElement(), named: "body").first else {
+            throw WordTransferError.malformed
+        }
+        let styles = try chapter.apply(to: body)
+        if DocxTransfer.wordChildren(body, named: "p").contains(where: { p in
+            DocxTransfer.wordChildren(p, named: "sdt").contains { tagged($0, prefixTag) }
+        }) {
+            try update(.number, xml: xml)
+        } else if DocxTransfer.wordChildren(body, named: "sdt").contains(where: { tagged($0, tocTag) }) {
+            try update(.contents, xml: xml)
+        }
+        return styles
     }
 
     static func update(_ action: WordStructureAction, xml: XMLDocument) throws {
@@ -141,12 +157,9 @@ struct WordStructureBar: View {
     let content: WordOriginalFile
     let editor: WordBodyTextView?
     let selection: NSRange
-    let proof: WordProof?
+    let navigate: () -> Void
     let apply: (WordFormat) -> Void
     @State private var ruler = false
-    @State private var outline = false
-    @State private var entries: [WordOutlineItem] = []
-
     private var position: Int { min(content.text.length, max(0, selection.location)) }
     private var currentStyle: String {
         guard position < content.text.length,
@@ -178,11 +191,8 @@ struct WordStructureBar: View {
                     Button("插入或更新文首目录") { apply(.structure(.contents)) }
                     Button("移除本应用生成的目录") { apply(.structure(.removeContents)) }
                 } label: { Label("目录", systemImage: "list.bullet.indent") }
-                Button {
-                    entries = WordOutlineItem.read(content.text, proof: proof)
-                    outline = true
-                } label: { Label("导航", systemImage: "sidebar.left") }
-                .popover(isPresented: $outline) { navigation }
+                Button(action: navigate) { Label("导航", systemImage: "sidebar.left") }
+                    .help("标题、页面与查找")
                 Spacer(minLength: 2)
                 Menu {
                     ForEach([0, 1, 2, 3, 4], id: \.self) { amount in
@@ -214,34 +224,7 @@ struct WordStructureBar: View {
         return max(6, CGFloat(size.doubleValue))
     }
 
-    private var navigation: some View {
-        VStack(alignment: .leading) {
-            Text("文稿导航").font(.headline)
-            if entries.isEmpty { Text("设置标题 1 至标题 3 后，即可在这里跳转。").foregroundStyle(.secondary) }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    ForEach(entries) { item in
-                        Button {
-                            outline = false
-                            Task { @MainActor in
-                                guard let editor, !editor.hasMarkedText(), item.id <= editor.string.utf16.count else { return }
-                                let range = NSRange(location: item.id, length: 0)
-                                editor.window?.makeFirstResponder(editor)
-                                editor.setSelectedRange(range)
-                                editor.scrollRangeToVisible(range)
-                            }
-                        } label: {
-                            HStack {
-                                Text(item.title).lineLimit(2).multilineTextAlignment(.leading)
-                                Spacer()
-                                if let page = item.page { Text("\(page)").monospacedDigit().foregroundStyle(.secondary) }
-                            }.padding(.leading, CGFloat(item.depth - 1) * 16).padding(.vertical, 5).contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                    }
-                }
-            }
-        }.padding().frame(width: 340, height: 360)
-    }
+
 }
 
 @MainActor
