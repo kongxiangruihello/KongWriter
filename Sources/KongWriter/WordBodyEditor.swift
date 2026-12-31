@@ -8,6 +8,7 @@ struct WordBodyEditor: NSViewRepresentable {
     let paper: Bool
     @Binding var editorView: WordBodyTextView?
     @Binding var selection: NSRange
+    let find: () -> Void
     let edit: (String, WordTextReplacement?) throws -> WordTextReplacement?
     let transfer: (WordSelectionTransfer) throws -> NSRange
     let followFootnote: (Int, NSRange) -> Void
@@ -50,6 +51,7 @@ struct WordBodyEditor: NSViewRepresentable {
                 if error != nil { NSSound.beep() }
             }
         }
+        view.findCommand = { [weak coordinator = context.coordinator] in coordinator?.editor.find() }
         view.transferCommand = { [weak coordinator = context.coordinator, weak view] request in
             guard let coordinator, let view, view.isEditable, !view.hasMarkedText(),
                   let live = coordinator.editor.currentContent(), live.text.string.utf8.elementsEqual(view.string.utf8) else { return }
@@ -91,6 +93,7 @@ struct WordBodyEditor: NSViewRepresentable {
         view.detachFromEditor()
         view.followFootnote = nil
         view.formatCommand = nil
+        view.findCommand = nil
         view.transferCommand = nil
         view.stopTrackingSelection()
         view.hideSelectionBar()
@@ -344,6 +347,7 @@ final class WordBodyTextView: WordDropTextView {
 
     var mouseSession: WordMouse?
     var selectionBar: NSVisualEffectView?
+    var findCommand: (() -> Void)?
     var transferCommand: ((WordSelectionTransfer) -> Void)?
     let brush = WordBrush()
     var formatCommand: ((WordFormat) -> Void)?
@@ -420,6 +424,7 @@ final class WordBodyTextView: WordDropTextView {
         }
         if flags == .command {
             switch key {
+            case "f": findCommand?()
             case "1": formatCommand?(.lineSpacing(240))
             case "5": formatCommand?(.lineSpacing(360))
             case "2": formatCommand?(.lineSpacing(480))

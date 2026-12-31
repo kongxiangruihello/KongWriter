@@ -224,9 +224,7 @@ struct WordEditorToolbar: View {
     }
 
     private func find() {
-        let menu = NSMenuItem()
-        menu.tag = NSTextFinder.Action.showFindInterface.rawValue
-        editor?.performTextFinderAction(menu)
+        editor?.findCommand?()
     }
 }
 

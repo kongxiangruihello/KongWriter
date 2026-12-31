@@ -244,21 +244,31 @@ final class WordOriginalFile {
     }
 
     func editingFootnote(_ number: Int, source: String) throws -> WordOriginalFile {
-        guard let path = footnotesEntry, let id = footnoteIDs[number] else { throw WordTransferError.malformed }
+        try editingFootnotes([number: source])
+    }
+
+    func editingFootnotes(_ changes: [Int: String]) throws -> WordOriginalFile {
+        guard let path = footnotesEntry else { throw WordTransferError.malformed }
         let archive = try Archive(data: encoded(), accessMode: .read)
         guard let part = archive[path] else { throw WordTransferError.malformed }
         let notes = try WordPackage.readXML(archive, entry: part)
-        let matches = DocxTransfer.wordChildren(notes.rootElement(), named: "footnote").filter {
-            DocxTransfer.attribute("id", of: $0).flatMap(Int.init) == id
+        var nodes: [Int: XMLElement] = [:]
+        for node in DocxTransfer.wordChildren(notes.rootElement(), named: "footnote") {
+            guard let id = DocxTransfer.attribute("id", of: node).flatMap(Int.init) else { continue }
+            guard nodes.updateValue(node, forKey: id) == nil else { throw WordTransferError.malformed }
         }
-        guard matches.count == 1 else { throw WordTransferError.malformed }
-        let lines = try WordCitation.lines(source)
-        try WordCitation.update(matches[0], lines: lines)
+        var expected = footnotes
+        for (number, source) in changes {
+            guard let id = footnoteIDs[number], let node = nodes[id] else { throw WordTransferError.malformed }
+            let lines = try WordCitation.lines(source)
+            try WordCitation.update(node, lines: lines)
+            expected[number] = lines.joined(separator: "\n")
+        }
         let output = try WordPackage.rewrite(archive, replacing: [path: notes.xmlData])
         guard let revised = try DocxTransfer.openOriginal(output).original,
-              revised.footnoteIDs[number] == id,
-              revised.footnotes[number] == lines.joined(separator: "\n") else {
-            throw WordTransferError.incompatible("无法完整保存这条脚注，已保留原文。")
+              revised.footnoteIDs == footnoteIDs, revised.footnotes == expected,
+              revised.text.string.utf8.elementsEqual(text.string.utf8) else {
+            throw WordTransferError.incompatible("脚注替换未通过回读校验，已保留原文。")
         }
         return revised
     }

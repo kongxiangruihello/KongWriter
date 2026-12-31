@@ -248,6 +248,20 @@ extension KongWriterWordDocument {
               try DocxTransfer.openOriginal(content.encoded()).original?.text.string == result else {
             throw WordTransferError.incompatible("跨页中文输入或 DOCX 回读失败。")
         }
+        guard let window = view.window, window.makeFirstResponder(view),
+              let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                  windowNumber: window.windowNumber, context: nil, characters: "f", charactersIgnoringModifiers: "f",
+                  isARepeat: false, keyCode: 3) else { throw WordTransferError.malformed }
+        let oldWidth = view.bounds.width
+        guard view.performKeyEquivalent(with: event) else { throw WordTransferError.incompatible("查找快捷键未响应。") }
+        let deadline = Date().addingTimeInterval(3)
+        while view.bounds.width >= oldWidth - 150 && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        guard view.bounds.width < oldWidth - 150, view.string == result else {
+            throw WordTransferError.incompatible("查找面板未显示或影响正文。")
+        }
+        Swift.print("Word find panel opened with Command-F and preserved the editor.")
         Swift.print("Continuous paper: native page gap, cross-page delete, undo, IME commit and DOCX readback passed.")
     }
 
@@ -364,6 +378,70 @@ extension KongWriterWordDocument {
         Swift.print("Word mouse selection passed: word, paragraph, wrapped visual line and six selection tools.")
     }
 
+    private func verifyWordFind(_ file: WordOriginalFile) throws {
+        let doc = KongWriterWordDocument()
+        defer { doc.close() }
+        doc.model.content = file
+        let undo = UndoManager()
+        doc.undoManager = undo
+        undo.groupsByEvent = false
+        func run(_ query: WordFindQuery) throws -> WordFindResult {
+            guard let current = doc.model.content else { throw WordTransferError.malformed }
+            return try WordFindResult.search(query, revision: doc.model.searchRevision,
+                sources: query.notes ? current.footnotes : [0: current.text.string])
+        }
+        let long = String(repeating: "𠮷 ABC abc xabc 甲乙\n", count: 2000)
+        let exact = try WordFindResult.search(.init(text: "abc", exactCase: true, whole: true),
+                                               revision: 0, sources: [0: long])
+        let folded = try WordFindResult.search(.init(text: "abc", whole: true),
+                                                revision: 0, sources: [0: long])
+        guard exact.hits.count == 2000, folded.hits.count == 4000,
+              exact.hits.last?.range == NSRange(location: long.utf16.count - "abc xabc 甲乙\n".utf16.count, length: 3) else {
+            throw WordTransferError.incompatible("长文全字、大小写或 UTF-16 偏移错误。")
+        }
+        do {
+            _ = try run(.init(text: "(", regex: true))
+            throw CocoaError(.fileWriteUnknown)
+        } catch WordTransferError.incompatible {}
+        let protected = try run(.init(text: "1|乙", replacement: "改", regex: true))
+        guard protected.hits.count == 2 else { throw WordTransferError.malformed }
+        do {
+            _ = try doc.replaceMatches(protected, index: nil)
+            throw CocoaError(.fileWriteUnknown)
+        } catch WordTransferError.incompatible {}
+        guard doc.model.content === file, !undo.canUndo else { throw WordTransferError.malformed }
+        let both = try run(.init(text: "(甲|乙)", replacement: "【$1】", regex: true))
+        undo.beginUndoGrouping()
+        let count = try doc.replaceMatches(both, index: nil)
+        undo.endUndoGrouping()
+        guard count == 2, doc.verificationText() == "【甲】林乐知1【乙】",
+              let revised = doc.model.content, revised.footnotes == file.footnotes,
+              WordTextStyle.bold.active(revised.text.attributes(at: 3, effectiveRange: nil)) else {
+            throw WordTransferError.incompatible("批量替换丢失了格式或脚注。")
+        }
+        undo.undo()
+        guard doc.model.content === file else { throw WordTransferError.incompatible("全部替换未一次撤销。") }
+        do {
+            _ = try doc.replaceMatches(both, index: 0)
+            throw CocoaError(.fileWriteUnknown)
+        } catch WordTransferError.incompatible {}
+        undo.redo()
+        guard doc.model.content === revised else { throw WordTransferError.malformed }
+        let note = try run(.init(text: "万国公报", replacement: "万国公报·选刊", notes: true))
+        guard note.hits.count == 1, note.hits.first?.note == 1 else { throw WordTransferError.malformed }
+        undo.beginUndoGrouping()
+        let changed = try doc.replaceMatches(note, index: 0)
+        undo.endUndoGrouping()
+        guard let updated = doc.model.content, changed == 1,
+              let reopened = try DocxTransfer.openOriginal(updated.encoded()).original,
+              reopened.text.string == revised.text.string, reopened.footnotes[1] == "《万国公报·选刊》" else {
+            throw WordTransferError.incompatible("脚注替换未通过独立回读。")
+        }
+        undo.undo()
+        guard doc.model.content === revised else { throw WordTransferError.malformed }
+        Swift.print("Word find passed: 4000 matches, whole word, case, regex groups, stale results, protected rollback, notes, undo and redo.")
+    }
+
     private func verifyMultiplePageChanges() throws {
         let sample = "甲林乐知乙"
         let base = try DocxTransfer.openOriginal(DocxTransfer.blankDocument())
@@ -374,6 +452,7 @@ extension KongWriterWordDocument {
         let withNote = try formatted.encoded(selection: NSRange(location: 4, length: 0), citation: "《万国公报》")
         guard let file = try DocxTransfer.openOriginal(withNote).original,
               !file.footnotes.isEmpty else { throw WordTransferError.malformed }
+        try verifyWordFind(file)
         try verifyMouseTransfer(formatted, withNote: file)
         let headed = try file.editingRunning("header", value: "初稿")
         let revised = try headed.editingRunning("header", value: "林乐知 & 晚清")

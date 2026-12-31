@@ -166,6 +166,10 @@ final class KongWriterWordDocument: NSDocument {
     override func makeWindowControllers() {
         let view = WordDocumentWindow(model: model, save: { [weak self] in self?.save(nil) },
                                       edit: { [weak self] value, proposed in try self?.editText(value, proposed: proposed) },
+                                      replace: { [weak self] output, index in
+                                          guard let self else { throw WordTransferError.malformed }
+                                          return try self.replaceMatches(output, index: index)
+                                      },
                                       transfer: { [weak self] request in
                                           guard let self else { throw WordTransferError.malformed }
                                           return try self.transferText(request)
@@ -215,6 +219,16 @@ final class KongWriterWordDocument: NSDocument {
         }
         recordChange()
         return change
+    }
+
+    func replaceMatches(_ result: WordFindResult, index: Int?) throws -> Int {
+        guard let original = model.content, original.canEdit,
+              model.searchRevision == result.revision else {
+            throw WordTransferError.incompatible("文稿已更新，请重新查找。")
+        }
+        let (next, count) = try result.applying(to: original, index: index)
+        if count > 0 { replaceContent(next, actionName: index == nil ? "全部替换" : "替换") }
+        return count
     }
 
     func transferText(_ request: WordSelectionTransfer) throws -> NSRange {
@@ -320,6 +334,7 @@ final class KongWriterWordDocument: NSDocument {
 private struct WordFootnoteJump: Equatable {
     let number: Int
     let anchor: NSRange?
+    var match: NSRange? = nil
     private let id = UUID()
 }
 
@@ -338,6 +353,7 @@ final class WordDocumentModel: ObservableObject {
     }
     @Published private(set) var previewNeedsRefresh = false
     @Published private(set) var previewFailure: String?
+    @Published private(set) var searchRevision: UInt64 = 0
     private var generation: UInt64 = 0
     private var delay: Task<Void, Never>?
     private var rendering = false
@@ -346,6 +362,7 @@ final class WordDocumentModel: ObservableObject {
     private var live: Bool { !closed }
 
     func loadPreview(_ preview: WordPreviewDocument) {
+        searchRevision &+= 1
         generation &+= 1
         delay?.cancel()
         closed = false
@@ -369,6 +386,7 @@ final class WordDocumentModel: ObservableObject {
     }
 
     func invalidatePreview() {
+        searchRevision &+= 1
         generation &+= 1
         if !previewNeedsRefresh { previewNeedsRefresh = true }
         if previewFailure != nil { previewFailure = nil }
@@ -444,11 +462,13 @@ private struct WordDocumentWindow: View {
     @ObservedObject var model: WordDocumentModel
     let save: () -> Void
     let edit: (String, WordTextReplacement?) throws -> WordTextReplacement?
+    let replace: (WordFindResult, Int?) throws -> Int
     let transfer: (WordSelectionTransfer) throws -> NSRange
     let format: (WordFormat, NSRange) throws -> Void
     let cite: (String, NSRange) throws -> Int?
     let pageEdit: (WordProof.Hit, UUID, String) throws -> Void
     let revise: (Int, String) throws -> Void
+    @State private var findID: UUID?
     @State private var showingFootnotes = true
     @State private var footnoteJump: WordFootnoteJump?
     @State private var citationRequest: CitationRequest?
@@ -479,6 +499,8 @@ private struct WordDocumentWindow: View {
                 HStack {
                     Text("DOCX 纸张视图").font(.headline)
                     Spacer()
+                    Button("查找") { model.isEditing = true; openFind() }
+                        .disabled(model.content?.canEdit != true).keyboardShortcut("f", modifiers: .command)
                     Button("同步编辑") { model.paired = true; toggleEditor() }
                         .disabled(model.content?.canEdit != true)
                     Button("连续编辑") { model.paired = false; paper = true; toggleEditor() }
@@ -509,7 +531,12 @@ private struct WordDocumentWindow: View {
                 }.font(.caption).padding(.horizontal, 14).padding(.vertical, 4)
             }
             GeometryReader { geometry in
-                let width = geometry.size.width
+                let available = geometry.size.width
+                let compact = available < 665
+                let searching = editing && findID != nil
+                let paneWidth: CGFloat = searching && !compact ? 275 : 0
+                let paneHeight: CGFloat = searching && compact ? min(230, geometry.size.height * 0.60) : 0
+                let width = available - paneWidth
                 let paired = editing && model.paired && width >= 720
                 let side = max(326, min(width - 372, width * fraction - drag))
                 ZStack(alignment: .trailing) {
@@ -537,22 +564,39 @@ private struct WordDocumentWindow: View {
                         }
                     }
                 }
-                .frame(width: width, height: geometry.size.height)
+                .frame(width: width, height: max(0, geometry.size.height - paneHeight))
                 .clipped()
+                .padding(.leading, paneWidth).padding(.top, paneHeight)
+                .overlay(alignment: .topLeading) {
+                    if let findID, editing {
+                        WordFindPane(model: model, editor: editor, focus: findID, compact: compact,
+                                     jump: showMatch, replace: replace, close: closeFind)
+                            .frame(width: compact ? available : paneWidth,
+                                   height: compact ? paneHeight : geometry.size.height)
+                            .clipped()
+                    }
+                }
             }
             .onChange(of: editing) {
                 if !editing {
+                    findID = nil
                     if let editor, editor.window?.firstResponder === editor { editor.window?.makeFirstResponder(nil) }
                 } else {
                     Task { @MainActor in
                         guard editing, let editor, editor.isEditable else { return }
-                        editor.window?.makeFirstResponder(editor)
+                        if findID == nil { editor.window?.makeFirstResponder(editor) }
                         editor.scrollRangeToVisible(editor.selectedRange())
                         finishJump()
                     }
                 }
             }
-            .onChange(of: editor != nil) { finishJump() }
+            .onChange(of: editor != nil) {
+                finishJump()
+                if editor != nil && findID != nil { findID = UUID() }
+            }
+            .onChange(of: model.searchRevision) {
+                if footnoteJump?.match != nil { footnoteJump = nil }
+            }
         }
         .dropDestination(for: URL.self) { urls, _ in KongWriterWordDocument.openDropped(urls) }
         .sheet(item: $paragraphRequest) { request in
@@ -580,11 +624,42 @@ private struct WordDocumentWindow: View {
         }
     }
 
+    private func openFind() {
+        guard editor?.hasMarkedText() != true else { return }
+        editor?.hideSelectionBar()
+        findID = UUID()
+    }
+
+    private func closeFind() {
+        findID = nil
+        if footnoteJump?.match != nil { footnoteJump = nil }
+        if let editor { editor.window?.makeFirstResponder(editor) }
+    }
+
+    private func showMatch(_ hit: WordFindHit) {
+        guard let editor, let file = model.content, !editor.hasMarkedText(),
+              editor.string.utf8.elementsEqual(file.text.string.utf8) else { return }
+        if let number = hit.note {
+            guard let anchor = file.footnoteRange(for: number) else { return }
+            showingFootnotes = true
+            footnoteJump = WordFootnoteJump(number: number, anchor: anchor, match: hit.range)
+            editor.setSelectedRange(anchor)
+            editor.scrollRangeToVisible(anchor)
+            editor.showFindIndicator(for: anchor)
+        } else {
+            if footnoteJump?.match != nil { footnoteJump = nil }
+            guard NSMaxRange(hit.range) <= file.text.length else { return }
+            editor.setSelectedRange(hit.range)
+            editor.scrollRangeToVisible(hit.range)
+            editor.showFindIndicator(for: hit.range)
+        }
+    }
+
     private func bodyPane(_ content: WordOriginalFile, narrow: Bool) -> some View {
         let hint = paper && !model.paired ? "左侧选行 · 拖动移动 · ⌥ 拖动复制" : narrow ? "加宽窗口即可显示同步预览，或从“更多”打开分页预览。" : "回车新建段落，Shift + 回车段内换行。"
         return VStack(spacing: 0) {
             WordBodyEditor(content: content, currentContent: { model.content }, editing: editing, paper: paper && !model.paired, editorView: $editor,
-                           selection: $selection, edit: edit, transfer: transfer, followFootnote: showFootnote,
+                           selection: $selection, find: openFind, edit: edit, transfer: transfer, followFootnote: showFootnote,
                            format: format, citation: { citationRequest = .insert($0) }) { status = $0 }
             if editing {
                 if !content.footnotes.isEmpty {
@@ -715,6 +790,16 @@ private struct WordFootnotesPane: View {
     let edit: (Int) -> Void
     let navigate: (Int) -> Void
 
+    private func highlighted(_ number: Int) -> AttributedString {
+        let source = notes[number, default: ""]
+        var result = AttributedString(source)
+        if jump?.number == number, let range = jump?.match, let span = Range(range, in: result) {
+            result[span].backgroundColor = .yellow
+            result[span].foregroundColor = .black
+        }
+        return result
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
@@ -739,7 +824,7 @@ private struct WordFootnotesPane: View {
                                             Text(labels[number] ?? String(number))
                                                 .foregroundStyle(Color.accentColor)
                                                 .frame(minWidth: 18, alignment: .trailing)
-                                            Text(notes[number, default: ""])
+                                            Text(highlighted(number))
                                                 .frame(maxWidth: .infinity, alignment: .leading)
                                         }
                                         .padding(.vertical, 2)
